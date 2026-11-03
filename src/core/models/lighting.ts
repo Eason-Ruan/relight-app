@@ -1,0 +1,40 @@
+/** Business IDs are opaque strings; all document timestamps are UTC ISO 8601. */
+export type RGB = readonly [number, number, number];
+export type Quaternion = readonly [number, number, number, number];
+export interface Vector3DTO { x: number; y: number; z: number }
+export type ColorInputDTO =
+  | { colorMode: 'rgb'; colorInputRGB: RGB; colorTemperatureK?: never }
+  | { colorMode: 'temperature'; colorTemperatureK: number; colorInputRGB?: never };
+export type LightPlacementDTO =
+  | { space: 'arWorld'; pose: { positionM: Vector3DTO; orientationQuat: Quaternion } }
+  | { space: 'imageUV'; pose: { u: number; v: number; zPreview: number; orientationQuat: Quaternion } };
+/** imageUV/zPreview are never interpreted as metres. RGB is always linear sRGB. */
+export type LightDraftDTO = LightPlacementDTO & ColorInputDTO & { lightId: string; intensityScale: number };
+export type LightSnapshotDTO = LightDraftDTO & { colorLinearRGB: RGB; colorTransformVersion: string };
+
+export interface MapAssetRefsDTO { worldMapAssetId: string; mapPreviewAssetId?: string }
+/** Syncable snapshot contains stable asset IDs, never local URIs or signed URLs. */
+export interface LightingSnapshotDTO {
+  schemaVersion: number;
+  lights: readonly LightSnapshotDTO[];
+  mapId?: string;
+  mapAssetRefs?: MapAssetRefsDTO;
+}
+export type SceneReferenceDTO =
+  | { space: 'arWorld'; mapId: string; originM: Vector3DTO; orientationQuat: Quaternion; metersPerUnit: number }
+  | { space: 'imageUV'; originUV: { u: number; v: number }; orientationQuat: Quaternion; uvPerUnit: number; zPreviewPerUnit: number };
+/** Portable intent has no private world map or absolute scene position. */
+export interface LightIntentDTO {
+  lightId: string;
+  role?: string;
+  directionRelative: Vector3DTO;
+  distanceScale: number;
+  orientationQuat: Quaternion;
+  color: ColorInputDTO;
+  intensityScale: number;
+}
+export type ReferenceKind = 'subject' | 'scale' | 'imageReference' | 'worldMap';
+export type TranslationResultDTO<T> =
+  | { status: 'resolved'; value: T }
+  | { status: 'missingReference'; missing: readonly ReferenceKind[] }
+  | { status: 'unsupportedCapability'; unsupported: readonly string[] };

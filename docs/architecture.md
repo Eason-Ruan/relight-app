@@ -32,13 +32,15 @@ flowchart TD
 
 | 模块 | 当前接口 | 尚未接入的能力 |
 | --- | --- | --- |
-| Project | 项目摘要/文档/灯光 DTO；Repository；ProjectList observable 展示壳 | 实际项目资料库、增删改、分页与版本冲突 |
-| Preset | Preset DTO；Repository | 持久预设读取与应用 |
-| Auth | 用户/会话 DTO；AuthService | 登录、退出与会话提供者 |
-| Community | 帖子 DTO；Repository | 社区列表与详情服务 |
-| Translation | locale/catalog DTO；TranslationService | 语言包加载与运行时翻译；当前界面使用中文文案 |
-| Assets | 资产元数据 DTO；AssetRepository | 上传、下载、资产 URI 解析与删除 |
-| Sync | 游标/冲突/结果 DTO；SyncService | 同步、冲突检测与解决 |
+| Project | Project / 不可变 LightingRevision / ARMap DTO；Repository；ProjectList observable 展示壳 | 项目事务、head 冲突检查、文件引用与同步队列联动 |
+| Preset | Preset / 不可变 PresetRevision / 可移植 LightIntent DTO；Repository | 个人模板读取、现场提取与导入 |
+| Auth | 按工作区隔离的 restoring / signedOut / signedIn 会话；AuthService | 安全凭据适配、登录、退出与账号切换隔离 |
+| Community | 社区模板 DTO；browse / fetchRevision / publish 接口 | 社区检索与发布；个人导入和应用分别处理 |
+| 光源转译 | LightTranslationService.resolve / extract / translateColor；坐标/颜色/能力 DTO | 纯运算转译模板相对坐标、图片坐标和世界坐标；缺参考返回 missingReference |
+| Assets | Asset / LocalAsset / ModelWeights DTO；AssetRepository | 持久素材导入、上传、资产 URI 解析与删除 |
+| Sync | SyncOperation / 冲突/回执 DTO；队列与 SyncService | 资产优先、按 opId 幂等提交与冲突保留历史 |
+
+业务灯光契约使用按 `space` 区分的 pose：`arWorld.positionM` 是米，`imageUV` 使用 `u/v/zPreview`。模板存可移植意图，项目的 LightingRevision 存完整现场快照；`resolve` 缺少主体、尺度或地图参考时不得猜测位置。光源转译是纯运算服务；颜色转换保留 RGB 或色温输入语义，原生快照保存解析后的线性 RGB 与转换版本。当前业务转译接口没有提供者，技术演示仅实现 UI sRGB 到原生线性 RGB 的直接输入转换。
 
 ## 原生桥接
 
@@ -92,3 +94,5 @@ DA3 depth 是相对直接深度，confidence 是 `exp(logit)+1`。几何层利�
 恢复操作先关闭旧 session，用存档 mapId 创建新 session，呈现原场景参考图，等待 AR 重定位并重新选择校准面。地图能解码不代表当前环境已匹配；保存可用性以原生 `canSave` 和捕获时版本检查为准。
 
 Editor 的挂载订阅与未完成的 `openScene` 属于同一代生命周期。StrictMode 重新挂载或用户返回时会取消订阅、清理定时草稿并关闭 session；较晚创建成功的孤立 session 也会被关闭。前后台操作串行暂停/恢复，退出时原生关闭相机和后续工作。所有运行错误向界面展示，生产层不存在假相机帧或伪成功实现。
+
+支持 AR 的设备在原生 View 通知预览绑定完成、读取到权威 `previewReady` 状态后才调用 `startScene`；重复布局事件不会重复启动。不支持 AR 的模拟器仍创建 `created` session 并挂载真正的原生 View，以检查桥接、资源和模型状态；界面保持“不支持 AR”，不会调用 `startScene` 或生成假帧。

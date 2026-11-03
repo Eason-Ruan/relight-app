@@ -45,6 +45,9 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
   private draining: Promise<void> | null = null;
   private active = true;
   private colorInputDirty = false;
+  private viewReadySessionId: string | null = null;
+  private startingSessionId: string | null = null;
+  private sceneCreationSettled: Promise<void> = Promise.resolve();
   private activityWork: Promise<void> = Promise.resolve();
 
   constructor(private readonly engine: SpatialRelightAdapter) { super(initialSnapshot()); }
@@ -79,6 +82,8 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       const session = this.snapshot.session;
       this.draining = null;
       this.colorInputDirty = false;
+      this.viewReadySessionId = null;
+      this.startingSessionId = null;
       this.patch({ ...initialSnapshot(), capabilities: this.snapshot.capabilities, lastSnapshot: this.snapshot.lastSnapshot });
       if (session) void this.engine.closeScene(session.sessionId).catch(() => undefined);
     };
@@ -89,10 +94,6 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       const capabilities = await this.engine.getCapabilities();
       if (generation !== this.generation) return;
       this.patch({ capabilities });
-      if (!capabilities.arSupported) {
-        this.patch({ phase: 'unsupported', busy: false, notice: 'AR 补光需要支持 ARKit 的真实 iPhone。模拟器无法提供相机和空间追踪。' });
-        return;
-      }
       let archiveError: string | null = null;
       try {
         const lastSnapshot = await this.engine.getLastDemoSnapshot();
@@ -113,11 +114,20 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     const sceneGeneration = ++this.sceneGeneration;
     const old = this.snapshot.session;
     let oldClosed = !old;
+    const previousCreation = this.sceneCreationSettled;
+    let releaseCreation!: () => void;
+    this.sceneCreationSettled = new Promise<void>((resolve) => { releaseCreation = resolve; });
     this.cancelDraftTimer();
     this.draining = null;
     this.colorInputDirty = false;
+    this.viewReadySessionId = null;
+    this.startingSessionId = null;
     this.patch({ session: null, drafts: [], draftSeq: 0, applying: false, busy: true, phase: 'loading', error: null, notice: null, restoring: !!mapId, interactionMode: 'calibrate' });
     try {
+      // The native host runs one opener at a time. An abandoned open must close
+      // its late result before a StrictMode remount can create another runtime.
+      await previousCreation;
+      if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
       if (old) { await this.engine.closeScene(old.sessionId); oldClosed = true; }
       if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
       // 'demo' identifies this harness only; it is not a persisted Project record.
@@ -127,13 +137,13 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
         return;
       }
       this.patch({ session: opened, drafts: draftsFrom(opened), draftSeq: opened.appliedDraftSeq });
-      const started = await this.engine.startScene(this.context());
-      if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
-      this.receive(started);
-      this.patch({ phase: 'ready', busy: false, notice: mapId ? '请对准参考图中的原场景，等待重定位后重新选择校准面。' : '移动 iPhone 扫描场景，点击平面校准，再切换到放灯。' });
-      if (!this.active) await this.updateActivity();
+      this.patch(this.snapshot.capabilities?.arSupported
+        ? { notice: '正在绑定原生预览…' }
+        : { phase: 'unsupported', busy: false, notice: 'AR 补光需要支持 ARKit 的真实 iPhone。当前已绑定原生预览；模拟器无法提供相机和空间追踪。' });
     } catch (error) {
       if (generation === this.generation && sceneGeneration === this.sceneGeneration) this.patch({ phase: 'error', busy: false, error: errorMessage(error), ...(!oldClosed && old ? { session: old, drafts: draftsFrom(old), draftSeq: old.appliedDraftSeq } : {}) });
+    } finally {
+      releaseCreation();
     }
   }
   readonly newScene = async (): Promise<void> => {
@@ -141,7 +151,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     await this.createScene(this.generation);
   };
   readonly restoreLatest = async (): Promise<void> => {
-    if (this.snapshot.busy || !this.snapshot.lastSnapshot) return;
+    if (this.snapshot.busy || !this.snapshot.lastSnapshot || !this.snapshot.capabilities?.arSupported) return;
     await this.createScene(this.generation, this.snapshot.lastSnapshot.mapId);
   };
 
@@ -177,24 +187,51 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       session: next, drafts,
       draftSeq,
       ...(draftsAccepted && !this.colorInputDirty && drafts[0]?.colorInputRGB ? { colorHex: linearRGBToHex(drafts[0].colorInputRGB) } : {}),
-      ...(next.lifecycle === 'failed' ? { phase: 'error' as const, error: next.message ?? '原生场景运行失败。' } : {}),
+      ...(next.lifecycle === 'failed' ? { phase: 'error' as const, busy: false, error: next.message ?? '原生场景运行失败。' } : {}),
     });
   }
-  private onNativeError(error: NativeError): void {
+  private onNativeError(error: NativeError): boolean {
     const session = this.snapshot.session;
-    if (error.sessionId && error.sessionId !== session?.sessionId) return;
-    if (error.sceneEpoch !== undefined && session && error.sceneEpoch < session.sceneEpoch) return;
+    if (error.sessionId && error.sessionId !== session?.sessionId) return false;
+    if (error.sceneEpoch !== undefined && session && error.sceneEpoch < session.sceneEpoch) return false;
     this.patch({ error: error.message });
+    return true;
   }
-  readonly viewError = (error: NativeError): void => this.onNativeError(error);
+  readonly viewError = (error: NativeError): void => {
+    if (this.onNativeError(error)) this.patch({ phase: 'error', busy: false });
+  };
   readonly previewReady = (sessionId: string, _viewportRevision: number): void => {
     if (this.snapshot.session?.sessionId !== sessionId) return;
+    this.viewReadySessionId = sessionId;
     // Read authoritative state rather than assuming that native preview/model/geometry is ready.
     const context = this.context();
-    void this.engine.getState(context).then((state) => this.receive(state)).catch((error: unknown) => {
-      if (this.matches(context)) this.patch({ error: errorMessage(error) });
+    void this.engine.getState(context).then(async (state) => {
+      if (!this.matches(context)) return;
+      this.receive(state);
+      await this.startIfReady();
+    }).catch((error: unknown) => {
+      if (this.matches(context)) this.patch({ phase: 'error', busy: false, error: errorMessage(error) });
     });
   };
+  private async startIfReady(): Promise<void> {
+    const state = this.snapshot.session;
+    if (!state || !this.active || !this.snapshot.capabilities?.arSupported || !state.previewReady ||
+      this.viewReadySessionId !== state.sessionId || this.startingSessionId === state.sessionId || state.lifecycle !== 'created') return;
+    const generation = this.generation;
+    const sceneGeneration = this.sceneGeneration;
+    this.startingSessionId = state.sessionId;
+    try {
+      const started = await this.engine.startScene(this.context());
+      if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
+      this.receive(started);
+      this.patch({ phase: 'ready', busy: false, notice: this.snapshot.restoring ? '请对准参考图中的原场景，等待重定位后重新选择校准面。' : '移动 iPhone 扫描场景，点击平面校准，再切换到放灯。' });
+      if (!this.active) await this.updateActivity();
+    } catch (error) {
+      if (generation === this.generation && sceneGeneration === this.sceneGeneration) this.patch({ phase: 'error', busy: false, error: errorMessage(error) });
+    } finally {
+      if (generation === this.generation && sceneGeneration === this.sceneGeneration) this.startingSessionId = null;
+    }
+  }
   readonly setRenderMode = (renderMode: RenderMode): void => this.patch({ renderMode });
   readonly setInteractionMode = (interactionMode: InteractionMode): void => this.patch({ interactionMode });
 
@@ -299,7 +336,8 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     if (!state || state.lifecycle === 'closed' || state.lifecycle === 'failed') return;
     const context = this.context();
     try {
-      if (!this.active && state.lifecycle === 'running') this.receive(await this.engine.suspendScene(context));
+      if (this.active && state.lifecycle === 'created') await this.startIfReady();
+      else if (!this.active && state.lifecycle === 'running') this.receive(await this.engine.suspendScene(context));
       else if (this.active && state.lifecycle === 'suspended') this.receive(await this.engine.resumeScene(context));
     } catch (error) {
       if (this.matches(context)) throw error;

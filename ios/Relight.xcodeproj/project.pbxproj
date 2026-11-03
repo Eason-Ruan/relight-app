@@ -8,10 +8,17 @@
 
 /* Begin PBXBuildFile section */
 		13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB51A68108700A75B9A /* Images.xcassets */; };
+		2CFB0768F1F373A8A28EE4B3 /* ExpoModulesProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01BFACCA21BD5E0480B65141 /* ExpoModulesProvider.swift */; };
 		3DF2EEE74EB6EA5A34182CCA /* RuntimeIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4118DAE0DA0ACCCF389A765E /* RuntimeIntegrationTests.swift */; };
 		3E461D99554A48A4959DE609 /* SplashScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = AA286B85B6C04FC6940260E9 /* SplashScreen.storyboard */; };
+		46979980D82335ADCD55402E /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0337D54FA0DF39D20ED886A3 /* Foundation.framework */; };
+		5F9E22CAE24CCB2AD722470E /* EditorLifecycleUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBB3BD784B2FF85C2BC1B1C2 /* EditorLifecycleUITests.swift */; };
+		64237FFADF0FE30E7FA8FFA6 /* libPods-RelightTests.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 6D8EDA3E8953D346B223E791 /* libPods-RelightTests.a */; };
+		687ACD049E27DBBCF199B0EA /* ExpoModulesProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E0F65214CA5A92B9F1183E2 /* ExpoModulesProvider.swift */; };
+		88B6C134A84183B79136F45E /* libPods-Relight.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 1ABE4FC488820A87BC3A3DC8 /* libPods-Relight.a */; };
 		BB2F792D24A3F905000567C9 /* Expo.plist in Resources */ = {isa = PBXBuildFile; fileRef = BB2F792C24A3F905000567C9 /* Expo.plist */; };
 		D1EC9DE76A17BE7CE98C243E /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0337D54FA0DF39D20ED886A3 /* Foundation.framework */; };
+		D2A205B467DD53F93DECF5C4 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BC2879D00B06CC46809FA10B /* PrivacyInfo.xcprivacy */; };
 		F11748422D0307B40044C1D9 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11748412D0307B40044C1D9 /* AppDelegate.swift */; };
 		F11748442D0307B40044C1D9 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11748432D0307B40044C1D9 /* SceneDelegate.swift */; };
 /* End PBXBuildFile section */
@@ -24,16 +31,34 @@
 			remoteGlobalIDString = 13B07F861A680F5B00A75B9A;
 			remoteInfo = Relight;
 		};
+		2877E12D68F91A4B9FA9BC9E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 83CBB9F71A601CBA00E9B192 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 13B07F861A680F5B00A75B9A;
+			remoteInfo = Relight;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		01BFACCA21BD5E0480B65141 /* ExpoModulesProvider.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ExpoModulesProvider.swift; path = "Pods/Target Support Files/Pods-Relight/ExpoModulesProvider.swift"; sourceTree = "<group>"; };
 		0337D54FA0DF39D20ED886A3 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
+		0363EA3CAE0D600F373FBBA2 /* Pods-Relight.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Relight.debug.xcconfig"; path = "Target Support Files/Pods-Relight/Pods-Relight.debug.xcconfig"; sourceTree = "<group>"; };
 		13B07F961A680F5B00A75B9A /* Relight.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Relight.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		13B07FB51A68108700A75B9A /* Images.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Images.xcassets; path = Relight/Images.xcassets; sourceTree = "<group>"; };
 		13B07FB61A68108700A75B9A /* Info.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = Info.plist; path = Relight/Info.plist; sourceTree = "<group>"; };
+		1ABE4FC488820A87BC3A3DC8 /* libPods-Relight.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-Relight.a"; sourceTree = BUILT_PRODUCTS_DIR; };
 		4118DAE0DA0ACCCF389A765E /* RuntimeIntegrationTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RuntimeIntegrationTests.swift; sourceTree = "<group>"; };
+		6D8EDA3E8953D346B223E791 /* libPods-RelightTests.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-RelightTests.a"; sourceTree = BUILT_PRODUCTS_DIR; };
+		85BFF6BEAA0FC7065EA9CE0C /* Pods-RelightTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RelightTests.debug.xcconfig"; path = "Target Support Files/Pods-RelightTests/Pods-RelightTests.debug.xcconfig"; sourceTree = "<group>"; };
+		8E0F65214CA5A92B9F1183E2 /* ExpoModulesProvider.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ExpoModulesProvider.swift; path = "Pods/Target Support Files/Pods-RelightTests/ExpoModulesProvider.swift"; sourceTree = "<group>"; };
+		A64837941A2FD753AE6FFD2F /* Pods-RelightTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RelightTests.release.xcconfig"; path = "Target Support Files/Pods-RelightTests/Pods-RelightTests.release.xcconfig"; sourceTree = "<group>"; };
+		A94D97A3F673EEC320FA884B /* Pods-Relight.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Relight.release.xcconfig"; path = "Target Support Files/Pods-Relight/Pods-Relight.release.xcconfig"; sourceTree = "<group>"; };
 		AA286B85B6C04FC6940260E9 /* SplashScreen.storyboard */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = file.storyboard; name = SplashScreen.storyboard; path = Relight/SplashScreen.storyboard; sourceTree = "<group>"; };
+		B4D8F446666B06B7EE9C92D2 /* RelightUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RelightUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB2F792C24A3F905000567C9 /* Expo.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; path = Expo.plist; sourceTree = "<group>"; };
+		BBB3BD784B2FF85C2BC1B1C2 /* EditorLifecycleUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = EditorLifecycleUITests.swift; sourceTree = "<group>"; };
+		BC2879D00B06CC46809FA10B /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; includeInIndex = 1; name = PrivacyInfo.xcprivacy; path = Relight/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		BD60B706BF1ED4CD01EF5DA4 /* RelightTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RelightTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		ED297162215061F000B7C4FE /* JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = JavaScriptCore.framework; path = System/Library/Frameworks/JavaScriptCore.framework; sourceTree = SDKROOT; };
 		F11748412D0307B40044C1D9 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppDelegate.swift; path = Relight/AppDelegate.swift; sourceTree = "<group>"; };
@@ -46,6 +71,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				88B6C134A84183B79136F45E /* libPods-Relight.a in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -54,6 +80,15 @@
 			buildActionMask = 2147483647;
 			files = (
 				D1EC9DE76A17BE7CE98C243E /* Foundation.framework in Frameworks */,
+				64237FFADF0FE30E7FA8FFA6 /* libPods-RelightTests.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		333C7CCB8E8C519BF8532E3F /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				46979980D82335ADCD55402E /* Foundation.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -70,8 +105,17 @@
 				13B07FB51A68108700A75B9A /* Images.xcassets */,
 				13B07FB61A68108700A75B9A /* Info.plist */,
 				AA286B85B6C04FC6940260E9 /* SplashScreen.storyboard */,
+				BC2879D00B06CC46809FA10B /* PrivacyInfo.xcprivacy */,
 			);
 			name = Relight;
+			sourceTree = "<group>";
+		};
+		27AA2B481B1E020AF81DD93D /* RelightTests */ = {
+			isa = PBXGroup;
+			children = (
+				8E0F65214CA5A92B9F1183E2 /* ExpoModulesProvider.swift */,
+			);
+			name = RelightTests;
 			sourceTree = "<group>";
 		};
 		2D16E6871FA4F8E400B85C8A /* Frameworks */ = {
@@ -79,6 +123,8 @@
 			children = (
 				ED297162215061F000B7C4FE /* JavaScriptCore.framework */,
 				4914FB0BF01518055C2B21D7 /* iOS */,
+				1ABE4FC488820A87BC3A3DC8 /* libPods-Relight.a */,
+				6D8EDA3E8953D346B223E791 /* libPods-RelightTests.a */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -89,6 +135,15 @@
 				0337D54FA0DF39D20ED886A3 /* Foundation.framework */,
 			);
 			name = iOS;
+			sourceTree = "<group>";
+		};
+		56742D81779B17548E709C1E /* RelightUITests */ = {
+			isa = PBXGroup;
+			children = (
+				BBB3BD784B2FF85C2BC1B1C2 /* EditorLifecycleUITests.swift */,
+			);
+			name = RelightUITests;
+			path = RelightUITests;
 			sourceTree = "<group>";
 		};
 		5EDBB72E86A7420471EB4D89 /* RelightTests */ = {
@@ -115,6 +170,9 @@
 				83CBBA001A601CBA00E9B192 /* Products */,
 				2D16E6871FA4F8E400B85C8A /* Frameworks */,
 				5EDBB72E86A7420471EB4D89 /* RelightTests */,
+				EB2B981AD999228D329B0CBF /* Pods */,
+				A2AEBB2A2AAFF7B5EBF9F1B6 /* ExpoModulesProviders */,
+				56742D81779B17548E709C1E /* RelightUITests */,
 			);
 			indentWidth = 2;
 			sourceTree = "<group>";
@@ -126,8 +184,18 @@
 			children = (
 				13B07F961A680F5B00A75B9A /* Relight.app */,
 				BD60B706BF1ED4CD01EF5DA4 /* RelightTests.xctest */,
+				B4D8F446666B06B7EE9C92D2 /* RelightUITests.xctest */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		A2AEBB2A2AAFF7B5EBF9F1B6 /* ExpoModulesProviders */ = {
+			isa = PBXGroup;
+			children = (
+				CFA59CB072589FD82C1D052F /* Relight */,
+				27AA2B481B1E020AF81DD93D /* RelightTests */,
+			);
+			name = ExpoModulesProviders;
 			sourceTree = "<group>";
 		};
 		BB2F792B24A3F905000567C9 /* Supporting */ = {
@@ -139,6 +207,26 @@
 			path = Relight/Supporting;
 			sourceTree = "<group>";
 		};
+		CFA59CB072589FD82C1D052F /* Relight */ = {
+			isa = PBXGroup;
+			children = (
+				01BFACCA21BD5E0480B65141 /* ExpoModulesProvider.swift */,
+			);
+			name = Relight;
+			sourceTree = "<group>";
+		};
+		EB2B981AD999228D329B0CBF /* Pods */ = {
+			isa = PBXGroup;
+			children = (
+				0363EA3CAE0D600F373FBBA2 /* Pods-Relight.debug.xcconfig */,
+				A94D97A3F673EEC320FA884B /* Pods-Relight.release.xcconfig */,
+				A64837941A2FD753AE6FFD2F /* Pods-RelightTests.release.xcconfig */,
+				85BFF6BEAA0FC7065EA9CE0C /* Pods-RelightTests.debug.xcconfig */,
+			);
+			name = Pods;
+			path = Pods;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -147,12 +235,14 @@
 			buildConfigurationList = 13B07F931A680F5B00A75B9A /* Build configuration list for PBXNativeTarget "Relight" */;
 			buildPhases = (
 				08A4A3CD28434E44B6B9DE2E /* [CP] Check Pods Manifest.lock */,
+				BDE9E58700C50DE720C23FB1 /* [Expo] Configure project */,
 				13B07F871A680F5B00A75B9A /* Sources */,
 				13B07F8C1A680F5B00A75B9A /* Frameworks */,
 				13B07F8E1A680F5B00A75B9A /* Resources */,
 				00DD1BFF1BD5951E006B06BC /* Bundle React Native code and images */,
 				800E24972A6A228C8D4807E9 /* [CP] Copy Pods Resources */,
 				C9D081BBF4F04D978B8B6559 /* [Expo Dev Launcher] Strip Local Network Keys for Release */,
+				5F4500A824BF8398681FDA69 /* [CP] Embed Pods Frameworks */,
 			);
 			buildRules = (
 			);
@@ -163,10 +253,30 @@
 			productReference = 13B07F961A680F5B00A75B9A /* Relight.app */;
 			productType = "com.apple.product-type.application";
 		};
+		CB75083D32CF5157424A9813 /* RelightUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4C130C44849C7F9947DDF6CE /* Build configuration list for PBXNativeTarget "RelightUITests" */;
+			buildPhases = (
+				60B5DA4E8EE14F6EC6DB2C99 /* Sources */,
+				333C7CCB8E8C519BF8532E3F /* Frameworks */,
+				04614CED8DD97697ED2E375F /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5B558E1D1716453B6990688A /* PBXTargetDependency */,
+			);
+			name = RelightUITests;
+			productName = RelightUITests;
+			productReference = B4D8F446666B06B7EE9C92D2 /* RelightUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 		EDAA3379A942CBF4479A0603 /* RelightTests */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = C69B5353BBEB9152067A8A63 /* Build configuration list for PBXNativeTarget "RelightTests" */;
 			buildPhases = (
+				9DEE43341AAD80CAA292A7DE /* [CP] Check Pods Manifest.lock */,
+				6D6FC8247C222451FE2C020F /* [Expo] Configure project */,
 				2471E44654B4E5C7FC648DB2 /* Sources */,
 				247E49B1DF79759E110191E4 /* Frameworks */,
 				CE827CF2EE9F4B4237120D9E /* Resources */,
@@ -209,11 +319,19 @@
 			targets = (
 				13B07F861A680F5B00A75B9A /* Relight */,
 				EDAA3379A942CBF4479A0603 /* RelightTests */,
+				CB75083D32CF5157424A9813 /* RelightUITests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		04614CED8DD97697ED2E375F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		13B07F8E1A680F5B00A75B9A /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -221,6 +339,7 @@
 				BB2F792D24A3F905000567C9 /* Expo.plist in Resources */,
 				13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */,
 				3E461D99554A48A4959DE609 /* SplashScreen.storyboard in Resources */,
+				D2A205B467DD53F93DECF5C4 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -273,6 +392,61 @@
 			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
 			showEnvVarsInLog = 0;
 		};
+		5F4500A824BF8398681FDA69 /* [CP] Embed Pods Frameworks */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"${PODS_ROOT}/Target Support Files/Pods-Relight/Pods-Relight-frameworks.sh",
+				"${PODS_XCFRAMEWORKS_BUILD_DIR}/ExpoFileSystem/ExpoFileSystem.framework/ExpoFileSystem",
+				"${PODS_XCFRAMEWORKS_BUILD_DIR}/ExpoFont/ExpoFont.framework/ExpoFont",
+				"${PODS_XCFRAMEWORKS_BUILD_DIR}/ExpoModulesCore/ExpoModulesCore.framework/ExpoModulesCore",
+				"${PODS_XCFRAMEWORKS_BUILD_DIR}/ExpoModulesJSI/ExpoModulesJSI.framework/ExpoModulesJSI",
+				"${PODS_XCFRAMEWORKS_BUILD_DIR}/ExpoModulesWorklets/ExpoModulesWorklets.framework/ExpoModulesWorklets",
+				"${PODS_XCFRAMEWORKS_BUILD_DIR}/React-Core-prebuilt/React.framework/React",
+				"${PODS_XCFRAMEWORKS_BUILD_DIR}/ReactNativeDependencies/ReactNativeDependencies.framework/ReactNativeDependencies",
+				"${PODS_XCFRAMEWORKS_BUILD_DIR}/hermes-engine/Pre-built/hermesvm.framework/hermesvm",
+			);
+			name = "[CP] Embed Pods Frameworks";
+			outputPaths = (
+				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/ExpoFileSystem.framework",
+				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/ExpoFont.framework",
+				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/ExpoModulesCore.framework",
+				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/ExpoModulesJSI.framework",
+				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/ExpoModulesWorklets.framework",
+				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/React.framework",
+				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/ReactNativeDependencies.framework",
+				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/hermesvm.framework",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-Relight/Pods-Relight-frameworks.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
+		6D6FC8247C222451FE2C020F /* [Expo] Configure project */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/.xcode.env",
+				"$(SRCROOT)/.xcode.env.local",
+				"$(SRCROOT)/Pods/Target Support Files/Pods-RelightTests/expo-configure-project.sh",
+			);
+			name = "[Expo] Configure project";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/Pods/Target Support Files/Pods-RelightTests/ExpoModulesProvider.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# This script configures Expo modules and generates the modules provider file.\nbash -l -c \"./Pods/Target\\ Support\\ Files/Pods-RelightTests/expo-configure-project.sh\"\n";
+		};
 		800E24972A6A228C8D4807E9 /* [CP] Copy Pods Resources */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
@@ -281,19 +455,75 @@
 			inputPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-Relight/Pods-Relight-resources.sh",
 				"${PODS_CONFIGURATION_BUILD_DIR}/EXConstants/EXConstants.bundle",
-				"${PODS_CONFIGURATION_BUILD_DIR}/EXUpdates/EXUpdates.bundle",
-				"${PODS_CONFIGURATION_BUILD_DIR}/React-Core/RCTI18nStrings.bundle",
+				"${PODS_CONFIGURATION_BUILD_DIR}/EXConstants/ExpoConstants_privacy.bundle",
+				"${PODS_CONFIGURATION_BUILD_DIR}/ExpoFileSystem/ExpoFileSystem_privacy.bundle",
+				"${PODS_CONFIGURATION_BUILD_DIR}/React-cxxreact/React-cxxreact_privacy.bundle",
+				"${PODS_CONFIGURATION_BUILD_DIR}/React-timing/React-timing_privacy.bundle",
+				"${PODS_CONFIGURATION_BUILD_DIR}/SpatialRelight/SpatialRelightResources.bundle",
+				"${PODS_CONFIGURATION_BUILD_DIR}/expo-dev-launcher/EXDevLauncher.bundle",
+				"${PODS_CONFIGURATION_BUILD_DIR}/expo-dev-menu/EXDevMenu.bundle",
 			);
 			name = "[CP] Copy Pods Resources";
 			outputPaths = (
 				"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/EXConstants.bundle",
-				"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/EXUpdates.bundle",
-				"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/RCTI18nStrings.bundle",
+				"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/ExpoConstants_privacy.bundle",
+				"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/ExpoFileSystem_privacy.bundle",
+				"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/React-cxxreact_privacy.bundle",
+				"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/React-timing_privacy.bundle",
+				"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/SpatialRelightResources.bundle",
+				"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/EXDevLauncher.bundle",
+				"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/EXDevMenu.bundle",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-Relight/Pods-Relight-resources.sh\"\n";
 			showEnvVarsInLog = 0;
+		};
+		9DEE43341AAD80CAA292A7DE /* [CP] Check Pods Manifest.lock */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
+				"${PODS_ROOT}/Manifest.lock",
+			);
+			name = "[CP] Check Pods Manifest.lock";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Pods-RelightTests-checkManifestLockResult.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+			showEnvVarsInLog = 0;
+		};
+		BDE9E58700C50DE720C23FB1 /* [Expo] Configure project */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/.xcode.env",
+				"$(SRCROOT)/.xcode.env.local",
+				"$(SRCROOT)/Relight/Relight.entitlements",
+				"$(SRCROOT)/Pods/Target Support Files/Pods-Relight/expo-configure-project.sh",
+			);
+			name = "[Expo] Configure project";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/Pods/Target Support Files/Pods-Relight/ExpoModulesProvider.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# This script configures Expo modules and generates the modules provider file.\nbash -l -c \"./Pods/Target\\ Support\\ Files/Pods-Relight/expo-configure-project.sh\"\n";
 		};
 		C9D081BBF4F04D978B8B6559 /* [Expo Dev Launcher] Strip Local Network Keys for Release */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -318,6 +548,7 @@
 			files = (
 				F11748422D0307B40044C1D9 /* AppDelegate.swift in Sources */,
 				F11748442D0307B40044C1D9 /* SceneDelegate.swift in Sources */,
+				2CFB0768F1F373A8A28EE4B3 /* ExpoModulesProvider.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -326,6 +557,15 @@
 			buildActionMask = 2147483647;
 			files = (
 				3DF2EEE74EB6EA5A34182CCA /* RuntimeIntegrationTests.swift in Sources */,
+				687ACD049E27DBBCF199B0EA /* ExpoModulesProvider.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		60B5DA4E8EE14F6EC6DB2C99 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5F9E22CAE24CCB2AD722470E /* EditorLifecycleUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -338,11 +578,33 @@
 			target = 13B07F861A680F5B00A75B9A /* Relight */;
 			targetProxy = 0696742E7AA378F2FCFF9E6A /* PBXContainerItemProxy */;
 		};
+		5B558E1D1716453B6990688A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = Relight;
+			target = 13B07F861A680F5B00A75B9A /* Relight */;
+			targetProxy = 2877E12D68F91A4B9FA9BC9E /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		1015EBCF3BA113FD43F906D2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGNING_ALLOWED = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.easonruan.relightapp.uitests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Relight;
+			};
+			name = Debug;
+		};
 		13B07F941A680F5B00A75B9A /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0363EA3CAE0D600F373FBBA2 /* Pods-Relight.debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
@@ -366,6 +628,7 @@
 					"-ObjC",
 					"-lc++",
 				);
+				OTHER_SWIFT_FLAGS = "$(inherited) -D EXPO_CONFIGURATION_DEBUG";
 				PRODUCT_BUNDLE_IDENTIFIER = com.easonruan.relightapp;
 				PRODUCT_NAME = Relight;
 				SWIFT_OBJC_BRIDGING_HEADER = "Relight/Relight-Bridging-Header.h";
@@ -378,6 +641,7 @@
 		};
 		13B07F951A680F5B00A75B9A /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A94D97A3F673EEC320FA884B /* Pods-Relight.release.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
@@ -396,6 +660,7 @@
 					"-ObjC",
 					"-lc++",
 				);
+				OTHER_SWIFT_FLAGS = "$(inherited) -D EXPO_CONFIGURATION_RELEASE";
 				PRODUCT_BUNDLE_IDENTIFIER = com.easonruan.relightapp;
 				PRODUCT_NAME = Relight;
 				SWIFT_OBJC_BRIDGING_HEADER = "Relight/Relight-Bridging-Header.h";
@@ -405,14 +670,32 @@
 			};
 			name = Release;
 		};
+		535913AA5AFAD1B195EA77A4 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGNING_ALLOWED = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.easonruan.relightapp.uitests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Relight;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
 		6D46DB7B0F57E2CED1E22965 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 85BFF6BEAA0FC7065EA9CE0C /* Pods-RelightTests.debug.xcconfig */;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGNING_ALLOWED = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				OTHER_SWIFT_FLAGS = "$(inherited) -D EXPO_CONFIGURATION_DEBUG";
 				PRODUCT_BUNDLE_IDENTIFIER = com.easonruan.relightapp.tests;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -473,10 +756,22 @@
 					/usr/lib/swift,
 					"$(inherited)",
 				);
-				LIBRARY_SEARCH_PATHS = "\"$(inherited)\"";
+				LIBRARY_SEARCH_PATHS = "$(SDKROOT)/usr/lib/swift\"$(inherited)\"";
 				MTL_ENABLE_DEBUG_INFO = YES;
 				ONLY_ACTIVE_ARCH = YES;
+				OTHER_CFLAGS = (
+					"$(inherited)",
+					"-DRCT_REMOVE_LEGACY_ARCH=1",
+				);
+				OTHER_CPLUSPLUSFLAGS = (
+					"$(inherited)",
+					"-DRCT_REMOVE_LEGACY_ARCH=1",
+				);
+				PODFILE_DIR = "$(SRCROOT)";
+				REACT_NATIVE_PATH = "${PODS_ROOT}/../../node_modules/.pnpm/react-native@0.88.1_@babel+core@7.29.7_supports-color@8.1.1__@types+react@19.3.0_react@19.3.0_supports-color@8.1.1/node_modules/react-native";
 				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
+				USE_HERMES = true;
 			};
 			name = Debug;
 		};
@@ -525,21 +820,34 @@
 					/usr/lib/swift,
 					"$(inherited)",
 				);
-				LIBRARY_SEARCH_PATHS = "\"$(inherited)\"";
+				LIBRARY_SEARCH_PATHS = "$(SDKROOT)/usr/lib/swift\"$(inherited)\"";
 				MTL_ENABLE_DEBUG_INFO = NO;
+				OTHER_CFLAGS = (
+					"$(inherited)",
+					"-DRCT_REMOVE_LEGACY_ARCH=1",
+				);
+				OTHER_CPLUSPLUSFLAGS = (
+					"$(inherited)",
+					"-DRCT_REMOVE_LEGACY_ARCH=1",
+				);
+				PODFILE_DIR = "$(SRCROOT)";
+				REACT_NATIVE_PATH = "${PODS_ROOT}/../../node_modules/.pnpm/react-native@0.88.1_@babel+core@7.29.7_supports-color@8.1.1__@types+react@19.3.0_react@19.3.0_supports-color@8.1.1/node_modules/react-native";
 				SDKROOT = iphoneos;
+				USE_HERMES = true;
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
 		};
 		E3469D511343DB9573624501 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A64837941A2FD753AE6FFD2F /* Pods-RelightTests.release.xcconfig */;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGNING_ALLOWED = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				OTHER_SWIFT_FLAGS = "$(inherited) -D EXPO_CONFIGURATION_RELEASE";
 				PRODUCT_BUNDLE_IDENTIFIER = com.easonruan.relightapp.tests;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -557,6 +865,15 @@
 			buildConfigurations = (
 				13B07F941A680F5B00A75B9A /* Debug */,
 				13B07F951A680F5B00A75B9A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		4C130C44849C7F9947DDF6CE /* Build configuration list for PBXNativeTarget "RelightUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				535913AA5AFAD1B195EA77A4 /* Release */,
+				1015EBCF3BA113FD43F906D2 /* Debug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

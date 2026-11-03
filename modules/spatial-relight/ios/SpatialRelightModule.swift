@@ -3,8 +3,10 @@ import Foundation
 
 public final class SpatialRelightModule: Module {
     @MainActor private var registry: RelightRegistry?
+    @MainActor private var hostDestroyed = false
 
     @MainActor private func host() throws -> RelightRegistry {
+        guard !hostDestroyed else { throw RelightError(code: "HOST_CLOSED", message: "The Expo host has been destroyed.", recoverable: false) }
         if let registry { return registry }
         let owner = Bundle(for: SpatialRelightModule.self)
         let candidates = [owner, Bundle.main]
@@ -13,17 +15,25 @@ public final class SpatialRelightModule: Module {
             throw RelightError(code: "RESOURCES_MISSING", message: "SpatialRelightResources.bundle was not packaged.", recoverable: false)
         }
         let registry = RelightRegistry(resourceBundle: resources) { [weak self] name, body in
-            self?.sendEvent(name, body)
+            guard let self, !self.hostDestroyed else { return }
+            self.sendEvent(name, body)
         }
         self.registry = registry
         return registry
     }
 
-    private func perform(_ promise: Promise, _ operation: @escaping @MainActor () async throws -> Any?) {
+    private func perform(_ promise: Promise, context: [String: Any]? = nil, _ operation: @escaping @MainActor () async throws -> Any?) {
         Task { @MainActor in
-            do { promise.resolve(try await operation()) }
-            catch let error as RelightError { promise.reject(error.code, error.message) }
-            catch { promise.reject("NATIVE_ERROR", error.localizedDescription) }
+            do {
+                guard !hostDestroyed else { throw RelightError(code: "HOST_CLOSED", message: "The Expo host has been destroyed.", recoverable: false) }
+                promise.resolve(try await operation())
+            } catch {
+                let native = error as? RelightError ?? RelightError(code: "NATIVE_ERROR", message: error.localizedDescription)
+                var payload = native.dictionary
+                for key in ["sessionId", "sceneEpoch", "requestId"] { payload[key] = context?[key] }
+                if !hostDestroyed { self.sendEvent("onError", payload) }
+                promise.reject(native.code, native.message)
+            }
         }
     }
 
@@ -45,36 +55,36 @@ public final class SpatialRelightModule: Module {
             self.perform(promise) { try await self.host().openScene(options) }
         }
         AsyncFunction("startScene") { (context: [String: Any], promise: Promise) in
-            self.perform(promise) { try await self.host().runtime(for: context).startScene(context) }
+            self.perform(promise, context: context) { try await self.host().runtime(for: context).startScene(context) }
         }
         AsyncFunction("getState") { (context: [String: Any], promise: Promise) in
-            self.perform(promise) { try self.host().runtime(for: context).getState(context) }
+            self.perform(promise, context: context) { try self.host().runtime(for: context).getState(context) }
         }
         AsyncFunction("applyDraft") { (context: [String: Any], sequence: Double, lights: [[String: Any]], promise: Promise) in
-            self.perform(promise) {
+            self.perform(promise, context: context) {
                 try await self.host().runtime(for: context).applyDraft(context, draftSeq: Self.sequence(sequence), lights: lights)
             }
         }
         AsyncFunction("selectCalibration") { (context: [String: Any], point: [String: Any], revision: Double, promise: Promise) in
-            self.perform(promise) {
+            self.perform(promise, context: context) {
                 try await self.host().runtime(for: context).selectCalibration(context, point: point, viewportRevision: Self.sequence(revision))
             }
         }
         AsyncFunction("placeOrMoveLight") { (context: [String: Any], lightId: String, point: [String: Any], revision: Double, promise: Promise) in
-            self.perform(promise) {
+            self.perform(promise, context: context) {
                 try await self.host().runtime(for: context).placeOrMoveLight(context, lightId: lightId, point: point, viewportRevision: Self.sequence(revision))
             }
         }
         AsyncFunction("captureSnapshot") { (context: [String: Any], sequence: Double, revision: Double, promise: Promise) in
-            self.perform(promise) {
+            self.perform(promise, context: context) {
                 try await self.host().runtime(for: context).captureSnapshot(context, expectedDraftSeq: Self.sequence(sequence), expectedStateRevision: Self.sequence(revision))
             }
         }
         AsyncFunction("suspendScene") { (context: [String: Any], promise: Promise) in
-            self.perform(promise) { try await self.host().runtime(for: context).suspendScene(context) }
+            self.perform(promise, context: context) { try await self.host().runtime(for: context).suspendScene(context) }
         }
         AsyncFunction("resumeScene") { (context: [String: Any], promise: Promise) in
-            self.perform(promise) { try await self.host().runtime(for: context).resumeScene(context) }
+            self.perform(promise, context: context) { try await self.host().runtime(for: context).resumeScene(context) }
         }
         AsyncFunction("closeScene") { (sessionId: String, promise: Promise) in
             self.perform(promise) { await self.registry?.closeScene(sessionId); return nil }
@@ -86,7 +96,11 @@ public final class SpatialRelightModule: Module {
             Task { @MainActor in await self.registry?.suspendAll() }
         }
         OnAppContextDestroys {
-            Task { @MainActor in await self.registry?.closeAll(); self.registry = nil }
+            Task { @MainActor in
+                self.hostDestroyed = true
+                await self.registry?.closeAll()
+                self.registry = nil
+            }
         }
         View(SpatialRelightView.self) {
             Events("onPreviewReady", "onViewError")

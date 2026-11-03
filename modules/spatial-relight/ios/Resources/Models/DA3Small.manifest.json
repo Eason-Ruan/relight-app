@@ -58,5 +58,5 @@
     "Data/com.apple.CoreML/weights/weight.bin": "e98b16a7d6470b5b6ff114b1de1ed56282e2622c1661cd67433aaf5dd3ab91b6",
     "Manifest.json": "ed57524fc513155d393e2a5afd2d9a12697dfa17635144340f8d6c29f7532afd"
   },
-  "device_validation": "Not performed. Run validate_da3.py on host and the iPhone benchmark UI; host results do not prove ANE placement or FPS."
+  "device_validation": "Not performed. Run validate_da3.py on host and the iPhone Instruments profiling; host results do not prove ANE placement or FPS."
 }

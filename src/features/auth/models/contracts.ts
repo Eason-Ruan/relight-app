@@ -1,8 +1,12 @@
-export interface UserDTO { id: string; displayName: string; avatarAssetId?: string }
-export interface AuthSessionDTO { user: UserDTO; expiresAt: string }
+export interface UserDTO { userId: string; displayName?: string }
+/** Credentials stay in secure storage/transport adapters, outside view state. */
+export type AuthSessionDTO =
+  | { state: 'restoring'; workspaceId?: string }
+  | { state: 'signedOut'; workspaceId: string }
+  | { state: 'signedIn'; workspaceId: string; user: UserDTO };
 export interface AuthService {
-  currentSession(): Promise<AuthSessionDTO | null>;
-  signIn(provider: 'apple'): Promise<AuthSessionDTO>;
+  restoreSession(): Promise<AuthSessionDTO>;
+  signIn(input: { provider: 'apple' }): Promise<AuthSessionDTO>;
   signOut(): Promise<void>;
-  subscribe(listener: (session: AuthSessionDTO | null) => void): () => void;
+  observeSession(listener: (session: AuthSessionDTO) => void): () => void;
 }

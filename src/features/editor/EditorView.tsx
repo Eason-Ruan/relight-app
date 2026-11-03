@@ -8,6 +8,7 @@ import type { EditorViewModel } from './EditorViewModel';
 const modes: readonly [RenderMode, string][] = [['camera', '原图'], ['relight', '补光'], ['depth', '深度'], ['normals', '法线']];
 const trackingLabels = { initializing: '初始化', normal: '正常', limited: '受限', relocalizing: '重定位中', unavailable: '不可用' };
 const geometryLabels = { waitingCalibration: '等待校准', valid: '可用', stale: '等待刷新', failed: '失败' };
+const modelLabels = { ready: '就绪', loading: '加载中', failed: '失败' };
 
 function Button({ label, onPress, disabled = false, selected = false }: { label: string; onPress: () => void; disabled?: boolean; selected?: boolean }) {
   return <Pressable accessibilityRole="button" accessibilityState={{ disabled, selected }} disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.button, selected && styles.selected, disabled && styles.disabled, pressed && styles.pressed]}><Text style={[styles.buttonText, selected && styles.selectedText]}>{label}</Text></Pressable>;
@@ -37,9 +38,9 @@ export function EditorView({ viewModel, onBack }: { viewModel: EditorViewModel; 
     </View>
     <ScrollView contentContainerStyle={[styles.content, landscape && styles.landscape]} keyboardShouldPersistTaps="handled">
       <View style={[styles.previewColumn, landscape && { width: previewWidth }]}>
-        <View style={[styles.preview, { width: previewWidth, aspectRatio: landscape ? 4 / 3 : 3 / 4 }]}>
+        <View pointerEvents={session?.lifecycle === 'running' && !state.busy ? 'auto' : 'none'} style={[styles.preview, { width: previewWidth, aspectRatio: landscape ? 4 / 3 : 3 / 4 }]}>
           {session ? <SpatialRelightView
-            key={session.sessionId} sessionId={session.sessionId} renderMode={state.renderMode} interactionMode={state.interactionMode}
+            key={session.sessionId} testID="spatial-relight-preview" sessionId={session.sessionId} renderMode={state.renderMode} interactionMode={state.interactionMode}
             style={StyleSheet.absoluteFill}
             onPreviewReady={(event) => viewModel.previewReady(event.nativeEvent.sessionId, event.nativeEvent.viewportRevision)}
             onViewError={(event) => viewModel.viewError(event.nativeEvent)}
@@ -48,7 +49,7 @@ export function EditorView({ viewModel, onBack }: { viewModel: EditorViewModel; 
         </View>
         <View style={styles.row}>{modes.map(([mode, label]) => <Button key={mode} label={label} selected={mode === state.renderMode} onPress={() => viewModel.setRenderMode(mode)} disabled={!session} />)}</View>
         {session && <Text style={styles.status}>追踪：{trackingLabels[session.tracking]}　几何：{geometryLabels[session.geometryStatus]}{state.applying ? '　应用参数中' : ''}</Text>}
-        {session?.modelState === 'loading' && <Text style={styles.status}>深度模型加载中…</Text>}
+        {session && <Text style={styles.status}>深度模型：{modelLabels[session.modelState]}</Text>}
         {session?.modelMessage && <Text style={styles.status}>{session.modelMessage}</Text>}
         {session?.message && <Text style={styles.status}>{session.message}</Text>}
       </View>
@@ -58,8 +59,8 @@ export function EditorView({ viewModel, onBack }: { viewModel: EditorViewModel; 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>点击预览放置</Text>
           <View style={styles.row}>
-            <Button label="① 校准平面" selected={state.interactionMode === 'calibrate'} onPress={() => viewModel.setInteractionMode('calibrate')} disabled={!session || state.busy} />
-            <Button label="② 放置 / 移动灯" selected={state.interactionMode === 'light'} onPress={() => viewModel.setInteractionMode('light')} disabled={!session?.calibrationSelected || state.busy} />
+            <Button label="① 校准平面" selected={state.interactionMode === 'calibrate'} onPress={() => viewModel.setInteractionMode('calibrate')} disabled={session?.lifecycle !== 'running' || state.busy} />
+            <Button label="② 放置 / 移动灯" selected={state.interactionMode === 'light'} onPress={() => viewModel.setInteractionMode('light')} disabled={session?.lifecycle !== 'running' || !session.calibrationSelected || state.busy} />
           </View>
           <Text style={styles.helper}>先选择可识别的平面，再点击放灯。再次点击可移动现有灯光。</Text>
         </View>

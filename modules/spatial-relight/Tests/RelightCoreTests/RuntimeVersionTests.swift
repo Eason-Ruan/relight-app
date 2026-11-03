@@ -41,7 +41,9 @@ final class RuntimeVersionTests: XCTestCase {
         XCTAssertThrowsError(try draft.validate())
         draft.colorInputRGB = [1, 1, 1]; draft.pose.orientationQuat = [0,1,0,0]
         XCTAssertThrowsError(try draft.validate()) { XCTAssertEqual(($0 as? RelightError)?.code, "UNSUPPORTED_ORIENTATION") }
-        draft.pose.orientationQuat = [0,0,0,1]; draft.space = "imageUV"
+        draft.pose.orientationQuat = [0,0,0,1]; draft.colorMode = "temperature"; draft.colorTemperatureK = 6500
+        XCTAssertThrowsError(try draft.validate()) { XCTAssertEqual(($0 as? RelightError)?.code, "UNSUPPORTED_LIGHT") }
+        draft.colorMode = "rgb"; draft.colorTemperatureK = nil; draft.space = "imageUV"
         XCTAssertThrowsError(try draft.validate()) { XCTAssertEqual(($0 as? RelightError)?.code, "UNSUPPORTED_LIGHT") }
     }
 }

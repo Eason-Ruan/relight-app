@@ -2,7 +2,7 @@
 
 面向 iPhone、iOS 26+ 的 Expo / React Native 空间补光应用。React Native 负责界面与 MVVM 状态；本地 Expo 模块 `SpatialRelight` 负责 ARKit、DA3-Small Core ML 推理和 Metal 实时渲染。
 
-需求基线为[飞书产品文档](https://d5abb0zl2u.feishu.cn/wiki/VefNw02BgiwX7JkUr7kcaKwKn6f)的 **435 版**。原生能力迁移自 [Eason-Ruan/TypeGPU-relighting · e8ccdaa7](https://github.com/Eason-Ruan/TypeGPU-relighting/tree/e8ccdaa7)。本仓库独立安装、构建，不需要原仓库或其本地路径。
+需求基线为飞书[《系统架构设计与开发节奏》](https://d5abb0zl2u.feishu.cn/wiki/VefNw02BgiwX7JkUr7kcaKwKn6f)的 **435 版**。原生能力迁移自 [Eason-Ruan/TypeGPU-relighting · e8ccdaa7](https://github.com/Eason-Ruan/TypeGPU-relighting/tree/e8ccdaa7)。本仓库独立安装、构建，不需要原仓库或其本地路径。
 
 ## 当前可用范围
 
@@ -12,9 +12,9 @@
 - 新建演示场景、保存本机 AR 地图/灯光/参考图、恢复最近存档；恢复需要在原场景重定位并重新校准。
 - 追踪、模型、几何、异步错误和不支持 AR 的设备状态展示；前后台暂停/恢复与退出资源清理。
 
-当前入口中的 `ProjectListView` 是资料库展示壳。Project、Preset、Auth、Community、Translation、Assets、Sync 仅提供 DTO、接口和依赖边界，尚未连接业务服务。`projectId: 'demo'` 只标识技术演示，保存操作写入原生本机演示存档。
+当前入口中的 `ProjectListView` 是资料库展示壳。Project、Preset、Auth、Community、光源转译（LightTranslation）、Assets、Sync 仅提供 DTO、接口和依赖边界，尚未连接业务服务。`projectId: 'demo'` 只标识技术演示，保存操作写入原生本机演示存档。
 
-图像编辑、多灯、色温、任意方向、业务项目增删改、账号登录、社区、云同步、多语言服务、导出与诊断面板均不在当前实现范围。原生层会对尚不支持的模式和灯光参数返回明确错误。
+图像编辑、多灯、色温、任意方向、模板/光源坐标转译、业务项目增删改、账号登录、社区、云同步、导出与诊断面板均不在当前实现范围。原生层会对尚不支持的模式和灯光参数返回明确错误。
 
 ## 开发环境
 
@@ -77,7 +77,7 @@ xcodebuild -workspace ios/Relight.xcworkspace -scheme Relight \
   -derivedDataPath artifacts/DerivedData build CODE_SIGNING_ALLOWED=NO
 ```
 
-模拟器验收包括编译、原生模块加载、入口/编辑器界面、方向适配和“不支持 AR”的实际提示。模拟器不提供此应用所需的真实 AR 相机追踪，不能验收补光或地图恢复。
+模拟器验收包括编译、原生模块与 View 实际绑定、资源/模型状态、入口/编辑器界面、方向适配和“不支持 AR”的实际提示。编辑器保留 `created` session 并挂载原生 View，但不会启动 AR。模拟器不提供此应用所需的真实 AR 相机追踪，不能验收补光或地图恢复。
 
 真机验收应在 iOS 26+、支持 ARKit 的 iPhone 上完成：允许相机权限，缓慢扫描，校准并放灯；核对横竖屏点击位置、四种预览、灯高/强度/任意颜色与最终滑动值；确认保存、退出后恢复、参考图、重定位与重新校准，以及前后台和返回后的资源清理。拒绝相机权限、暂时失去追踪、模型不可用时应展示真实错误。性能、实际 ANE 分配和持续温控需要真机测量。
 

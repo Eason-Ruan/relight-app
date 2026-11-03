@@ -17,13 +17,13 @@ function deferred<T>() {
 async function settle() { for (let index = 0; index < 20; index++) await Promise.resolve(); }
 
 function harness() {
-  let current = state();
+  let current = state({ lifecycle: 'created', previewReady: false });
   const stateListeners = new Set<(value: SessionState) => void>();
   const errorListeners = new Set<(value: NativeError) => void>();
   const engine: SpatialRelightAdapter = {
     getCapabilities: vi.fn(async () => capabilities),
     openScene: vi.fn(async () => current),
-    startScene: vi.fn(async () => current),
+    startScene: vi.fn(async () => { current = state({ ...current, lifecycle: 'running', previewReady: true }); return current; }),
     getState: vi.fn(async () => current),
     applyDraft: vi.fn(async (_context: SceneContext, seq: number, lights: LightDraft[]) => {
       current = state({ ...current, eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1, appliedDraftSeq: seq, lights: lights.map((light) => ({ ...light, colorLinearRGB: light.colorInputRGB!, colorTransformVersion: 'linear-srgb-v1', basePositionM: current.lights[0].basePositionM, heightM: light.pose.positionM.y - current.lights[0].basePositionM.y })) });
@@ -40,19 +40,53 @@ function harness() {
     subscribeError: (listener) => { errorListeners.add(listener); return () => { errorListeners.delete(listener); }; },
   };
   const vm = new EditorViewModel(engine);
-  return { engine, vm, emit: (value: SessionState) => { current = value; stateListeners.forEach((listener) => listener(value)); }, emitError: (value: NativeError) => errorListeners.forEach((listener) => listener(value)), listeners: stateListeners };
+  return { engine, vm, ready: () => { current = state({ ...current, previewReady: true }); vm.previewReady(current.sessionId, current.viewportRevision); }, emit: (value: SessionState) => { current = value; stateListeners.forEach((listener) => listener(value)); }, emitError: (value: NativeError) => errorListeners.forEach((listener) => listener(value)), listeners: stateListeners };
 }
 const cleanups: (() => void)[] = [];
 afterEach(() => { cleanups.splice(0).forEach((cleanup) => cleanup()); vi.useRealTimers(); });
-async function connected() { const h = harness(); cleanups.push(h.vm.connect()); await settle(); return h; }
+async function connected() { const h = harness(); cleanups.push(h.vm.connect()); await settle(); h.ready(); await settle(); return h; }
 
 describe('EditorViewModel native lifecycle', () => {
-  it('does not create an AR session on unsupported devices', async () => {
+  it('binds a real native preview but never starts an AR session on unsupported devices', async () => {
     const h = harness();
     vi.mocked(h.engine.getCapabilities).mockResolvedValue({ ...capabilities, arSupported: false });
     cleanups.push(h.vm.connect()); await settle();
     expect(h.vm.getSnapshot().phase).toBe('unsupported');
-    expect(h.engine.openScene).not.toHaveBeenCalled();
+    expect(h.engine.openScene).toHaveBeenCalledWith({ projectId: 'demo', mode: 'ar' });
+    expect(h.vm.getSnapshot().session?.lifecycle).toBe('created');
+    h.ready(); await settle();
+    expect(h.engine.getState).toHaveBeenCalled();
+    expect(h.engine.startScene).not.toHaveBeenCalled();
+    expect(h.vm.getSnapshot().session?.previewReady).toBe(true);
+    expect(h.vm.getSnapshot().phase).toBe('unsupported');
+    await h.vm.newScene(); await h.vm.restoreLatest();
+    expect(h.engine.openScene).toHaveBeenCalledTimes(1);
+  });
+  it('starts a supported scene only after preview binding and only once across repeated layout events', async () => {
+    const h = harness(); const start = deferred<SessionState>();
+    vi.mocked(h.engine.startScene).mockReturnValue(start.promise);
+    cleanups.push(h.vm.connect()); await settle();
+    expect(h.engine.startScene).not.toHaveBeenCalled();
+    h.ready(); h.ready(); await settle();
+    expect(h.engine.startScene).toHaveBeenCalledOnce();
+    start.resolve(state()); await settle();
+    expect(h.vm.getSnapshot().phase).toBe('ready');
+  });
+  it('waits for foreground before starting a newly bound preview', async () => {
+    const h = harness(); h.vm.setAppActive(false);
+    cleanups.push(h.vm.connect()); await settle(); h.ready(); await settle();
+    expect(h.engine.startScene).not.toHaveBeenCalled();
+    h.vm.setAppActive(true); await settle();
+    expect(h.engine.startScene).toHaveBeenCalledOnce();
+    expect(h.vm.getSnapshot().phase).toBe('ready');
+  });
+  it('allows a new-scene retry after a preview binding error', async () => {
+    const h = harness(); cleanups.push(h.vm.connect()); await settle();
+    h.vm.viewError({ code: 'VIEW_FAILED', message: '原生预览绑定失败', recoverable: true, sessionId: 'session-1' });
+    expect(h.vm.getSnapshot().busy).toBe(false);
+    expect(h.vm.getSnapshot().phase).toBe('error');
+    await h.vm.newScene();
+    expect(h.engine.openScene).toHaveBeenCalledTimes(2);
   });
   it('closes a late openScene from a StrictMode cleanup and keeps the remount', async () => {
     const h = harness(); const opening = deferred<SessionState>();
@@ -60,6 +94,7 @@ describe('EditorViewModel native lifecycle', () => {
     vi.mocked(h.engine.startScene).mockResolvedValue(state({ sessionId: 'session-2' }));
     const disconnect = h.vm.connect(); await settle(); disconnect();
     cleanups.push(h.vm.connect()); await settle();
+    expect(h.engine.openScene).toHaveBeenCalledTimes(1);
     opening.resolve(state({ sessionId: 'orphan' })); await settle();
     expect(h.engine.closeScene).toHaveBeenCalledWith('orphan');
     expect(h.vm.getSnapshot().session?.sessionId).toBe('session-2');
@@ -158,7 +193,7 @@ describe('EditorViewModel light draft and archives', () => {
   });
   it('surfaces archive read errors without preventing real AR startup', async () => {
     const h = harness(); vi.mocked(h.engine.getLastDemoSnapshot).mockRejectedValue(new Error('损坏的存档'));
-    cleanups.push(h.vm.connect()); await settle();
+    cleanups.push(h.vm.connect()); await settle(); h.ready(); await settle();
     expect(h.vm.getSnapshot().phase).toBe('ready');
     expect(h.vm.getSnapshot().error).toContain('损坏的存档');
   });
@@ -172,10 +207,13 @@ describe('EditorViewModel light draft and archives', () => {
   });
   it('restores by closing the old session and opening a fresh session with only mapId', async () => {
     const h = harness(); vi.mocked(h.engine.getLastDemoSnapshot).mockResolvedValue(archived);
-    cleanups.push(h.vm.connect()); await settle();
-    vi.mocked(h.engine.openScene).mockResolvedValue(state({ sessionId: 'restored', tracking: 'relocalizing', geometryStatus: 'waitingCalibration', calibrationSelected: false, canSave: false }));
+    cleanups.push(h.vm.connect()); await settle(); h.ready(); await settle();
+    const restored = state({ sessionId: 'restored', lifecycle: 'created', tracking: 'relocalizing', geometryStatus: 'waitingCalibration', calibrationSelected: false, canSave: false });
+    vi.mocked(h.engine.openScene).mockResolvedValue(restored);
+    vi.mocked(h.engine.getState).mockResolvedValue(restored);
     vi.mocked(h.engine.startScene).mockResolvedValue(state({ sessionId: 'restored', tracking: 'relocalizing', geometryStatus: 'waitingCalibration', calibrationSelected: false, canSave: false }));
     await h.vm.restoreLatest();
+    h.vm.previewReady('restored', 1); await settle();
     expect(h.engine.closeScene).toHaveBeenCalledWith('session-1');
     expect(h.engine.openScene).toHaveBeenLastCalledWith({ projectId: 'demo', mode: 'ar', mapId: 'map-1' });
     expect(h.vm.getSnapshot().session?.sessionId).toBe('restored');

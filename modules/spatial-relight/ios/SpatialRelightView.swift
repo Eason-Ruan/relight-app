@@ -59,8 +59,9 @@ public final class SpatialRelightView: ExpoView {
         let generation = layoutGeneration, size = bounds.size
         Task { @MainActor [weak self, weak runtime] in
             guard let self, let runtime else { return }
+            guard self.runtime === runtime, self.window != nil, self.layoutGeneration == generation else { return }
             do {
-                let state = try await runtime.setViewport(size: size, orientation: orientation)
+                let state = try await runtime.setViewport(size: size, orientation: orientation, owner: self.metalView)
                 guard self.runtime === runtime, self.window != nil, self.layoutGeneration == generation,
                       let revision = state["viewportRevision"] as? UInt64, revision != self.lastReadyRevision else { return }
                 self.lastReadyRevision = revision
@@ -84,7 +85,10 @@ public final class SpatialRelightView: ExpoView {
                 } else if mode == "light" {
                     _ = try await runtime.placeOrMoveLight(context, lightId: lightId, point: normalized, viewportRevision: revision, source: "gesture")
                 } else { throw RelightError(code: "INVALID_INTERACTION", message: "Unknown interaction mode.") }
-            } catch { runtime.emitError(error, context: context); self?.report(error) }
+            } catch {
+                runtime.emitError(error, context: context)
+                if let self, self.runtime === runtime, self.window != nil { self.report(error) }
+            }
         }
     }
 

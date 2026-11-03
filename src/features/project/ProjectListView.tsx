@@ -7,8 +7,8 @@ export function ProjectListView({ viewModel }: { viewModel: ProjectListViewModel
   return <View style={styles.card}>
     <Text style={styles.title}>我的项目</Text>
     <Text style={styles.message}>{state.message}</Text>
-    {state.projects?.map((project) => <View style={styles.project} key={project.id}>
-      <Text style={styles.title}>{project.title}</Text><Text style={styles.message}>{project.mode === 'ar' ? '空间场景' : '图像场景'}</Text>
+    {state.projects?.map((project) => <View style={styles.project} key={project.projectId}>
+      <Text style={styles.title}>{project.name}</Text><Text style={styles.message}>{project.sourceAssetId ? '素材项目' : '空间项目'}</Text>
     </View>)}
   </View>;
 }

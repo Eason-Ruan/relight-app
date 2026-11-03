@@ -74,7 +74,12 @@ final class RuntimeIntegrationTests: XCTestCase {
         let second = MTKView(frame: first.frame)
         try runtime.attach(first); _ = try await runtime.setViewport(size: first.bounds.size, orientation: .portrait)
         try runtime.attach(second); _ = try await runtime.setViewport(size: second.bounds.size, orientation: .portrait)
+        let revision = runtime.currentState()["viewportRevision"] as? UInt64
         runtime.detach(first)
+        await expectError("STALE_VIEWPORT") {
+            _ = try await runtime.setViewport(size: first.bounds.size, orientation: .landscapeLeft, owner: first)
+        }
+        XCTAssertEqual(runtime.currentState()["viewportRevision"] as? UInt64, revision)
         XCTAssertEqual(runtime.currentState()["previewReady"] as? Bool, true)
         XCTAssertNil(first.delegate)
         XCTAssertNotNil(second.delegate)
@@ -92,6 +97,11 @@ final class RuntimeIntegrationTests: XCTestCase {
         await expectError("MAX_LIGHTS_EXCEEDED") { _ = try await runtime.applyDraft(context, draftSeq: 1, lights: [self.draft(), self.draft()]) }
         await expectError("UNSUPPORTED_ORIENTATION") { _ = try await runtime.applyDraft(context, draftSeq: 1, lights: [self.draft(orientation: [0,1,0,0])]) }
         await expectError("INVALID_LIGHT") { _ = try await runtime.applyDraft(context, draftSeq: 1, lights: [self.draft(color: [2,1,1])]) }
+        var temperature = self.draft()
+        temperature["colorMode"] = "temperature"
+        temperature.removeValue(forKey: "colorInputRGB")
+        temperature["colorTemperatureK"] = 6500
+        await expectError("UNSUPPORTED_LIGHT") { _ = try await runtime.applyDraft(context, draftSeq: 1, lights: [temperature]) }
         await registry.closeAll()
     }
 

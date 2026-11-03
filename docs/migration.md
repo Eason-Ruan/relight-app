@@ -25,7 +25,7 @@ Expo 原生胶水位于 `SpatialRelightModule.swift`、`SpatialRelightView.swift
 | 图像模式 | 类型契约保留 `image` / `imageUV` | 输入资产、图像坐标几何与编辑流程 |
 | 项目入口 | 简单入口、ProjectList 展示壳 | 真实项目资料库与产品导航 |
 | 本地保存 | 原生演示 AR 地图、灯光、参考图、恢复最近存档 | 项目文档与 Assets 的完整存储关系 |
-| Project / Preset / Auth / Community / Translation / Assets / Sync | DTO、服务接口与统一依赖声明 | 真实提供者、业务流程、权限、网络/离线与冲突策略 |
+| Project / Preset / Auth / Community / 光源转译 / Assets / Sync | v435 的不可变版本、工作区会话、LightTranslationService、资产与幂等同步 DTO/接口 | 真实提供者、业务流程、参考系转译、权限、网络/离线与冲突策略 |
 | 诊断、导出与模型选择 | 当前界面不提供 | 独立定义需求后实现与验证 |
 
 技术演示的 `projectId: 'demo'` 不对应持久项目；颜色预设按钮只提供本地 RGB 快捷输入，不构成 Preset Repository 的实现。原生返回不支持的模式时应展示错误，后续接入不得用假帧或固定成功响应替代。

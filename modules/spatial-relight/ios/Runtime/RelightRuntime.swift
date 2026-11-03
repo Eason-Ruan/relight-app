@@ -153,15 +153,21 @@ final class RelightRuntime {
         if !versions.closed { event() }
     }
     @discardableResult
-    func setViewport(size: CGSize, orientation: UIInterfaceOrientation) async throws -> [String: Any] {
+    func setViewport(size: CGSize, orientation: UIInterfaceOrientation, owner: MTKView? = nil) async throws -> [String: Any] {
         guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else {
             throw RelightError(code: "INVALID_VIEWPORT", message: "The preview must have nonzero finite dimensions.")
         }
         await acquireMutation(); defer { releaseMutation() }
         guard !versions.closed else { throw RelightError(code: "SESSION_CLOSED", message: "This scene is closed.") }
+        if let owner, attachedView !== owner {
+            throw RelightError(code: "STALE_VIEWPORT", message: "This view no longer owns the native preview.")
+        }
         if viewport != size || viewportOrientation != orientation {
             let epoch = versions.processingEpoch
             try await coordinator.setViewport(size, orientation: orientation); try ensureEpoch(epoch)
+            if let owner, attachedView !== owner {
+                throw RelightError(code: "STALE_VIEWPORT", message: "This view no longer owns the native preview.")
+            }
             viewport = size; viewportOrientation = orientation; viewportRevision += 1
             previewReady = attachedView != nil
             event()
@@ -212,7 +218,7 @@ final class RelightRuntime {
         #endif
     }
     private func normalizedPoint(_ value: [String: Any], revision: UInt64) throws -> CGPoint {
-        guard revision == viewportRevision, revision > 0 else {
+        guard previewReady, revision == viewportRevision, revision > 0 else {
             throw RelightError(code: "STALE_VIEWPORT", message: "The preview changed. Use the latest viewport revision and try again.")
         }
         guard let x = value["x"] as? NSNumber, let y = value["y"] as? NSNumber,
