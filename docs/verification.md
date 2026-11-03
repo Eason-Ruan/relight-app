@@ -11,7 +11,7 @@
 | TypeScript | `pnpm typecheck` | 通过 | 严格类型检查；包含原生桥接类型、MVVM、业务接口与 View |
 | 架构边界 | `pnpm lint` | 通过 | 业务 Model 不引入 React/Expo/原生适配器；无原工作区或其他相机/渲染栈依赖 |
 | JS 单元测试 | `pnpm test` | **21 项通过，0 失败** | ViewModel 生命周期、StrictMode 孤立 session 清理及串行创建、预览后启动、模拟器不启动 AR、前后台、事件排序、最终草稿、保存屏障、恢复、颜色转换与错误恢复 |
-| Swift 核心测试 | `pnpm test:swift` 对应 SwiftPM 测试，受限环境命令见下 | **38 项通过，0 失败** | 7 项多维数组/掩码、3 项工作失效、11 项几何、3 项不可变存档、3 项 profiler、4 项参考图映射、3 项资源解析、4 项运行版本契约 |
+| Swift 核心测试 | `pnpm test:swift` 对应 SwiftPM 测试，受限环境命令见下 | **41 项通过，0 失败** | 7 项多维数组/掩码、3 项工作失效、3 项排队帧版本隔离、11 项几何、3 项不可变存档、3 项 profiler、4 项参考图映射、3 项资源解析、4 项运行版本契约 |
 | 模型下载安全测试 | `python3 -m unittest discover -s tools -p 'test_*.py'` | **9 项通过，0 失败** | ZIP/包哈希与安全解压、文件集合及已有产物保留等下载边界 |
 | iOS JS / Hermes 导出 | `pnpm exec expo export --platform ios --output-dir /private/tmp/relight-app-js-export` | 通过 | 650 个模块，生成一个约 1.6 MB 的 iOS Hermes bundle；这不编译原生应用 |
 | Mac Metal 数值检查 | `tools/validate_renderer.swift` 编译的宿主工具，读取编译后的 `RelightShaders.metallib` | 通过 | 真正执行宿主 GPU 预处理、合成与 G-buffer pipeline；具体检查见下 |
@@ -20,9 +20,9 @@
 | Pods 安装完整性测试 | `rbenv exec bundle exec ruby tools/test_install_pods.rb` | **10 项通过，0 失败** | 路径标准化允许项及非预期 Podspec/依赖锁变化的拒绝边界 |
 | iOS simulator Release 构建 | `xcodebuild`，`iphonesimulator`，generic simulator destination | **BUILD SUCCEEDED** | arm64 + x86_64；日志 `/private/tmp/relight-ios-release-build.log` |
 | iOS device Release 构建 | `xcodebuild`，`iphoneos`，generic iOS destination | **BUILD SUCCEEDED** | arm64、未签名；日志 `/private/tmp/relight-ios-device-build.log`；此项不表示已经在真机运行 |
-| `RelightTests` iOS 宿主测试 | `Relight` scheme，Debug，iPhone simulator | **7 项通过，0 失败；2.119 s；TEST SUCCEEDED** | 日志 `/private/tmp/relight-native-test.log`；结果包 `artifacts/NativeResults2.xcresult` |
+| `RelightTests` iOS 宿主测试 | `Relight` scheme，Debug，iPhone simulator | **7 项通过，0 失败；1.172 s；TEST SUCCEEDED** | 日志 `/private/tmp/relight-native-test.log`；结果包 `artifacts/NativeResults3.xcresult` |
 
-SwiftPM 首次直接运行在 Codex 受限环境中因用户缓存写权限及嵌套 sandbox 失败，未进入测试。随后使用临时缓存和 SwiftPM 的 `--disable-sandbox` 完成编译及上述 38 项测试；外层工作区限制仍然有效。实际成功命令为：
+SwiftPM 首次直接运行在 Codex 受限环境中因用户缓存写权限及嵌套 sandbox 失败，未进入测试。随后使用临时缓存和 SwiftPM 的 `--disable-sandbox` 完成编译及上述 41 项测试；外层工作区限制仍然有效。实际成功命令为：
 
 ```sh
 CLANG_MODULE_CACHE_PATH=/private/tmp/relight-clang-cache \
@@ -31,6 +31,8 @@ swift test --disable-sandbox --package-path modules/spatial-relight
 ```
 
 SwiftPM 测试目标不包含 Expo Module、原生 View、ARSession 或完整 RelightRuntime 的 iOS 宿主执行。JS 测试的原生替身仅用于验证 ViewModel；它们不构成原生桥接已经运行的证明。
+
+推理队列新增 3 项回归测试：校准版本更新、暂停后同 epoch 恢复、以及最新帧合并。帧携带入队时的不可变 token，出队时校验，不重新领取当前版本。临时恢复旧的出队重新标记行为时，前两项回归测试确实失败；修复版本的全部 41 项测试通过。生产路径不生成测试帧。
 
 另行通过的 7 项 iOS 宿主测试实际初始化打包后的 Metal 资源、加载 DA3 并绑定预览；覆盖注册表替换/关闭幂等、宿主关闭期间迟到创建不会复活运行时、旧 View 不会解绑新 owner，以及不支持的模式/灯参数明确报错。模拟器 AR 启动被拒绝，未生成伪 tracking 或保存就绪状态。打包的 `SpatialRelightResources.bundle` 包含编译后的 `RelightShaders.metallib`、`DA3Small.mlmodelc`、manifest 与许可。
 
@@ -53,7 +55,7 @@ Mac Metal 检查由原生实现任务执行，日志保存于本次工作目录�
 - [模拟器编辑页截图](evidence/editor-portrait.png)：真实模型就绪与原生预览绑定；预览为空，因为没有启动 AR 相机。
 - [Metal 数值验证日志](evidence/metal-validation.txt)。
 
-完整 Xcode 结果包保留在 `artifacts/NativeResults2.xcresult` 与 `artifacts/UIResults5.xcresult`，构建产物和用户工作区数据不入 Git。GitHub Actions 按同一锁定环境执行契约、原生宿主与 Release UI 检查；最新状态以仓库 Actions 为准。
+完整 Xcode 结果包保留在 `artifacts/NativeResults3.xcresult` 与 `artifacts/UIResults5.xcresult`，构建产物和用户工作区数据不入 Git。GitHub Actions 按同一锁定环境执行契约、原生宿主与 Release UI 检查；最新状态以仓库 Actions 为准。
 
 ## 待真机验收
 

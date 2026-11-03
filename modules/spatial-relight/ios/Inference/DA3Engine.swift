@@ -23,9 +23,7 @@ final class DA3Engine: @unchecked Sendable {
     private let gate = DepthWorkGate()
     private var model: MLModel?
     private var modelVersion = "DA3-Small 336x252"
-    private let mailboxLock = NSLock()
-    private var latestFrame: FramePacket?
-    private var mailboxWakeScheduled = false
+    private let mailbox = DepthFrameMailbox()
     private var inFlight = false
     private var loading = false
     private var drainWaiters: [() -> Void] = []
@@ -45,19 +43,15 @@ final class DA3Engine: @unchecked Sendable {
     }
 
     func submit(_ frame: FramePacket) {
-        guard gate.token(for: frame.geometry.epoch) != nil else { return }
+        guard let token = gate.token(for: frame.geometry.epoch) else { return }
         // Capture no image in a dispatch closure; the newest mailbox and active request
         // are the only owners even if Core ML stalls indefinitely.
-        mailboxLock.lock()
-        latestFrame = frame
-        let shouldWake = !mailboxWakeScheduled
-        mailboxWakeScheduled = true
-        mailboxLock.unlock()
+        // Carry the token captured at submission. An invalidation may occur before
+        // the mailbox write; that late write must never acquire the new revision.
+        let shouldWake = mailbox.replace(frame, token: token)
         guard shouldWake else { return }
         control.async { [self] in
-            mailboxLock.lock()
-            mailboxWakeScheduled = false
-            mailboxLock.unlock()
+            mailbox.consumeWakeup()
             pump()
         }
     }
@@ -174,10 +168,7 @@ final class DA3Engine: @unchecked Sendable {
     private func pump() {
         guard gate.isActive, thermalState != .critical else { clearMailbox(); return }
         guard !inFlight, !loading, let model else { return }
-        mailboxLock.lock()
-        let hasPending = latestFrame != nil
-        mailboxLock.unlock()
-        guard hasPending else { return }
+        guard mailbox.hasPending else { return }
         let interval: Double = thermalState == .serious ? 0.5 : 0.2
         let remaining = interval - (CACurrentMediaTime() - lastStart)
         if remaining > 0 {
@@ -191,11 +182,9 @@ final class DA3Engine: @unchecked Sendable {
             control.asyncAfter(deadline: .now() + remaining, execute: item)
             return
         }
-        mailboxLock.lock()
-        let nextFrame = latestFrame
-        latestFrame = nil
-        mailboxLock.unlock()
-        guard let frame = nextFrame, let token = gate.token(for: frame.geometry.epoch) else { return }
+        guard let submission = mailbox.takeCurrent(using: gate) else { return }
+        let frame = submission.frame
+        let token = submission.token
         inFlight = true
         lastStart = CACurrentMediaTime()
         let version = modelVersion
@@ -281,9 +270,7 @@ final class DA3Engine: @unchecked Sendable {
     }
 
     private func clearMailbox() {
-        mailboxLock.lock()
-        latestFrame = nil
-        mailboxLock.unlock()
+        mailbox.clear()
     }
 
     /// Rect bounds refer to integer model pixel-center indices, min inclusive / max exclusive.
@@ -347,5 +334,52 @@ final class DA3Engine: @unchecked Sendable {
             case .invalidOutput: return "DA3 output dimensions, type, or valid image region are invalid."
             }
         }
+    }
+}
+
+/// The frame and the consumer/epoch token form one immutable queued submission.
+/// Keeping them together closes the token-check -> invalidation -> mailbox-write race.
+final class DepthFrameMailbox: @unchecked Sendable {
+    struct Submission: @unchecked Sendable {
+        let frame: FramePacket
+        let token: DepthWorkGate.Token
+    }
+    private let lock = NSLock()
+    private var latest: Submission?
+    private var wakeScheduled = false
+
+    /// Returns true only when the producer must enqueue a control-queue wakeup.
+    func replace(_ frame: FramePacket, token: DepthWorkGate.Token) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        latest = Submission(frame: frame, token: token)
+        let shouldWake = !wakeScheduled
+        wakeScheduled = true
+        return shouldWake
+    }
+
+    func consumeWakeup() {
+        lock.lock(); defer { lock.unlock() }
+        wakeScheduled = false
+    }
+
+    var hasPending: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return latest != nil
+    }
+
+    /// The same boundary is used by the inference pump and invalidation regression tests.
+    /// Later invalidation is still checked before ML and again before depth delivery.
+    func takeCurrent(using gate: DepthWorkGate) -> Submission? {
+        lock.lock()
+        let submission = latest
+        latest = nil
+        lock.unlock()
+        guard let submission, gate.accepts(submission.token) else { return nil }
+        return submission
+    }
+
+    func clear() {
+        lock.lock(); defer { lock.unlock() }
+        latest = nil
     }
 }
