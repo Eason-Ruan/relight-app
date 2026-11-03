@@ -1,10 +1,10 @@
-import type { ProjectRepository } from '../features/project/models/contracts';
-import type { PresetRepository } from '../features/preset/models/contracts';
-import type { AuthService } from '../features/auth/models/contracts';
-import type { CommunityRepository } from '../features/community/models/contracts';
-import type { LightTranslationService } from '../features/translation/models/contracts';
-import type { AssetRepository } from '../features/assets/models/contracts';
-import type { SyncService } from '../features/sync/models/contracts';
+import type { ProjectRepository } from '../models/project/contracts';
+import type { PresetRepository } from '../models/preset/contracts';
+import type { AuthService } from '../models/auth/contracts';
+import type { CommunityRepository } from '../models/community/contracts';
+import type { LightTranslationService } from '../models/translation/contracts';
+import type { AssetRepository } from '../models/assets/contracts';
+import type { SyncService } from '../models/sync/contracts';
 
 /** Application services are contracts only until genuine providers are integrated. */
 export interface BusinessDependencies {

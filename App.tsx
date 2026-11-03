@@ -2,10 +2,10 @@ import React, { useState } from 'react';
 import { Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { spatialRelight } from './modules/spatial-relight';
-import { EditorView } from './src/features/editor/EditorView';
-import { EditorViewModel } from './src/features/editor/EditorViewModel';
-import { ProjectListView } from './src/features/project/ProjectListView';
-import { ProjectListViewModel } from './src/features/project/ProjectListViewModel';
+import { EditorView } from './src/views/editor/EditorView';
+import { EditorViewModel } from './src/viewmodels/editor/EditorViewModel';
+import { ProjectListView } from './src/views/project/ProjectListView';
+import { ProjectListViewModel } from './src/viewmodels/project/ProjectListViewModel';
 
 export default function App() {
   const [screen, setScreen] = useState<'projects' | 'editor'>('projects');

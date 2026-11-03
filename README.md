@@ -94,3 +94,11 @@ xcodebuild -workspace ios/Relight.xcworkspace -scheme Relight \
 真机验收应在 iOS 26+、支持 ARKit 的 iPhone 上完成：允许相机权限，缓慢扫描，校准并放灯；核对横竖屏点击位置、四种预览、灯高/强度/任意颜色与最终滑动值；确认保存、退出后恢复、参考图、重定位与重新校准，以及前后台和返回后的资源清理。拒绝相机权限、暂时失去追踪、模型不可用时应展示真实错误。性能、实际 ANE 分配和持续温控需要真机测量。
 
 实现边界与桥接契约见[架构说明](docs/architecture.md)；迁移依据、源文件映射与后续接入约束见[迁移说明](docs/migration.md)。
+
+## 源码布局
+
+RN 采用层优先的 MVVM 组织：`src/views/<业务模块>` 放界面，
+`src/viewmodels/<业务模块>` 放状态与操作编排，`src/models/<业务模块>` 放业务 DTO 与服务契约。
+跨业务灯光 DTO 位于 `src/models/shared/lighting.ts`；`src/core` 放业务依赖组装契约，
+`src/shared` 放通用工具与可观察状态基类。
+原生 Expo 模块与 Runtime 位于 `modules/spatial-relight`，iOS 宿主位于 `ios`。

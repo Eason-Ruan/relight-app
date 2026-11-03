@@ -4,7 +4,7 @@ import Slider from '@react-native-community/slider';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SpatialRelightView } from '../../../modules/spatial-relight';
 import type { RenderMode } from '../../../modules/spatial-relight/src/types';
-import type { EditorViewModel } from './EditorViewModel';
+import type { EditorViewModel } from '../../viewmodels/editor/EditorViewModel';
 
 const modes: readonly [RenderMode, string][] = [['camera', '原图'], ['relight', '补光'], ['depth', '深度'], ['normals', '法线']];
 const trackingLabels = { initializing: '初始化', normal: '正常', limited: '受限', relocalizing: '重定位中', unavailable: '不可用' };

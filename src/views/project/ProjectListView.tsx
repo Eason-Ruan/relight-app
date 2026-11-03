@@ -1,6 +1,6 @@
 import React, { useSyncExternalStore } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import type { ProjectListViewModel } from './ProjectListViewModel';
+import type { ProjectListViewModel } from '../../viewmodels/project/ProjectListViewModel';
 
 export function ProjectListView({ viewModel }: { viewModel: ProjectListViewModel }) {
   const state = useSyncExternalStore(viewModel.subscribe, viewModel.getSnapshot, viewModel.getSnapshot);

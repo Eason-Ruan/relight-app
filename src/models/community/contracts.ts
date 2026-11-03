@@ -1,4 +1,4 @@
-import type { PresetRevisionDTO } from '../../preset/models/contracts';
+import type { PresetRevisionDTO } from '../preset/contracts';
 export interface CommunityPresetDTO { publicationId: string; presetRevisionId: string; presetId: string; authorId: string; name: string; previewAssetId?: string; publishedAt: string }
 /** Browse/fetch, import into personal presets and apply are distinct actions. */
 export interface CommunityRepository {

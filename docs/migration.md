@@ -11,7 +11,7 @@
 | Core ML DA3 深度推理 | `modules/spatial-relight/ios/Inference` | 固定 DA3-Small；异步单任务在途，模型来自新仓库私有 Release |
 | Metal 渲染与相机预处理 | `modules/spatial-relight/ios/Rendering` | 由 MTKView 显示回调驱动，方向、有效内容区域与世界重投影保持明确 |
 | ARWorldMap 与灯光保存 | `modules/spatial-relight/ios/Storage` | 原生不可变地图资产及最近演示索引；与业务项目 Repository 分开 |
-| 原有原生界面与控制逻辑 | `App.tsx`、`src/features/editor` | React Native View + 类型化 observable ViewModel；不依赖原来的 SwiftUI 页面 |
+| 原有原生界面与控制逻辑 | `App.tsx`、`src/views/editor`、`src/viewmodels/editor` | React Native View + 类型化 observable ViewModel；不依赖原来的 SwiftUI 页面 |
 | 原有模型导出 / 验证工具 | `tools/export_da3.py`、`tools/validate_da3.py` | 改为本仓库路径，保留固定上游 revision 与数值验证方式 |
 | 原有模型下载 | `tools/fetch_model.py`、`tools/model-release.json` | 固定下载新仓库自己的 Release，校验 ZIP 与包内 SHA256 |
 

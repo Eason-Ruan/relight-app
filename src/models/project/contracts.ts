@@ -1,5 +1,5 @@
-import type { LightingSnapshotDTO, LightSnapshotDTO } from '../../../core/models/lighting';
-import type { AssetDTO } from '../../assets/models/contracts';
+import type { LightingSnapshotDTO, LightSnapshotDTO } from '../shared/lighting';
+import type { AssetDTO } from '../assets/contracts';
 export type ProjectId = string;
 export interface ProjectDTO {
   projectId: ProjectId;

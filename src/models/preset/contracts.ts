@@ -1,4 +1,4 @@
-import type { LightIntentDTO, SceneReferenceDTO, TranslationResultDTO } from '../../../core/models/lighting';
+import type { LightIntentDTO, SceneReferenceDTO, TranslationResultDTO } from '../shared/lighting';
 export interface PresetDTO { presetId: string; workspaceId: string; name: string; headPresetRevisionId: string }
 export interface PresetRevisionDTO { presetRevisionId: string; presetId: string; schemaVersion: number; lightIntents: readonly LightIntentDTO[]; createdAt: string }
 export interface PresetRepository {

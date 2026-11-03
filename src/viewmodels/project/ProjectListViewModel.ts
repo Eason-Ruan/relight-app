@@ -1,4 +1,4 @@
-import type { ProjectSummaryDTO } from './models/contracts';
+import type { ProjectSummaryDTO } from '../../models/project/contracts';
 import { ObservableViewModel } from '../../shared/ObservableViewModel';
 
 export interface ProjectListSnapshot {

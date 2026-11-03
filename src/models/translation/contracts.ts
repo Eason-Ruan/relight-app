@@ -1,5 +1,5 @@
-import type { ColorInputDTO, LightDraftDTO, LightIntentDTO, LightingSnapshotDTO, RGB, SceneReferenceDTO, TranslationResultDTO } from '../../../core/models/lighting';
-import type { PresetRevisionDTO } from '../../preset/models/contracts';
+import type { ColorInputDTO, LightDraftDTO, LightIntentDTO, LightingSnapshotDTO, RGB, SceneReferenceDTO, TranslationResultDTO } from '../shared/lighting';
+import type { PresetRevisionDTO } from '../preset/contracts';
 
 export type NativeLightDraftDTO = LightDraftDTO;
 export interface LightCapabilitiesDTO {

@@ -28,7 +28,19 @@ flowchart TD
 
 `App.tsx` 仅切换入口和编辑器，未引入导航框架。View 负责布局、原生预览和输入；ViewModel 通过 `useSyncExternalStore` 向 React 发布稳定、不可变的类型化快照。生产依赖注入实际 `SpatialRelightAdapter`，测试替身只存在于测试文件。
 
-业务 Model 契约位于 `src/features/*/models/contracts.ts`，只依赖普通 DTO 或其他业务契约，不依赖 React、React Native、Expo 或原生渲染模块。`src/core/BusinessDependencies.ts` 统一声明未来服务依赖；当前未注册业务服务提供者。
+源码采用层优先的 MVVM 目录，每层内部按业务模块分组：
+
+```text
+src/
+├── views/                 # editor、project 的页面组件
+├── viewmodels/            # 页面状态与操作编排，测试与对应 ViewModel 同目录
+├── models/                # project、preset、auth、community、translation、assets、sync
+│   └── shared/lighting.ts # 跨业务共享的灯光 DTO
+├── core/                  # BusinessDependencies：业务服务依赖组装契约
+└── shared/                # 颜色工具与 ObservableViewModel 基类
+```
+
+业务 Model 契约位于 `src/models/*/contracts.ts`，只依赖普通 DTO 或其他业务契约，不依赖 React、React Native、Expo 或原生渲染模块。`src/core/BusinessDependencies.ts` 统一声明未来服务依赖；当前未注册业务服务提供者。
 
 | 模块 | 当前接口 | 尚未接入的能力 |
 | --- | --- | --- |
