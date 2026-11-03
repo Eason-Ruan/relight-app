@@ -1,0 +1,97 @@
+export type RenderMode = 'camera' | 'relight' | 'depth' | 'normals';
+export type InteractionMode = 'calibrate' | 'light';
+export type Vec3 = Readonly<{ x: number; y: number; z: number }>;
+export type RGB = readonly [number, number, number];
+export type Quaternion = readonly [number, number, number, number];
+export type ViewportPoint = Readonly<{ x: number; y: number }>;
+export type SceneContext = Readonly<{ sessionId: string; sceneEpoch: number; requestId: string }>;
+
+/** Position is the emitter position, in metres. RGB values are linear sRGB. */
+export interface LightDraft {
+  lightId: string;
+  space: 'arWorld' | 'imageUV';
+  pose: { positionM: Vec3; orientationQuat: Quaternion };
+  colorMode: 'rgb' | 'temperature';
+  colorInputRGB?: RGB;
+  colorTemperatureK?: number;
+  intensityScale: number;
+}
+export interface LightSnapshot extends LightDraft {
+  colorLinearRGB: RGB;
+  colorTransformVersion: string;
+  basePositionM: Vec3;
+  heightM: number;
+}
+export interface SessionState {
+  sessionId: string;
+  sceneEpoch: number;
+  eventSeq: number;
+  stateRevision: number;
+  appliedDraftSeq: number;
+  lifecycle: 'created' | 'running' | 'suspended' | 'closed' | 'failed';
+  previewReady: boolean;
+  viewportRevision: number;
+  modelState: 'loading' | 'ready' | 'failed';
+  tracking: 'initializing' | 'normal' | 'limited' | 'relocalizing' | 'unavailable';
+  mapping: 'notAvailable' | 'limited' | 'extending' | 'mapped';
+  calibrationSelected: boolean;
+  geometryStatus: 'waitingCalibration' | 'valid' | 'stale' | 'failed';
+  lights: LightSnapshot[];
+  canSave: boolean;
+  message?: string;
+  modelMessage?: string;
+  source?: string;
+  requestId?: string;
+}
+export interface Capabilities {
+  arSupported: boolean;
+  imageSupported: boolean;
+  maxLights: number;
+  supportedSpaces: LightDraft['space'][];
+  supportedColorModes: LightDraft['colorMode'][];
+  orientationSupported: boolean;
+  models: string[];
+  renderModes: RenderMode[];
+  computePolicy: string;
+}
+export interface OpenSceneRequest {
+  projectId: string;
+  mode: 'ar' | 'image';
+  sourceAssetId?: string;
+  mapId?: string;
+}
+export interface CapturedSnapshot {
+  schemaVersion: 1;
+  mapId: string;
+  lights: LightSnapshot[];
+  appliedDraftSeq: number;
+  stateRevision: number;
+  createdAt: string;
+  referenceImageUri?: string;
+  mapAssetRefs: { worldMapAssetId: string; mapPreviewAssetId?: string };
+}
+export interface NativeError {
+  code: string;
+  message: string;
+  recoverable: boolean;
+  sessionId?: string;
+  sceneEpoch?: number;
+  requestId?: string;
+}
+export type StateEvent = 'onStateChanged' | 'onLightChanged' | 'onGeometryState';
+export interface SpatialRelightAdapter {
+  getCapabilities(): Promise<Capabilities>;
+  openScene(options: OpenSceneRequest): Promise<SessionState>;
+  startScene(context: SceneContext): Promise<SessionState>;
+  getState(context: SceneContext): Promise<SessionState>;
+  applyDraft(context: SceneContext, draftSeq: number, lights: LightDraft[]): Promise<{ status: 'applied' | 'superseded'; state: SessionState }>;
+  selectCalibration(context: SceneContext, point: ViewportPoint, viewportRevision: number): Promise<SessionState>;
+  placeOrMoveLight(context: SceneContext, lightId: string, point: ViewportPoint, viewportRevision: number): Promise<SessionState>;
+  captureSnapshot(context: SceneContext, expectedDraftSeq: number, expectedStateRevision: number): Promise<CapturedSnapshot>;
+  suspendScene(context: SceneContext): Promise<SessionState>;
+  resumeScene(context: SceneContext): Promise<SessionState>;
+  closeScene(sessionId: string): Promise<void>;
+  getLastDemoSnapshot(): Promise<CapturedSnapshot | null>;
+  subscribeState(listener: (state: SessionState) => void): () => void;
+  subscribeError(listener: (error: NativeError) => void): () => void;
+}

@@ -1,0 +1,39 @@
+{
+  "name": "relight-app",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "packageManager": "pnpm@11.25.0",
+  "scripts": {
+    "start": "expo start --dev-client",
+    "ios": "expo run:ios",
+    "prebuild": "expo prebuild --platform ios --no-install",
+    "typecheck": "tsc --noEmit",
+    "lint": "node tools/check_architecture.mjs",
+    "test": "vitest run",
+    "test:swift": "swift test --package-path modules/spatial-relight",
+    "models:fetch": "python3 tools/fetch_model.py",
+    "pods": "rbenv exec bundle _2.6.9_ exec pod install --project-directory=ios"
+  },
+  "dependencies": {
+    "@react-native-community/slider": "5.2.1",
+    "expo": "58.0.22",
+    "expo-build-properties": "58.0.12",
+    "expo-dev-client": "58.0.18",
+    "expo-modules-core": "58.0.29",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "5.10.1"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "babel-preset-expo": "~58.0.23",
+    "typescript": "~6.0.3",
+    "vitest": "^4.0.18"
+  },
+  "expo": {
+    "autolinking": {
+      "nativeModulesDir": "./modules"
+    }
+  }
+}

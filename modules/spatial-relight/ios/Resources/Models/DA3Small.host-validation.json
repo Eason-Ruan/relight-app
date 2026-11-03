@@ -1,0 +1,44 @@
+{
+  "host_only": true,
+  "compute_policy": "cpu-ne",
+  "actual_ane_placement": "unverified; inspect on-device Core ML Instruments",
+  "passed": true,
+  "samples": [
+    {
+      "sample": "sample-0",
+      "host_prediction_ms": 53.38987499999348,
+      "depth": {
+        "finite": true,
+        "mean_relative_error": 0.0020881453529000282,
+        "p95_relative_error": 0.0069984703790396405,
+        "max_absolute_error": 0.05430769920349121,
+        "passed": true
+      },
+      "confidence": {
+        "finite": true,
+        "mean_relative_error": 0.0005666926153935492,
+        "p95_relative_error": 0.0024206157890148453,
+        "max_absolute_error": 0.03102278709411621,
+        "passed": true
+      }
+    },
+    {
+      "sample": "sample-1",
+      "host_prediction_ms": 18.39158299844712,
+      "depth": {
+        "finite": true,
+        "mean_relative_error": 0.0019578388892114162,
+        "p95_relative_error": 0.005868084891699254,
+        "max_absolute_error": 0.02445054054260254,
+        "passed": true
+      },
+      "confidence": {
+        "finite": true,
+        "mean_relative_error": 0.0014966337475925684,
+        "p95_relative_error": 0.004893723991699516,
+        "max_absolute_error": 0.027864694595336914,
+        "passed": true
+      }
+    }
+  ]
+}

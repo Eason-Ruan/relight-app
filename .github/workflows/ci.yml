@@ -1,0 +1,62 @@
+name: Validate Relight
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck && pnpm lint && pnpm test
+      - run: python3 -m unittest discover -s tools -p 'test_*.py'
+      - run: pnpm test:swift
+  ios:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: .ruby-version
+          bundler: 2.6.9
+          bundler-cache: true
+      - run: pnpm install --frozen-lockfile
+      - name: Fetch verified private model release
+        run: pnpm models:fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Activate Apple Metal compiler
+        run: |
+          xcodebuild -downloadComponent MetalToolchain
+          xcrun --kill-cache
+          xcrun --sdk iphonesimulator metal --version
+      - run: bundle exec pod install --project-directory=ios --deployment
+      - name: Unsigned iOS simulator build
+        run: >-
+          xcodebuild -workspace ios/Relight.xcworkspace -scheme Relight
+          -configuration Release -sdk iphonesimulator
+          -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath artifacts/DerivedData CODE_SIGNING_ALLOWED=NO build
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ios-build-diagnostics
+          path: artifacts/DerivedData/Logs

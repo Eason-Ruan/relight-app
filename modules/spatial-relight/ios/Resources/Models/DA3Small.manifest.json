@@ -1,0 +1,62 @@
+{
+  "source_url": "https://github.com/ByteDance-Seed/Depth-Anything-3.git",
+  "source_revision": "3d835ec1a5802d64a8b8b15f817a1ab54809bfe4",
+  "model_id": "depth-anything/DA3-SMALL",
+  "checkpoint_revision": "e08cab65ca0ec38e7826075418411ab90cab4da3",
+  "checkpoint_sha256": "364492e38a3a06d221ac75da7f6621ada3f2361cd24fde11ba79091e9f40efcf",
+  "license": "Apache-2.0",
+  "missing_checkpoint_keys_in_unused_ray_branch": [
+    "head.scratch.output_conv2_aux.1.2.weight",
+    "head.scratch.output_conv2_aux.1.2.bias",
+    "head.scratch.output_conv2_aux.2.2.weight",
+    "head.scratch.output_conv2_aux.2.2.bias",
+    "head.scratch.output_conv2_aux.3.2.weight",
+    "head.scratch.output_conv2_aux.3.2.bias"
+  ],
+  "license_url": "https://github.com/ByteDance-Seed/Depth-Anything-3/blob/3d835ec1a5802d64a8b8b15f817a1ab54809bfe4/LICENSE",
+  "input": {
+    "name": "image",
+    "width": 336,
+    "height": 252,
+    "color": "RGB",
+    "normalization": "ImageType 1/255 then one in-graph ImageNet normalization"
+  },
+  "output": {
+    "depth": "relative direct depth, not inverse depth or meters",
+    "confidence": "exp(logit)+1, not probability"
+  },
+  "precision": "fp16",
+  "minimum_os": "iOS18",
+  "packages": {
+    "torch": "2.7.1",
+    "coremltools": "9.0",
+    "numpy": "1.26.4",
+    "safetensors": "0.6.2"
+  },
+  "validation_images": [
+    {
+      "path": "assets/examples/SOH/000.png",
+      "sha256": "ea78c3b872b1e8b27de48cadf1d4a692cd42ddf5f72fcab78e2be2937935fb79"
+    },
+    {
+      "path": "assets/examples/SOH/010.png",
+      "sha256": "c91a69d4e050e75e3760fbacda18a452b9abcf3065e6d6bd940b4a99d48f7982"
+    }
+  ],
+  "static_trace_max_absolute_errors": [
+    [
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0
+    ]
+  ],
+  "package_files": {
+    "Data/com.apple.CoreML/model.mlmodel": "f225b3c7f8434717a387639868ad797fc052dec6d8c3a326cc499c3c7928aa57",
+    "Data/com.apple.CoreML/weights/weight.bin": "e98b16a7d6470b5b6ff114b1de1ed56282e2622c1661cd67433aaf5dd3ab91b6",
+    "Manifest.json": "ed57524fc513155d393e2a5afd2d9a12697dfa17635144340f8d6c29f7532afd"
+  },
+  "device_validation": "Not performed. Run validate_da3.py on host and the iPhone benchmark UI; host results do not prove ANE placement or FPS."
+}

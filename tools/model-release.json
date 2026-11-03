@@ -1,0 +1,10 @@
+{
+  "repository": "Eason-Ruan/relight-app",
+  "tag": "models-da3-small-v1",
+  "asset": "DA3Small-336x252.mlpackage.zip",
+  "sha256": "bc9129d00abfbca5a74695af5a2281c2bf4362b1a38f5a74e506c165a77b680b",
+  "bytes": 45677847,
+  "sourceRepository": "Eason-Ruan/TypeGPU-relighting",
+  "sourceCommit": "e8ccdaa7",
+  "packageManifest": "modules/spatial-relight/ios/Resources/Models/DA3Small.manifest.json"
+}

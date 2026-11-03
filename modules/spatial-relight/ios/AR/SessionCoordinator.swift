@@ -1,0 +1,329 @@
+import ARKit
+import Foundation
+import UIKit
+import simd
+
+struct SessionStatus: Equatable, Sendable {
+    var epoch: UInt64 = 0
+    var tracking = "initializing"
+    var mapping = "notAvailable"
+    var canSave = false
+    var restoring = false
+    var restoreTimedOut = false
+    var calibrationSelected = false
+}
+
+/// Every AR operation, delegate callback and its completion uses this serial queue.
+/// Completion means ARKit/exchange mutation has happened, never merely that work was enqueued.
+final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable {
+    private let session = ARSession()
+    private let queue = DispatchQueue(label: "relight.ar-session", qos: .userInteractive)
+    private let exchange: FrameExchange
+    private let profiler: PipelineProfiler?
+    private let onFrame: (FramePacket) -> Void
+    private let onStatus: (SessionStatus) -> Void
+    private let onMessage: (UInt64, String) -> Void
+    private let onLight: (UInt64, LightState) -> Void
+    private let onError: (UInt64, RelightError) -> Void
+    private var orientation: UIInterfaceOrientation = .portrait
+    private var viewport = CGSize(width: 720, height: 960)
+    private var epoch: UInt64 = 0
+    private var frameID: UInt64 = 0
+    private var lastStatusTime: TimeInterval = 0
+    private var minimumFrameTime: TimeInterval = 0
+    private var stableSince: TimeInterval?
+    private var selectedPlane: UUID?
+    private var selectedLocalPoint = SIMD3<Float>.zero
+    private var patch: CalibrationPatch?
+    private var lampAnchor: ARAnchor?
+    private var restoreStart: TimeInterval?
+    private var expectedLampName: String?
+    private var restoredLampFound = false
+    private var restoreTimedOut = false
+    private var isPaused = true
+    private var isClosed = false
+
+    init(exchange: FrameExchange, profiler: PipelineProfiler? = nil, onFrame: @escaping (FramePacket) -> Void,
+         onStatus: @escaping (SessionStatus) -> Void, onMessage: @escaping (UInt64, String) -> Void,
+         onLight: @escaping (UInt64, LightState) -> Void, onError: @escaping (UInt64, RelightError) -> Void) {
+        self.profiler = profiler; self.exchange = exchange; self.onFrame = onFrame
+        self.onStatus = onStatus; self.onMessage = onMessage; self.onLight = onLight; self.onError = onError
+        super.init(); session.delegate = self; session.delegateQueue = queue
+    }
+
+    private func perform<T>(_ body: @escaping () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do { continuation.resume(returning: try body()) }
+                catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+    private func requireActive(_ expectedEpoch: UInt64) throws {
+        guard !isClosed, !isPaused, epoch == expectedEpoch else {
+            throw RelightError(code: "STALE_OPERATION", message: "The AR scene changed before this operation could run.")
+        }
+    }
+    func setViewport(_ size: CGSize, orientation: UIInterfaceOrientation) async throws {
+        try await perform {
+            guard !self.isClosed else { throw RelightError(code: "SESSION_CLOSED", message: "This scene is closed.") }
+            self.viewport = size; self.orientation = orientation
+        }
+    }
+    func run(epoch: UInt64, map: ARWorldMap? = nil, light: LightState? = nil) async throws {
+        try await perform {
+            guard !self.isClosed else { throw RelightError(code: "SESSION_CLOSED", message: "This scene is closed.") }
+            self.epoch = epoch; self.isPaused = false; self.patch = nil; self.selectedPlane = nil
+            self.lampAnchor = nil; self.stableSince = nil; self.lastStatusTime = 0
+            self.minimumFrameTime = ProcessInfo.processInfo.systemUptime
+            self.restoreStart = map == nil ? nil : self.minimumFrameTime
+            self.expectedLampName = map == nil ? nil : light?.anchorName
+            self.restoredLampFound = false; self.restoreTimedOut = false
+            let configuration = ARWorldTrackingConfiguration()
+            configuration.planeDetection = [.horizontal, .vertical]
+            configuration.worldAlignment = .gravity; configuration.isLightEstimationEnabled = false
+            configuration.videoHDRAllowed = false
+            if let format = ARWorldTrackingConfiguration.supportedVideoFormats
+                .filter({ $0.framesPerSecond >= 60 && $0.imageResolution.width >= 960 })
+                .min(by: { $0.imageResolution.width * $0.imageResolution.height < $1.imageResolution.width * $1.imageResolution.height }) {
+                configuration.videoFormat = format
+            }
+            configuration.initialWorldMap = map
+            self.exchange.update {
+                let revision = $0.depthRevision, mode = $0.mode
+                $0 = RenderState(mode: mode, epoch: epoch, depthRevision: revision)
+                $0.light = light; $0.lightingEnabled = map == nil
+            }
+            self.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
+        }
+    }
+    func pause(epoch: UInt64) async throws {
+        try await perform {
+            self.isPaused = true; self.epoch = epoch; self.session.pause(); self.stableSince = nil
+            self.exchange.update { $0.epoch = epoch; $0.frame = nil; $0.depth = nil; $0.lightingEnabled = false }
+        }
+    }
+    func resume(epoch: UInt64) async throws {
+        try await perform {
+            guard !self.isClosed, let configuration = self.session.configuration else {
+                throw RelightError(code: "NOT_STARTED", message: "Start the AR scene before resuming it.")
+            }
+            self.epoch = epoch; self.isPaused = false; self.stableSince = nil
+            self.minimumFrameTime = ProcessInfo.processInfo.systemUptime
+            self.exchange.update { $0.epoch = epoch; $0.lightingEnabled = self.restoreStart == nil && !self.restoreTimedOut }
+            self.session.run(configuration)
+        }
+    }
+    func close(epoch: UInt64) async {
+        _ = try? await perform {
+            self.epoch = epoch; self.isClosed = true; self.isPaused = true; self.session.pause()
+            self.session.delegate = nil; self.patch = nil; self.lampAnchor = nil
+            self.exchange.update { $0.frame = nil; $0.depth = nil; $0.light = nil; $0.lightingEnabled = false; $0.epoch = epoch }
+        }
+    }
+    func calibrate(at point: CGPoint, epoch: UInt64) async throws {
+        try await perform {
+            try self.requireActive(epoch)
+            guard self.restoreStart == nil, !self.restoreTimedOut, let frame = self.session.currentFrame,
+                  case .normal = frame.camera.trackingState, let stable = self.stableSince,
+                  frame.timestamp - stable >= 0.5 else {
+                throw RelightError(code: "TRACKING_NOT_READY", message: "Scan slowly and wait for stable tracking before calibration.")
+            }
+            guard let hit = self.raycast(point), let plane = hit.anchor as? ARPlaneAnchor else {
+                throw RelightError(code: "NO_PLANE", message: "Select the center of a recognized, unobstructed plane.")
+            }
+            let local = simd_inverse(plane.transform) * hit.worldTransform.columns.3
+            let radius: Float = 0.18
+            let corners = [SIMD2(local.x-radius, local.z-radius), SIMD2(local.x+radius, local.z-radius),
+                           SIMD2(local.x-radius, local.z+radius), SIMD2(local.x+radius, local.z+radius)]
+            guard !plane.geometry.vertices.isEmpty, corners.allSatisfy({ self.contains($0, geometry: plane.geometry) }) else {
+                throw RelightError(code: "CALIBRATION_PATCH_TOO_SMALL", message: "Choose an unobstructed area at least 36 cm wide inside a recognized plane.")
+            }
+            self.selectedPlane = plane.identifier; self.selectedLocalPoint = SIMD3(local.x, local.y, local.z)
+            self.updatePatch(plane)
+            self.exchange.update { $0.depth = nil; $0.depthRevision += 1 }
+        }
+    }
+    func placeLight(at point: CGPoint, epoch: UInt64) async throws -> LightState {
+        try await perform {
+            try self.requireActive(epoch)
+            guard self.restoreStart == nil, !self.restoreTimedOut,
+                  let frame = self.session.currentFrame, case .normal = frame.camera.trackingState,
+                  let hit = self.raycast(point) else {
+                throw RelightError(code: "NO_PLANE", message: "Wait for normal tracking and tap a recognized plane to place the light.")
+            }
+            var light = self.exchange.read().light ?? LightState(basePosition: .zero)
+            let p = hit.worldTransform.columns.3
+            light.basePosition = SIMD3(p.x, p.y, p.z)
+            self.replaceLamp(light)
+            return light
+        }
+    }
+    func applyLight(_ light: LightState?, epoch: UInt64) async throws {
+        try await perform {
+            try self.requireActive(epoch)
+            if let light { self.replaceLamp(light) }
+            else {
+                if let anchor = self.lampAnchor { self.session.remove(anchor: anchor) }
+                self.lampAnchor = nil; self.exchange.update { $0.light = nil }
+            }
+        }
+    }
+    private func replaceLamp(_ light: LightState) {
+        let old = exchange.read().light
+        if old?.id != light.id || old?.basePosition != light.basePosition || lampAnchor == nil {
+            if let anchor = lampAnchor { session.remove(anchor: anchor) }
+            var transform = matrix_identity_float4x4
+            transform.columns.3 = SIMD4(light.basePosition, 1)
+            let anchor = ARAnchor(name: light.anchorName, transform: transform)
+            lampAnchor = anchor; session.add(anchor: anchor)
+        }
+        exchange.update { $0.light = light }
+    }
+    func captureMap(epoch: UInt64) async throws -> ARWorldMap {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    try self.requireActive(epoch)
+                    guard let frame = self.session.currentFrame, frame.worldMappingStatus == .mapped,
+                          case .normal = frame.camera.trackingState, self.restoreStart == nil,
+                          !self.restoreTimedOut, self.exchange.read().light != nil else {
+                        throw RelightError(code: "MAP_NOT_READY", message: "Place a light and continue scanning until the map can be saved.")
+                    }
+                    self.session.getCurrentWorldMap { map, error in
+                        self.queue.async {
+                            do {
+                                try self.requireActive(epoch)
+                                if let map { continuation.resume(returning: map) }
+                                else { continuation.resume(throwing: error ?? RelightError(code: "MAP_CAPTURE_FAILED", message: "ARKit could not capture a world map.")) }
+                            } catch { continuation.resume(throwing: error) }
+                        }
+                    }
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    private func raycast(_ point: CGPoint) -> ARRaycastResult? {
+        guard let frame = session.currentFrame else { return nil }
+        let uv = point.applying(frame.displayTransform(for: orientation, viewportSize: viewport).inverted())
+        let pixel = SIMD3(Float(uv.x * CGFloat(CVPixelBufferGetWidth(frame.capturedImage))),
+                          Float(uv.y * CGFloat(CVPixelBufferGetHeight(frame.capturedImage))), 1)
+        let cvRay = simd_inverse(frame.camera.intrinsics) * pixel
+        let direction = frame.camera.transform * SIMD4(cvRay.x, -cvRay.y, -cvRay.z, 0)
+        let origin = frame.camera.transform.columns.3
+        let query = ARRaycastQuery(origin: SIMD3(origin.x, origin.y, origin.z),
+            direction: simd_normalize(SIMD3(direction.x, direction.y, direction.z)),
+            allowing: .existingPlaneGeometry, alignment: .any)
+        return session.raycast(query).first
+    }
+    private func contains(_ point: SIMD2<Float>, geometry: ARPlaneGeometry) -> Bool {
+        let boundary = geometry.boundaryVertices
+        guard boundary.count >= 3 else { return false }
+        var inside = false, j = boundary.count - 1
+        for i in 0..<boundary.count {
+            let a = boundary[i], b = boundary[j]
+            if (a.z > point.y) != (b.z > point.y), point.x < (b.x-a.x) * (point.y-a.z) / (b.z-a.z) + a.x { inside.toggle() }
+            j = i
+        }
+        return inside
+    }
+    private func updatePatch(_ plane: ARPlaneAnchor) {
+        let world = plane.transform * SIMD4(selectedLocalPoint, 1)
+        let x = plane.transform.columns.0, y = plane.transform.columns.1, z = plane.transform.columns.2
+        patch = CalibrationPatch(anchorID: plane.identifier, center: SIMD3(world.x, world.y, world.z),
+            normal: simd_normalize(SIMD3(y.x,y.y,y.z)), tangent: simd_normalize(SIMD3(x.x,x.y,x.z)),
+            bitangent: simd_normalize(SIMD3(z.x,z.y,z.z)), halfExtent: 0.18)
+    }
+    func session(_ session: ARSession, didUpdate frame: ARFrame) {
+        guard !isPaused, !isClosed, frame.timestamp >= minimumFrameTime else { return }
+        let start = PipelineProfiler.now
+        let normal: Bool
+        let tracking: String
+        switch frame.camera.trackingState {
+        case .normal: normal = true; tracking = "normal"
+        case .notAvailable: normal = false; tracking = "unavailable"
+        case .limited(let reason):
+            normal = false
+            switch reason {
+            case .initializing: tracking = "initializing"
+            case .relocalizing: tracking = "relocalizing"
+            default: tracking = "limited"
+            }
+        }
+        if normal { if stableSince == nil { stableSince = frame.timestamp } } else { stableSince = nil }
+        if let restore = restoreStart {
+            if normal && restoredLampFound {
+                restoreStart = nil; expectedLampName = nil; exchange.update { $0.lightingEnabled = true }
+                onMessage(epoch, "Map and light restored. Select an unobstructed plane to recalibrate depth.")
+            } else if ProcessInfo.processInfo.systemUptime - restore >= 30 {
+                restoreTimedOut = true; restoreStart = nil
+                exchange.update { $0.lightingEnabled = false; $0.depth = nil }
+                onError(epoch, RelightError(code: "RELOCALIZATION_TIMEOUT", message: "Relocalization timed out. Return to the reference viewpoint or create a new scene."))
+            }
+        }
+        if let id = selectedPlane, let plane = frame.anchors.first(where: { $0.identifier == id }) as? ARPlaneAnchor { updatePatch(plane) }
+        frameID += 1
+        let geometry = FrameGeometry(id: frameID, timestamp: frame.timestamp, epoch: epoch,
+            imageWidth: CVPixelBufferGetWidth(frame.capturedImage), imageHeight: CVPixelBufferGetHeight(frame.capturedImage),
+            intrinsics: frame.camera.intrinsics, cameraToWorld: frame.camera.transform)
+        profiler?.latency(.arDelivery, frame: geometry, until: start)
+        defer { profiler?.record(.arCallback, frame: geometry.id, epoch: epoch, start: start, milliseconds: (PipelineProfiler.now-start)*1000, note: tracking) }
+        let projection = frame.camera.projectionMatrix(for: orientation, viewportSize: viewport, zNear: 0.05, zFar: 20)
+            * frame.camera.viewMatrix(for: orientation) * frame.camera.transform
+        let packet = FramePacket(geometry: geometry, image: frame.capturedImage,
+            displayTransform: frame.displayTransform(for: orientation, viewportSize: viewport), projection: projection,
+            trackingNormal: normal && restoreStart == nil && !restoreTimedOut, calibration: patch)
+        exchange.update { if $0.epoch == epoch { $0.frame = packet } }
+        onFrame(packet)
+        if frame.timestamp-lastStatusTime >= 0.25 {
+            lastStatusTime = frame.timestamp
+            let mapping: String
+            switch frame.worldMappingStatus {
+            case .mapped: mapping = "mapped"
+            case .extending: mapping = "extending"
+            case .limited: mapping = "limited"
+            default: mapping = "notAvailable"
+            }
+            onStatus(SessionStatus(epoch: epoch, tracking: restoreStart == nil ? tracking : "relocalizing", mapping: mapping,
+                canSave: normal && frame.worldMappingStatus == .mapped && exchange.read().light != nil && restoreStart == nil && !restoreTimedOut,
+                restoring: restoreStart != nil, restoreTimedOut: restoreTimedOut, calibrationSelected: patch != nil))
+        }
+    }
+    func session(_ session: ARSession, didAdd anchors: [ARAnchor]) { updateAnchors(anchors) }
+    func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) { updateAnchors(anchors) }
+    private func updateAnchors(_ anchors: [ARAnchor]) {
+        guard !isPaused, !isClosed else { return }
+        for anchor in anchors {
+            if anchor.name == expectedLampName { restoredLampFound = true; lampAnchor = anchor }
+            guard anchor.name == exchange.read().light?.anchorName,
+                  anchor.identifier == lampAnchor?.identifier || anchor.name == expectedLampName else { continue }
+            let p = anchor.transform.columns.3
+            guard var light = exchange.read().light, light.basePosition != SIMD3(p.x,p.y,p.z) else { continue }
+            light.basePosition = SIMD3(p.x,p.y,p.z); exchange.update { $0.light = light }; onLight(epoch, light)
+        }
+    }
+    func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
+        guard !isPaused, !isClosed else { return }
+        if anchors.contains(where: { $0.identifier == selectedPlane }) {
+            patch = nil; selectedPlane = nil
+            exchange.update { $0.depth = nil; $0.depthRevision += 1 }
+            onMessage(epoch, "The calibration plane was removed. Select a plane again.")
+        }
+    }
+    func sessionWasInterrupted(_ session: ARSession) {
+        guard !isClosed, !isPaused else { return }
+        exchange.update { $0.lightingEnabled = false; $0.depth = nil; $0.depthRevision += 1 }
+        onError(epoch, RelightError(code: "AR_INTERRUPTED", message: "AR was interrupted. Wait for tracking to recover."))
+    }
+    func sessionInterruptionEnded(_ session: ARSession) {
+        guard !isClosed, !isPaused else { return }
+        stableSince = nil
+        exchange.update { $0.lightingEnabled = !restoreTimedOut && restoreStart == nil }
+    }
+    func session(_ session: ARSession, didFailWithError error: Error) {
+        guard !isClosed else { return }
+        exchange.update { $0.lightingEnabled = false; $0.depth = nil }
+        onError(epoch, RelightError(code: "AR_FAILED", message: error.localizedDescription, recoverable: false))
+    }
+}
