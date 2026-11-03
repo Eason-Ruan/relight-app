@@ -1,6 +1,7 @@
-import React, { useEffect, useSyncExternalStore } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { AppState, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import Slider from '@react-native-community/slider';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SpatialRelightView } from '../../../modules/spatial-relight';
 import type { RenderMode } from '../../../modules/spatial-relight/src/types';
 import type { EditorViewModel } from './EditorViewModel';
@@ -17,6 +18,8 @@ function Button({ label, onPress, disabled = false, selected = false }: { label:
 export function EditorView({ viewModel, onBack }: { viewModel: EditorViewModel; onBack: () => void }) {
   const state = useSyncExternalStore(viewModel.subscribe, viewModel.getSnapshot, viewModel.getSnapshot);
   const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const landscape = width > height;
   useEffect(() => {
     const disconnect = viewModel.connect();
@@ -30,14 +33,19 @@ export function EditorView({ viewModel, onBack }: { viewModel: EditorViewModel; 
   const lightHeight = light && base ? Math.max(0, Math.min(3, light.pose.positionM.y - base.y)) : 0.6;
   const editable = !!light && session?.lifecycle === 'running' && !state.busy;
   const saveEnabled = !!session?.canSave && !state.busy;
-  const previewWidth = landscape ? Math.min(width * 0.57, (height - 126) * 4 / 3) : width - 40;
+  // The parent SafeAreaView already applies insets. Measure its actual child
+  // viewport so a landscape row never sizes itself from unbounded text content.
+  const viewportWidth = measuredWidth ?? Math.max(0, width - insets.left - insets.right);
+  const contentWidth = Math.max(0, viewportWidth - 40);
+  const previewWidth = landscape ? Math.min(contentWidth * 0.57, Math.max(0, height - 126) * 4 / 3) : contentWidth;
+  const controlsWidth = landscape ? Math.max(0, contentWidth - previewWidth - 20) : contentWidth;
   return <View style={styles.root}>
     <View style={styles.header}>
       <Button label="‹ 返回" onPress={onBack} />
       <View style={styles.heading}><Text style={styles.title}>空间补光</Text><Text style={styles.subtitle}>本机演示 · DA3</Text></View>
     </View>
-    <ScrollView contentContainerStyle={[styles.content, landscape && styles.landscape]} keyboardShouldPersistTaps="handled">
-      <View style={[styles.previewColumn, landscape && { width: previewWidth }]}>
+    <ScrollView testID="editor-scroll" onLayout={(event) => setMeasuredWidth(event.nativeEvent.layout.width)} contentContainerStyle={[styles.content, { width: viewportWidth }, landscape && styles.landscape]} keyboardShouldPersistTaps="handled">
+      <View style={[styles.previewColumn, { width: previewWidth }]}>
         <View pointerEvents={session?.lifecycle === 'running' && !state.busy ? 'auto' : 'none'} style={[styles.preview, { width: previewWidth, aspectRatio: landscape ? 4 / 3 : 3 / 4 }]}>
           {session ? <SpatialRelightView
             key={session.sessionId} testID="spatial-relight-preview" sessionId={session.sessionId} renderMode={state.renderMode} interactionMode={state.interactionMode}
@@ -53,16 +61,16 @@ export function EditorView({ viewModel, onBack }: { viewModel: EditorViewModel; 
         {session?.modelMessage && <Text style={styles.status}>{session.modelMessage}</Text>}
         {session?.message && <Text style={styles.status}>{session.message}</Text>}
       </View>
-      <View style={[styles.controls, landscape && styles.landscapeControls]}>
+      <View testID="editor-controls" collapsable={false} style={[styles.controls, { width: controlsWidth }]}>
         {state.error && <Text accessibilityRole="alert" style={styles.error}>{state.error}</Text>}
-        {state.notice && <Text style={styles.notice}>{state.notice}</Text>}
-        <View style={styles.card}>
+        {state.notice && <Text testID="editor-notice" style={styles.notice}>{state.notice}</Text>}
+        <View testID="editor-placement-card" collapsable={false} style={styles.card}>
           <Text style={styles.sectionTitle}>点击预览放置</Text>
           <View style={styles.row}>
             <Button label="① 校准平面" selected={state.interactionMode === 'calibrate'} onPress={() => viewModel.setInteractionMode('calibrate')} disabled={session?.lifecycle !== 'running' || state.busy} />
             <Button label="② 放置 / 移动灯" selected={state.interactionMode === 'light'} onPress={() => viewModel.setInteractionMode('light')} disabled={session?.lifecycle !== 'running' || !session.calibrationSelected || state.busy} />
           </View>
-          <Text style={styles.helper}>先选择可识别的平面，再点击放灯。再次点击可移动现有灯光。</Text>
+          <Text testID="editor-placement-help" style={styles.helper}>先选择可识别的平面，再点击放灯。再次点击可移动现有灯光。</Text>
         </View>
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>灯光</Text>
@@ -94,5 +102,5 @@ export function EditorView({ viewModel, onBack }: { viewModel: EditorViewModel; 
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#0D1319' }, header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 12, gap: 15 }, heading: { gap: 3 }, title: { color: '#F4F2E9', fontSize: 23, fontWeight: '700' }, subtitle: { color: '#91A0AC', fontSize: 12 }, content: { padding: 20, paddingTop: 6, gap: 20, paddingBottom: 40 }, landscape: { flexDirection: 'row', alignItems: 'flex-start' }, previewColumn: { alignItems: 'center', gap: 12 }, preview: { backgroundColor: '#06090D', borderRadius: 18, overflow: 'hidden' }, previewEmpty: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20, gap: 18 }, emptyIcon: { color: '#4A5D6A', fontSize: 58 }, emptyText: { color: '#AAB7C1', fontSize: 16, textAlign: 'center' }, previewNotice: { position: 'absolute', top: 14, left: 14, right: 14, alignItems: 'center' }, previewNoticeText: { color: '#E0E8ED', backgroundColor: '#182027DD', padding: 8, borderRadius: 8 }, controls: { gap: 14 }, landscapeControls: { flex: 1, minWidth: 260 }, card: { backgroundColor: '#182027', borderRadius: 18, padding: 18, gap: 12 }, sectionTitle: { fontSize: 17, fontWeight: '600', color: '#F4F2E9' }, row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center' }, button: { paddingHorizontal: 13, paddingVertical: 11, backgroundColor: '#25313B', borderRadius: 10 }, selected: { backgroundColor: '#D6F28D' }, buttonText: { color: '#DEE5EB', fontSize: 14, fontWeight: '500' }, selectedText: { color: '#1A2510' }, disabled: { opacity: 0.35 }, pressed: { opacity: 0.7 }, helper: { color: '#A5B3BE', lineHeight: 21, fontSize: 13 }, notice: { color: '#DAE6BB', lineHeight: 23, fontSize: 14 }, error: { color: '#FFB0A8', backgroundColor: '#3A2228', borderRadius: 12, padding: 14, lineHeight: 22 }, status: { color: '#A5B3BE', fontSize: 12, alignSelf: 'flex-start' }, labelRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 }, label: { color: '#D6DFE6', fontSize: 14 }, value: { color: '#D6F28D', fontSize: 14, fontVariant: ['tabular-nums'] }, colorInput: { flex: 1, minWidth: 120, backgroundColor: '#0D1319', color: '#F4F2E9', borderWidth: 1, borderColor: '#36444F', borderRadius: 10, padding: 12, fontSize: 16 }, swatch: { width: 38, height: 38, borderRadius: 19, borderWidth: 2, borderColor: '#52606C', marginRight: 4 }, reference: { gap: 8 }, referenceImage: { width: '100%', height: 140, backgroundColor: '#0D1319', borderRadius: 10 },
+  root: { flex: 1, backgroundColor: '#0D1319' }, header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 12, gap: 15 }, heading: { gap: 3 }, title: { color: '#F4F2E9', fontSize: 23, fontWeight: '700' }, subtitle: { color: '#91A0AC', fontSize: 12 }, content: { padding: 20, paddingTop: 6, gap: 20, paddingBottom: 40 }, landscape: { flexDirection: 'row', alignItems: 'flex-start' }, previewColumn: { alignItems: 'center', gap: 12 }, preview: { backgroundColor: '#06090D', borderRadius: 18, overflow: 'hidden' }, previewEmpty: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20, gap: 18 }, emptyIcon: { color: '#4A5D6A', fontSize: 58 }, emptyText: { color: '#AAB7C1', fontSize: 16, textAlign: 'center' }, previewNotice: { position: 'absolute', top: 14, left: 14, right: 14, alignItems: 'center' }, previewNoticeText: { color: '#E0E8ED', backgroundColor: '#182027DD', padding: 8, borderRadius: 8 }, controls: { gap: 14, minWidth: 0 }, card: { backgroundColor: '#182027', borderRadius: 18, padding: 18, gap: 12 }, sectionTitle: { fontSize: 17, fontWeight: '600', color: '#F4F2E9' }, row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center' }, button: { paddingHorizontal: 13, paddingVertical: 11, backgroundColor: '#25313B', borderRadius: 10 }, selected: { backgroundColor: '#D6F28D' }, buttonText: { color: '#DEE5EB', fontSize: 14, fontWeight: '500' }, selectedText: { color: '#1A2510' }, disabled: { opacity: 0.35 }, pressed: { opacity: 0.7 }, helper: { color: '#A5B3BE', lineHeight: 21, fontSize: 13 }, notice: { color: '#DAE6BB', lineHeight: 23, fontSize: 14 }, error: { color: '#FFB0A8', backgroundColor: '#3A2228', borderRadius: 12, padding: 14, lineHeight: 22 }, status: { color: '#A5B3BE', fontSize: 12, alignSelf: 'flex-start' }, labelRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 }, label: { color: '#D6DFE6', fontSize: 14 }, value: { color: '#D6F28D', fontSize: 14, fontVariant: ['tabular-nums'] }, colorInput: { flex: 1, minWidth: 120, backgroundColor: '#0D1319', color: '#F4F2E9', borderWidth: 1, borderColor: '#36444F', borderRadius: 10, padding: 12, fontSize: 16 }, swatch: { width: 38, height: 38, borderRadius: 19, borderWidth: 2, borderColor: '#52606C', marginRight: 4 }, reference: { gap: 8 }, referenceImage: { width: '100%', height: 140, backgroundColor: '#0D1319', borderRadius: 10 },
 });

@@ -1,0 +1,30 @@
+PASS orientation 0 model/sensor/display round trip
+PASS landscape fills model
+PASS orientation 1 model/sensor/display round trip
+PASS portrait full-FOV letterbox dimensions
+PASS portrait padding excluded
+PASS orientation 2 model/sensor/display round trip
+PASS landscape fills model
+PASS orientation 3 model/sensor/display round trip
+PASS portrait full-FOV letterbox dimensions
+PASS portrait padding excluded
+PASS explicit validity rect rejects padding that maps inside a cropped sensor
+PASS degenerate display transform rejected
+PASS Swift and Metal uniform strides
+PASS GPU command completed
+PASS raw BGRA preprocessing channels [122, 73, 182, 255]
+PASS GPU command completed
+PASS central 60% ROI GPU coverage counts 36 of 100
+PASS GPU command completed
+PASS disabled relighting cannot count as coverage
+PASS GPU command completed
+PASS GPU command completed
+PASS GPU command completed
+PASS GPU command completed
+PASS intensity zero is byte-identical to camera mode
+PASS expired depth is byte-identical to camera mode
+PASS positive intensity adds bounded RGB light
+PASS world-surface G-buffer render pipeline
+PASS GPU command completed
+PASS portrait padding is ImageNet mean RGB, not stretched edge pixels
+PASS portrait GPU image is upright and retains full vertical FOV

@@ -1,6 +1,8 @@
 # 验证记录
 
-记录日期：2026-11-03。本页记录本次迁移中已执行的检查，并明确保留待验收项；尚未完成完整 iOS / 真机 AR 验收。需求基线为[飞书文档 435 版](https://d5abb0zl2u.feishu.cn/wiki/VefNw02BgiwX7JkUr7kcaKwKn6f)，原生来源基线为 `Eason-Ruan/TypeGPU-relighting@e8ccdaa7`。
+记录日期：2026-11-03。本页记录本次迁移中已执行的检查：源码检查、模拟器/设备 Release 构建与原生宿主测试已通过；强化后的 UI 测试结果待补充，真机 AR 与性能尚未验收。需求基线为[飞书文档 435 版](https://d5abb0zl2u.feishu.cn/wiki/VefNw02BgiwX7JkUr7kcaKwKn6f)，原生来源基线为 `Eason-Ruan/TypeGPU-relighting@e8ccdaa7`。
+
+应用构建与 iOS 宿主验证在独立 fresh clone `/Users/ruanlixin/development/relight-app` 中执行，不依赖来源仓库的本地路径。下列日志位于本次验证机器，Xcode 结果包位于该 checkout 的 `artifacts/`。
 
 ## 已执行
 
@@ -13,6 +15,12 @@
 | 模型下载安全测试 | `python3 -m unittest discover -s tools -p 'test_*.py'` | **9 项通过，0 失败** | ZIP/包哈希与安全解压、文件集合及已有产物保留等下载边界 |
 | iOS JS / Hermes 导出 | `pnpm exec expo export --platform ios --output-dir /private/tmp/relight-app-js-export` | 通过 | 650 个模块，生成一个约 1.6 MB 的 iOS Hermes bundle；这不编译原生应用 |
 | Mac Metal 数值检查 | `tools/validate_renderer.swift` 编译的宿主工具，读取编译后的 `RelightShaders.metallib` | 通过 | 真正执行宿主 GPU 预处理、合成与 G-buffer pipeline；具体检查见下 |
+| Fresh clone 固定模型下载 | `pnpm models:fetch` | 通过 | 从应用自己的私有 Release `models-da3-small-v1` 下载固定 ZIP，校验并安装完整模型；日志 `/private/tmp/relight-fresh-model.log` |
+| 严格 Pods 安装 | `pnpm pods` / `rbenv exec bundle exec ruby tools/install_pods.rb` | 通过 | 固定依赖图与标准化 ExpoModulesCore Podspec 校验通过，`Podfile.lock` 与 `Pods/Manifest.lock` 一致；日志 `/private/tmp/relight-pods-verified.log` |
+| Pods 安装完整性测试 | `rbenv exec bundle exec ruby tools/test_install_pods.rb` | **10 项通过，0 失败** | 路径标准化允许项及非预期 Podspec/依赖锁变化的拒绝边界 |
+| iOS simulator Release 构建 | `xcodebuild`，`iphonesimulator`，generic simulator destination | **BUILD SUCCEEDED** | arm64 + x86_64；日志 `/private/tmp/relight-ios-release-build.log` |
+| iOS device Release 构建 | `xcodebuild`，`iphoneos`，generic iOS destination | **BUILD SUCCEEDED** | arm64、未签名；日志 `/private/tmp/relight-ios-device-build.log`；此项不表示已经在真机运行 |
+| `RelightTests` iOS 宿主测试 | `Relight` scheme，Debug，iPhone simulator | **7 项通过，0 失败；2.119 s；TEST SUCCEEDED** | 日志 `/private/tmp/relight-native-test.log`；结果包 `artifacts/NativeResults2.xcresult` |
 
 SwiftPM 首次直接运行在 Codex 受限环境中因用户缓存写权限及嵌套 sandbox 失败，未进入测试。随后使用临时缓存和 SwiftPM 的 `--disable-sandbox` 完成编译及上述 38 项测试；外层工作区限制仍然有效。实际成功命令为：
 
@@ -24,6 +32,8 @@ swift test --disable-sandbox --package-path modules/spatial-relight
 
 SwiftPM 测试目标不包含 Expo Module、原生 View、ARSession 或完整 RelightRuntime 的 iOS 宿主执行。JS 测试的原生替身仅用于验证 ViewModel；它们不构成原生桥接已经运行的证明。
 
+另行通过的 7 项 iOS 宿主测试实际初始化打包后的 Metal 资源、加载 DA3 并绑定预览；覆盖注册表替换/关闭幂等、宿主关闭期间迟到创建不会复活运行时、旧 View 不会解绑新 owner，以及不支持的模式/灯参数明确报错。模拟器 AR 启动被拒绝，未生成伪 tracking 或保存就绪状态。打包的 `SpatialRelightResources.bundle` 包含编译后的 `RelightShaders.metallib`、`DA3Small.mlmodelc`、manifest 与许可。
+
 Mac Metal 检查由原生实现任务执行，日志保存于本次工作目录外的 `/private/tmp/relight-metal-validation.log`。执行命令为 `/private/tmp/validate-relight-renderer /private/tmp/RelightShaders.metallib`，日志包括：
 
 - 四种方向的 model/sensor/display 坐标往返；竖屏补边与裁剪后有效区域排除。
@@ -34,19 +44,58 @@ Mac Metal 检查由原生实现任务执行，日志保存于本次工作目录�
 
 这些检查使用 Mac GPU 和构造输入，不启动 ARSession、不调用真实相机或证明 iPhone 的 ANE 分配/联合帧率。迁入的 `DA3Small.host-validation.json` 是来源基线的历史主机数值报告，本次未重新进行模型转换或数值报告生成。
 
-## 待执行 / 待补充
+## 模拟器运行记录
+
+最终 `RelightUI` Release UI 测试 **1 项通过，0 失败、0 跳过**。在 iPhone 17 / iOS 26.2 上执行三次进入和返回编辑器，逐次等待实际原生预览布局与模型就绪，切换横竖屏及显示模式，断言控件、提示和卡片的水平边界，最后终止并重新启动 App。全程保持真实的 AR 不支持提示。
+
+- [原生宿主测试摘要](evidence/native-summary.json)：7/7 通过。
+- [Release UI 测试摘要](evidence/ui-summary.json)：1/1 通过。
+- [模拟器编辑页截图](evidence/editor-portrait.png)：真实模型就绪与原生预览绑定；预览为空，因为没有启动 AR 相机。
+- [Metal 数值验证日志](evidence/metal-validation.txt)。
+
+完整 Xcode 结果包保留在 `artifacts/NativeResults2.xcresult` 与 `artifacts/UIResults5.xcresult`，构建产物和用户工作区数据不入 Git。GitHub Actions 按同一锁定环境执行契约、原生宿主与 Release UI 检查；最新状态以仓库 Actions 为准。
+
+## 待真机验收
 
 | 检查 | 当前记录 | 通过条件 |
 | --- | --- | --- |
-| 完整 iOS simulator 原生构建 | **待补充，尚不标记通过** | 固定模型与 Pods 资源进入应用；Swift/ObjC++/Metal/Core ML 编译、链接及打包成功 |
-| `RelightTests` iOS 宿主测试 | **待补充，尚不标记通过** | 在 simulator 内加载真实模块资源，验证注册表、原生 View/Runtime 绑定及错误边界 |
-| `RelightUITests` Release UI 测试 | **待补充，尚不标记通过** | 实际启动应用、反复进入/返回编辑器、旋转；原生预览 testID 可见、模型状态就绪、保持不支持 AR 提示 |
 | 真机 AR 全链路 | **未执行** | 下方真机清单通过并记录设备、系统、构建配置与结果 |
 | 真机性能与 ANE / 温控 | **未执行** | 真机 Instruments 与持续运行数据；不从宿主模型耗时推断 |
 
-首轮 fresh clone Release 构建发现 Metal 编译脚本未创建 AIR 中间产物目录；podspec 已补充目录创建，修复后的完整构建结果尚待补充，当前不据此标记通过。
-
 仓库维护 `ios/RelightTests` / `ios/RelightUITests` 测试源码及共享 `Relight` / `RelightUI` scheme。重新生成 iOS 工程后按 README 执行 `tools/configure_test_host.rb`，再执行 `pnpm pods`（即 `rbenv exec bundle exec ruby tools/install_pods.rb`）。安装器验证固定依赖图及标准化的 ExpoModulesCore Podspec，处理 checkout 路径导致的唯一校验值变化；不直接使用跨路径不兼容的 `pod install --deployment`。宿主测试入口为 `Relight` Debug `test`，UI 入口为 `RelightUI` Release `test`；实际运行时需选定已安装的 iPhone simulator，并保存 Xcode 结果包。
+
+## 原生检查复现入口
+
+在完成固定模型下载和 `pnpm pods` 后，从独立 checkout 根目录运行。先从设备列表选取可用的 iPhone simulator，将 UUID 填入 `RELIGHT_SIMULATOR_ID`：
+
+```sh
+xcrun simctl list devices available
+RELIGHT_SIMULATOR_ID='<iPhone simulator UUID>'
+
+xcodebuild -workspace ios/Relight.xcworkspace -scheme Relight \
+  -configuration Release -sdk iphonesimulator \
+  -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath artifacts/DerivedData CODE_SIGNING_ALLOWED=NO build
+
+xcodebuild -workspace ios/Relight.xcworkspace -scheme Relight \
+  -configuration Release -sdk iphoneos \
+  -destination 'generic/platform=iOS' \
+  -derivedDataPath artifacts/DeviceDerivedData CODE_SIGNING_ALLOWED=NO build
+
+xcodebuild -workspace ios/Relight.xcworkspace -scheme Relight \
+  -configuration Debug -destination "id=$RELIGHT_SIMULATOR_ID" \
+  -derivedDataPath artifacts/TestDerivedData \
+  -resultBundlePath artifacts/NativeResults-Repro.xcresult \
+  CODE_SIGNING_ALLOWED=NO test
+
+xcodebuild -workspace ios/Relight.xcworkspace -scheme RelightUI \
+  -configuration Release -destination "id=$RELIGHT_SIMULATOR_ID" \
+  -derivedDataPath artifacts/DerivedData \
+  -resultBundlePath artifacts/UIResults-Repro.xcresult \
+  CODE_SIGNING_ALLOWED=NO test
+```
+
+重复运行时，`-resultBundlePath` 需指向尚不存在的结果目录。强化版 UI 测试已通过，完整结果包位于本次 checkout 的 `artifacts/UIResults5.xcresult`。未签名设备构建验证编译、链接与资源打包；安装到 iPhone 并进行真实 AR 操作还需有效签名和下方真机验收。
 
 ## 后续真机清单
 

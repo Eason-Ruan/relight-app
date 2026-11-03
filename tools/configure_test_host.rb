@@ -35,6 +35,11 @@ unless project.targets.any? { |target| target.name == 'RelightUITests' }
     })
   end
 end
+project.targets.select { |target| ['RelightTests', 'RelightUITests'].include?(target.name) }.each do |target|
+  target.build_configurations.each do |config|
+    config.build_settings['PRODUCT_NAME'] = '$(TARGET_NAME)'
+  end
+end
 { 'Relight' => 'RelightTests', 'RelightUI' => 'RelightUITests' }.each do |name, target|
   scheme = Xcodeproj::XCScheme.new
   scheme.add_build_target(app)

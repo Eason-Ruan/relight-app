@@ -2,6 +2,25 @@ import XCTest
 
 /// Release app acceptance: real Expo module/View and offline resources, no Metro or fake AR.
 final class EditorLifecycleUITests: XCTestCase {
+    private func waitForPreview(_ app: XCUIApplication, landscape: Bool) {
+        let preview = app.descendants(matching: .any).matching(identifier: "spatial-relight-preview").firstMatch
+        let laidOut = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard preview.exists else { return false }
+            let frame = preview.frame
+            return frame.width > 0 && frame.height > 0 && (landscape ? frame.width > frame.height : frame.height > frame.width)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [laidOut], timeout: 15), .completed)
+    }
+
+    private func assertControlsFitHorizontally(_ app: XCUIApplication) {
+        for id in ["editor-controls", "editor-notice", "editor-placement-card", "editor-placement-help"] {
+            let element = app.descendants(matching: .any).matching(identifier: id).firstMatch
+            XCTAssertTrue(element.exists, id)
+            XCTAssertGreaterThanOrEqual(element.frame.minX, app.frame.minX - 1, id)
+            XCTAssertLessThanOrEqual(element.frame.maxX, app.frame.maxX + 1, id)
+        }
+    }
+
     func testRepeatedEditorEntryExitAndRotationOnSimulator() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -12,16 +31,25 @@ final class EditorLifecycleUITests: XCTestCase {
             open.tap()
             XCTAssertTrue(app.staticTexts["空间补光"].waitForExistence(timeout: 15))
             XCTAssertTrue(app.staticTexts["深度模型：就绪"].waitForExistence(timeout: 60))
+            waitForPreview(app, landscape: false)
             let unavailable = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "模拟器无法提供相机和空间追踪")).firstMatch
             XCTAssertTrue(unavailable.exists)
             XCUIDevice.shared.orientation = .landscapeLeft
+            waitForPreview(app, landscape: true)
+            app.buttons["原图"].tap() // An interaction also waits for rotation animations to settle.
+            XCTAssertTrue(app.buttons["原图"].isSelected)
+            assertControlsFitHorizontally(app)
             XCTAssertTrue(app.staticTexts["深度模型：就绪"].exists)
-            let landscape = XCTAttachment(screenshot: app.screenshot())
+            let landscape = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             landscape.name = "editor-landscape-\(index)"; landscape.lifetime = .keepAlways; add(landscape)
             XCUIDevice.shared.orientation = .portrait
+            waitForPreview(app, landscape: false)
+            app.buttons["补光"].tap()
+            XCTAssertTrue(app.buttons["补光"].isSelected)
+            assertControlsFitHorizontally(app)
             XCTAssertTrue(app.staticTexts["深度模型：就绪"].exists)
             if index == 0 {
-                let portrait = XCTAttachment(screenshot: app.screenshot())
+                let portrait = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
                 portrait.name = "editor-portrait"; portrait.lifetime = .keepAlways; add(portrait)
             }
             app.buttons["‹ 返回"].tap()

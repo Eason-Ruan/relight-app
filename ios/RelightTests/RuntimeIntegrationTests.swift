@@ -1,6 +1,6 @@
 import XCTest
 import MetalKit
-@testable import SpatialRelight
+@testable internal import SpatialRelight
 
 /// Host tests use the installed Pod resource bundle, real Metal pipeline creation and
 /// real DA3 loading. They do not synthesize production camera frames or AR tracking.
@@ -64,6 +64,53 @@ final class RuntimeIntegrationTests: XCTestCase {
         let nextId = try XCTUnwrap(second["sessionId"] as? String)
         await registry.closeScene(nextId); await registry.closeScene(nextId)
         await registry.closeAll()
+    }
+
+    func testClosedHostRejectsOpenWhileAFreshHostCanOpen() async throws {
+        let bundle = try resources()
+        let registry = RelightRegistry(resourceBundle: bundle, eventSink: { _, _ in })
+        let state = try await registry.openScene(["projectId": "integration-host-close", "mode": "ar"])
+        let id = try XCTUnwrap(state["sessionId"] as? String)
+        await registry.closeAll()
+        await registry.closeAll()
+        XCTAssertThrowsError(try registry.runtime(sessionId: id))
+        await expectError("HOST_CLOSED") {
+            _ = try await registry.openScene(["projectId": "must-not-revive", "mode": "ar"])
+        }
+        // A new Expo host owns a new registry; shutdown is scoped to the former host.
+        let fresh = RelightRegistry(resourceBundle: bundle, eventSink: { _, _ in })
+        let next = try await fresh.openScene(["projectId": "integration-fresh-host", "mode": "ar"])
+        XCTAssertEqual(next["lifecycle"] as? String, "created")
+        await fresh.closeAll()
+    }
+
+    func testHostShutdownDuringReplacementCannotLeaveAResurrectedRuntime() async throws {
+        let oldRuntimeClosing = expectation(description: "Replacement started closing the old native runtime")
+        var observedClose = false
+        let registry = RelightRegistry(resourceBundle: try resources(), eventSink: { _, state in
+            if state["lifecycle"] as? String == "closed", !observedClose {
+                observedClose = true; oldRuntimeClosing.fulfill()
+            }
+        })
+        _ = try await registry.openScene(["projectId": "integration-before-shutdown", "mode": "ar"])
+        // Closing the real renderer/model is an await point in replacement. This races
+        // shutdown with real resource draining and never manufactures camera frames.
+        let opening = Task { @MainActor in
+            try await registry.openScene(["projectId": "integration-pending-shutdown", "mode": "ar"])
+        }
+        await fulfillment(of: [oldRuntimeClosing], timeout: 10)
+        await registry.closeAll()
+        do {
+            let result = try await opening.value
+            // If replacement won the race, shutdown must have closed that new scene too.
+            let id = try XCTUnwrap(result["sessionId"] as? String)
+            XCTAssertThrowsError(try registry.runtime(sessionId: id))
+        } catch {
+            XCTAssertEqual((error as? RelightError)?.code, "HOST_CLOSED")
+        }
+        await expectError("HOST_CLOSED") {
+            _ = try await registry.openScene(["projectId": "must-stay-closed", "mode": "ar"])
+        }
     }
 
     func testStaleViewCannotDetachNewPreviewOwner() async throws {
