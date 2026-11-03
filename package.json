@@ -13,7 +13,7 @@
     "test": "vitest run",
     "test:swift": "swift test --package-path modules/spatial-relight",
     "models:fetch": "python3 tools/fetch_model.py",
-    "pods": "rbenv exec bundle _2.6.9_ exec pod install --project-directory=ios"
+    "pods": "rbenv exec bundle exec ruby tools/install_pods.rb"
   },
   "dependencies": {
     "@react-native-community/slider": "5.2.1",

@@ -48,8 +48,10 @@ pnpm models:fetch
 固定 Node 26.11.1、pnpm 11.25.0、Expo 58.0.22、React Native 0.88.1、React 19.3.0；Ruby 3.4.11、Bundler 2.6.9、CocoaPods 1.17.0、xcodeproj 1.28.1。依赖分别由 `pnpm-lock.yaml` 和 `Gemfile.lock` 管理。Pods 必须使用本仓库的 Bundler 环境：
 
 ```sh
-rbenv exec bundle exec pod install --project-directory=ios
+rbenv exec bundle exec ruby tools/install_pods.rb
 ```
+
+`ios/Podfile` 默认设置 `ENTERPRISE_REPOSITORY` 为 `https://maven-central.storage-download.googleapis.com/maven2`。该镜像提供相同版本与校验值的 Maven Central 预编译包，避免下载路径随本机环境变化；React Native / Hermes 的动态 Podspec 会把源 URL 纳入校验值。`ios/Podfile.lock` 与此默认源一起固定，CI 以 `tools/install_pods.rb` 校验固定依赖；显式更换镜像时必须重新生成并审阅锁文件。
 
 Xcode 需支持 iOS 26 SDK，并安装 `xcodebuild -downloadComponent MetalToolchain` 提供的 Metal 编译组件。最低部署版本为 iOS 26.0；仅支持 iPhone，启用竖屏和左右横屏。不要将模型 manifest 的 Core ML 最低 iOS 18 能力误当成本应用最低部署版本。
 

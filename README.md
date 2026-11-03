@@ -43,8 +43,12 @@ gh auth status
 pnpm models:fetch
 rbenv exec gem install bundler -v 2.6.9
 rbenv exec bundle install
-rbenv exec bundle exec pod install --project-directory=ios
+rbenv exec bundle exec ruby tools/install_pods.rb
 ```
+
+`pnpm pods` 等价于 `rbenv exec bundle exec ruby tools/install_pods.rb`。`ios/Podfile` 默认从 Google 提供的 Maven Central 镜像获取固定版本的 React Native / Hermes 预编译包；内容与上游发布哈希一致。镜像 URL 参与 Podspec 校验值，因此 `Podfile.lock` 与默认镜像一同固定，CI 与本地均使用 `tools/install_pods.rb` 校验固定依赖。更换 `ENTERPRISE_REPOSITORY` 时需重新安装并审阅锁文件；日常安装无需设置环境变量。
+
+Expo 58 的 `ExpoModulesCore` 预编译 Podspec 在两处嵌入当前仓库绝对路径，因此换目录后其普通 Podspec 校验值会变化。安装脚本仅允许这一项校验值随路径更新，并以去除当前根路径后的完整 JSON SHA256 核验该 Podspec；其余依赖图、版本、源和校验值必须与锁文件一致。脚本同时检查生成的锁文件和 `Pods/Manifest.lock` 一致，不恢复旧校验值来掩盖已安装状态。
 
 模型发布固定为本仓库 `Eason-Ruan/relight-app` 的 `models-da3-small-v1` / `DA3Small-336x252.mlpackage.zip`。`tools/model-release.json` 固定 ZIP 哈希，模型 manifest 固定包内全部文件哈希；模型权重不进入 Git。已有正确模型时下载脚本仅校验，已有不匹配模型时保留文件并报错。完整流程见[模型说明](modules/spatial-relight/ios/Resources/Models/MODEL.md)。
 
@@ -58,11 +62,19 @@ pnpm start
 
 另一个终端运行 `pnpm ios` 构建并打开 iOS 应用，或在 Xcode 打开 `ios/Relight.xcworkspace`，选择 `Relight` scheme 与目标设备。真机构建还需要配置 Apple 开发签名。
 
-仓库已包含 iOS 工程。修改 `app.config.ts` 或原生插件配置后，可执行 `pnpm prebuild` 重新生成，再重新安装 Pods；审阅生成的原生差异。应用只面向 iPhone，支持竖屏及左右横屏，最低 iOS 26.0。
+仓库已包含 iOS 工程及受版本管理的原生测试宿主。修改 `app.config.ts` 或原生插件配置并重新生成时，需恢复测试 target/scheme，再安装 Pods；审阅生成的原生差异：
+
+```sh
+pnpm prebuild
+rbenv exec bundle exec ruby tools/configure_test_host.rb
+pnpm pods
+```
+
+`configure_test_host.rb` 幂等配置 `RelightTests` 宿主测试和 `RelightUITests` UI 测试，分别由共享 scheme `Relight` / `RelightUI` 运行。测试源码随 `ios/` 一同维护。应用只面向 iPhone，支持竖屏及左右横屏，最低 iOS 26.0。
 
 ## 验证与验收
 
-下列命令是验证入口；构建命令、检查清单和源码中的历史模型报告分别描述不同验证范围，不能互相替代。
+下列命令是验证入口；已执行的结果和待完成项见[验证记录](docs/verification.md)。构建命令、检查清单和源码中的历史模型报告分别描述不同验证范围，不能互相替代。
 
 ```sh
 pnpm typecheck

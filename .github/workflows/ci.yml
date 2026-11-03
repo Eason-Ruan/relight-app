@@ -48,7 +48,8 @@ jobs:
           xcodebuild -downloadComponent MetalToolchain
           xcrun --kill-cache
           xcrun --toolchain Metal --sdk iphonesimulator metal --version
-      - run: bundle exec pod install --project-directory=ios --deployment
+      - run: bundle exec ruby tools/test_install_pods.rb
+      - run: bundle exec ruby tools/install_pods.rb
       - name: Unsigned iOS simulator build
         run: >-
           xcodebuild -workspace ios/Relight.xcworkspace -scheme Relight

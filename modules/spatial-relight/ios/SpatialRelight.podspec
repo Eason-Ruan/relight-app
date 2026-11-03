@@ -32,7 +32,7 @@ Pod::Spec.new do |s|
     :script => <<-'SCRIPT'
 set -eu
 bundle_dir="${PODS_CONFIGURATION_BUILD_DIR}/SpatialRelight/SpatialRelightResources.bundle"
-mkdir -p "$bundle_dir"
+mkdir -p "$bundle_dir" "$DERIVED_FILE_DIR"
 case "$PLATFORM_NAME" in
   iphonesimulator) deployment_flag="-mios-simulator-version-min=26.0" ;;
   iphoneos) deployment_flag="-mios-version-min=26.0" ;;
