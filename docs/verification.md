@@ -1,6 +1,6 @@
 # 验证记录
 
-记录日期：2026-11-03。本页记录本次迁移中已执行的检查：源码检查、模拟器/设备 Release 构建与原生宿主测试已通过；强化后的 UI 测试结果待补充，真机 AR 与性能尚未验收。需求基线为[飞书文档 435 版](https://d5abb0zl2u.feishu.cn/wiki/VefNw02BgiwX7JkUr7kcaKwKn6f)，原生来源基线为 `Eason-Ruan/TypeGPU-relighting@e8ccdaa7`。
+记录日期：2026-11-03。本页记录本次迁移中已执行的检查：源码检查、模拟器/设备 Release 构建、原生宿主测试和强化后的 UI 测试已通过；真机 AR 与性能尚未验收。需求基线为[飞书文档 435 版](https://d5abb0zl2u.feishu.cn/wiki/VefNw02BgiwX7JkUr7kcaKwKn6f)，原生来源基线为 `Eason-Ruan/TypeGPU-relighting@e8ccdaa7`。
 
 应用构建与 iOS 宿主验证在独立 fresh clone `/Users/ruanlixin/development/relight-app` 中执行，不依赖来源仓库的本地路径。下列日志位于本次验证机器，Xcode 结果包位于该 checkout 的 `artifacts/`。
 
