@@ -2,6 +2,8 @@
 
 这是按小组飞书架构文档改写的 **Expo SDK 58 / React Native / TypeScript** 前端工程。`LightStudioIOS/` 中的 SwiftUI 工程保留作视觉参考，当前继续开发请使用本目录。
 
+本目录是组仓库 [Eason-Ruan/relight-app](https://github.com/Eason-Ruan/relight-app) 的 `LightStudioRN/` 子目录，后端与原生模块在同库的仓库根目录。前端通过 `relight.config.json` 的 `backendPath`（默认 `../relight-app`）引用后端工程，所以单独克隆本库只能看到界面、无法联调；本地开发时需要把后端工程放在与本目录同级的位置。
+
 ## 本地运行
 
 ```bash
