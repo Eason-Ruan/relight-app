@@ -1,0 +1,12 @@
+const fs=require('fs'),path=require('path'),assert=require('node:assert/strict');
+const front=path.resolve(__dirname,'..'),backend=path.resolve(front,require('../relight.config.json').backendPath);
+const pkg=require('../package.json'),ts=require('../tsconfig.json'),metro=require('../metro.config');
+assert.equal(path.resolve(front,pkg.expo.autolinking.nativeModulesDir),path.join(backend,'modules'));
+assert.equal(path.resolve(front,ts.compilerOptions.paths['@relight/mobile'][0]),path.join(backend,'src/integration/mobile.ts'));
+assert.equal(metro.resolver.disableHierarchicalLookup,true);
+assert.deepEqual(metro.resolver.nodeModulesPaths,[path.join(front,'node_modules')]);
+const exportedSource=fs.readFileSync(path.join(backend,'src/integration/mobile.ts'),'utf8');
+assert(!/applicationServices|AccountService|from.*server/.test(exportedSource),'本机入口不能初始化云端会话');
+console.log('OK: 独立目录、TypeScript/Metro/原生模块指向同一后端，使用前端单一依赖实例。');
+const model=path.join(backend,'modules/spatial-relight/ios/Resources/Models/DA3Small.mlpackage');
+console.log(fs.existsSync(model)?'模型包存在（完整性请运行后端 models:fetch 校验）':'待 Mac 准备：运行后端 pnpm models:fetch 下载固定模型包。');
