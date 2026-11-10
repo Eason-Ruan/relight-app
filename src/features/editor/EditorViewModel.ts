@@ -1,3 +1,7 @@
+import type {SceneReferenceDTO,TranslationResultDTO} from '../../core/models/lighting';
+import type {SavePresetOptionsDTO} from '../preset/models/contracts';
+import {validateSceneReference} from '../../core/models/validation';
+import type { ProjectEditorPort } from './ProjectEditorPort';
 import type { CapturedSnapshot, Capabilities, InteractionMode, LightDraft, NativeError, RenderMode, SceneContext, SessionState, SpatialRelightAdapter } from '../../../modules/spatial-relight/src/types';
 import { ObservableViewModel } from '../../shared/ObservableViewModel';
 import { hexToLinearRGB, linearRGBToHex } from '../../shared/color';
@@ -17,11 +21,15 @@ export interface EditorSnapshot {
   colorHex: string;
   lastSnapshot: CapturedSnapshot | null;
   restoring: boolean;
+  restorationPending: boolean;
+  appliedPresetRevisionId?:string;
+  savedRevisionId?: string;
+  referenceImageUri?: string;
 }
 const initialSnapshot = (): EditorSnapshot => ({
   phase: 'idle', capabilities: null, session: null, drafts: [], draftSeq: 0,
   renderMode: 'relight', interactionMode: 'calibrate', busy: false, applying: false,
-  error: null, notice: null, colorHex: '#FFE0B8', lastSnapshot: null, restoring: false,
+  error: null, notice: null, colorHex: '#FFE0B8', lastSnapshot: null, restoring: false, restorationPending: false,
 });
 function draftsFrom(state: SessionState): LightDraft[] {
   return state.lights.map(({ lightId, space, pose, colorMode, colorInputRGB, colorTemperatureK, intensityScale }) => ({
@@ -35,8 +43,12 @@ function errorMessage(error: unknown): string {
   return '操作失败，请重试。';
 }
 
-/** A technical harness. Project persistence is deliberately outside this ViewModel. */
+/** Coordinates native state; an optional port commits captured results to the project service. */
 export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
+  private restorationLights: LightDraft[] | null = null;
+  private restorationTargetSeq: number | null = null;
+  private templateReference:SceneReferenceDTO|null=null;
+  private projectId = "demo";
   private generation = 0;
   private sceneGeneration = 0;
   private requestSequence = 0;
@@ -50,7 +62,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
   private sceneCreationSettled: Promise<void> = Promise.resolve();
   private activityWork: Promise<void> = Promise.resolve();
 
-  constructor(private readonly engine: SpatialRelightAdapter) { super(initialSnapshot()); }
+  constructor(private readonly engine: SpatialRelightAdapter, private readonly projectPort?: ProjectEditorPort) { super(initialSnapshot()); }
 
   private patch(patch: Partial<EditorSnapshot>): void { this.publish({ ...this.snapshot, ...patch }); }
   private context(): SceneContext {
@@ -81,6 +93,9 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       this.cancelDraftTimer();
       const session = this.snapshot.session;
       this.draining = null;
+      this.restorationLights = null;
+      this.templateReference=null;
+      this.restorationTargetSeq = null;
       this.colorInputDirty = false;
       this.viewReadySessionId = null;
       this.startingSessionId = null;
@@ -94,6 +109,15 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       const capabilities = await this.engine.getCapabilities();
       if (generation !== this.generation) return;
       this.patch({ capabilities });
+      if (this.projectPort) {
+        const opened = await this.projectPort.open();
+        if (generation !== this.generation) return;
+        this.projectId = opened.projectId;
+        this.restorationLights = opened.lights ?? null;
+        this.patch({ appliedPresetRevisionId:opened.sourcePresetRevisionId,savedRevisionId: opened.revisionId, referenceImageUri: opened.referenceImageUri, restorationPending: !!opened.lights });
+        await this.createScene(generation, opened.mapId);
+        return;
+      }
       let archiveError: string | null = null;
       try {
         const lastSnapshot = await this.engine.getLastDemoSnapshot();
@@ -112,6 +136,8 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
 
   private async createScene(generation: number, mapId?: string): Promise<void> {
     const sceneGeneration = ++this.sceneGeneration;
+    this.restorationTargetSeq = null;
+    this.templateReference=null;
     const old = this.snapshot.session;
     let oldClosed = !old;
     const previousCreation = this.sceneCreationSettled;
@@ -131,7 +157,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       if (old) { await this.engine.closeScene(old.sessionId); oldClosed = true; }
       if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
       // 'demo' identifies this harness only; it is not a persisted Project record.
-      const opened = await this.engine.openScene({ projectId: 'demo', mode: 'ar', ...(mapId ? { mapId } : {}) });
+      const opened = await this.engine.openScene({ projectId: this.projectId, mode: 'ar', ...(mapId ? { mapId } : {}) });
       if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) {
         await this.engine.closeScene(opened.sessionId);
         return;
@@ -148,9 +174,23 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
   }
   readonly newScene = async (): Promise<void> => {
     if (this.snapshot.busy || !this.snapshot.capabilities?.arSupported) return;
+    this.restorationLights = null;this.restorationTargetSeq=null;this.patch({restorationPending:false,appliedPresetRevisionId:undefined});
     await this.createScene(this.generation);
   };
   readonly restoreLatest = async (): Promise<void> => {
+    if (this.projectPort) {
+      if (this.snapshot.busy || !this.snapshot.capabilities?.arSupported) return;
+      const generation=this.generation;
+      this.patch({busy:true,error:null});
+      try {
+        const opened=await this.projectPort.open();
+        if(generation!==this.generation)return;
+        this.restorationLights=opened.lights??null;
+        this.patch({appliedPresetRevisionId:opened.sourcePresetRevisionId,savedRevisionId:opened.revisionId,referenceImageUri:opened.referenceImageUri,restorationPending:!!opened.lights});
+        await this.createScene(generation,opened.mapId);
+      } catch(error) {if(generation===this.generation)this.patch({busy:false,error:errorMessage(error)});}
+      return;
+    }
     if (this.snapshot.busy || !this.snapshot.lastSnapshot || !this.snapshot.capabilities?.arSupported) return;
     await this.createScene(this.generation, this.snapshot.lastSnapshot.mapId);
   };
@@ -162,7 +202,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     if (next.sceneEpoch === current.sceneEpoch && (next.stateRevision < current.stateRevision || next.eventSeq < current.eventSeq)) return;
     const epochChanged = next.sceneEpoch > current.sceneEpoch;
     const draftsAccepted = epochChanged || next.appliedDraftSeq >= this.snapshot.draftSeq;
-    if (epochChanged) this.cancelDraftTimer();
+    if (epochChanged) {this.cancelDraftTimer();this.templateReference=null;}
     let drafts = draftsAccepted ? draftsFrom(next) : this.snapshot.drafts;
     let draftSeq = epochChanged ? next.appliedDraftSeq : Math.max(this.snapshot.draftSeq, next.appliedDraftSeq);
     // A native gesture/anchor may move a lamp while a slider command is in flight.
@@ -189,6 +229,19 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       ...(draftsAccepted && !this.colorInputDirty && drafts[0]?.colorInputRGB ? { colorHex: linearRGBToHex(drafts[0].colorInputRGB) } : {}),
       ...(next.lifecycle === 'failed' ? { phase: 'error' as const, busy: false, error: next.message ?? '原生场景运行失败。' } : {}),
     });
+    if(this.restorationTargetSeq!==null && next.appliedDraftSeq>=this.restorationTargetSeq) {
+      this.restorationTargetSeq=null;this.patch({restorationPending:false});
+    }
+    this.applyRestoredLightsIfReady();
+  }
+  private applyRestoredLightsIfReady(): void {
+    const state=this.snapshot.session;
+    if(!this.restorationLights || state?.lifecycle!=='running' || state.tracking!=='normal' || !state.calibrationSelected)return;
+    const lights=this.restorationLights;this.restorationLights=null;
+    const draftSeq=Math.max(this.snapshot.draftSeq,state.appliedDraftSeq)+1;
+    this.restorationTargetSeq=draftSeq;
+    this.patch({drafts:lights,draftSeq,restorationPending:true});
+    void this.flushDrafts().catch(()=>undefined);
   }
   private onNativeError(error: NativeError): boolean {
     const session = this.snapshot.session;
@@ -237,7 +290,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
 
   private editLight(edit: (light: LightDraft) => LightDraft): void {
     const state = this.snapshot.session;
-    if (this.snapshot.busy || !state || state.lifecycle !== 'running' || !this.snapshot.drafts[0]) return;
+    if (this.snapshot.busy || this.snapshot.restorationPending || !state || state.lifecycle !== 'running' || !this.snapshot.drafts[0]) return;
     const drafts = this.snapshot.drafts.map(edit);
     this.patch({ drafts, draftSeq: this.snapshot.draftSeq + 1, error: null });
     this.cancelDraftTimer();
@@ -315,15 +368,88 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       await this.flushDrafts();
       if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
       const session = this.snapshot.session;
-      if (!session?.canSave || session.appliedDraftSeq !== this.snapshot.draftSeq) throw new Error('请等待空间追踪、几何和最新灯光参数就绪后保存。');
-      const snapshot = await this.engine.captureSnapshot(this.context(), this.snapshot.draftSeq, session.stateRevision);
+      if (this.snapshot.restorationPending || this.restorationLights || !session?.canSave || session.appliedDraftSeq !== this.snapshot.draftSeq) throw new Error('请等待空间追踪、几何和最新灯光参数就绪后保存。');
+      const draftSeq=this.snapshot.draftSeq;
+      const snapshot = await this.engine.captureSnapshot(this.context(), draftSeq, session.stateRevision);
       if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
-      this.patch({ lastSnapshot: snapshot, notice: '已保存到本机演示存档。下次恢复时需要回到原场景。' });
+      if(this.projectPort) {
+        const revisionId=this.snapshot.appliedPresetRevisionId
+          ?await this.projectPort.save(snapshot,draftSeq,session.stateRevision,this.snapshot.appliedPresetRevisionId)
+          :await this.projectPort.save(snapshot,draftSeq,session.stateRevision);
+        if(generation!==this.generation||sceneGeneration!==this.sceneGeneration)return;
+        this.patch({lastSnapshot:snapshot,savedRevisionId:revisionId,referenceImageUri:snapshot.referenceImageUri,notice:'项目已保存到本机。'});
+      } else this.patch({ lastSnapshot: snapshot, notice: '已保存到本机演示存档。下次恢复时需要回到原场景。' });
     } catch (error) {
       if (generation === this.generation && sceneGeneration === this.sceneGeneration) this.patch({ error: errorMessage(error) });
     } finally {
       if (generation === this.generation && sceneGeneration === this.sceneGeneration) this.patch({ busy: false });
     }
+  };
+
+  /** Supplied by the reference/geometry owner; never inferred from an arbitrary lamp position. */
+  readonly setTemplateReference=(reference:SceneReferenceDTO|null):void=>{
+    if(reference!==null){validateSceneReference(reference);if(!this.snapshot.session)throw new Error('场景尚未创建。');}
+    this.templateReference=reference===null?null:JSON.parse(JSON.stringify(reference)) as SceneReferenceDTO;
+  };
+  private translationNotice<T>(result:TranslationResultDTO<T>):string{
+    if(result.status==='missingReference')return '缺少模板应用所需参考：'+result.missing.map(k=>({subject:'主体位置',scale:'尺度',imageReference:'图片参考系',worldMap:'当前场景地图'})[k]).join('、');
+    if(result.status==='unsupportedCapability')return '当前引擎不支持此模板：'+result.unsupported.join('、');
+    return '';
+  }
+  readonly saveAsPreset=async(options?:SavePresetOptionsDTO):Promise<void>=>{
+    if(this.snapshot.busy)return;
+    if(!this.projectPort?.saveAsPreset){this.patch({error:'请在正式项目中保存个人模板。'});return;}
+    const generation=this.generation,sceneGeneration=this.sceneGeneration;
+    this.patch({busy:true,error:null,notice:null});
+    try{
+      const result=await this.projectPort.saveAsPreset(this.templateReference,options);
+      if(generation!==this.generation||sceneGeneration!==this.sceneGeneration)return;
+      if(result.status==='resolved')this.patch({notice:'已将上次保存的项目版本存为个人模板。'});
+      else this.patch({error:this.translationNotice(result)});
+    }catch(error){if(generation===this.generation&&sceneGeneration===this.sceneGeneration)this.patch({error:errorMessage(error)});}
+    finally{if(generation===this.generation&&sceneGeneration===this.sceneGeneration)this.patch({busy:false});}
+  };
+  readonly applyPreset=async(presetRevisionId:string):Promise<void>=>{
+    if(this.snapshot.busy||this.snapshot.restorationPending)return;
+    const session=this.snapshot.session,capabilities=this.snapshot.capabilities;
+    if(!session||session.lifecycle!=='running'||!capabilities||!this.projectPort?.preparePreset){this.patch({error:'请先打开可编辑的项目场景。'});return;}
+    const generation=this.generation,sceneGeneration=this.sceneGeneration,context=this.context();
+    this.patch({busy:true,error:null,notice:null});
+    let commandStarted=false;
+    let submittedSequence:number|undefined;
+    const previousPreset=this.snapshot.appliedPresetRevisionId;
+    try{
+      await this.flushDrafts();
+      if(generation!==this.generation||sceneGeneration!==this.sceneGeneration||!this.matches(context))return;
+      const result=await this.projectPort.preparePreset(presetRevisionId,this.templateReference,{
+        maxLights:capabilities.maxLights,supportedSpaces:capabilities.supportedSpaces,
+        supportedColorModes:capabilities.supportedColorModes,orientationSupported:capabilities.orientationSupported});
+      if(generation!==this.generation||sceneGeneration!==this.sceneGeneration||!this.matches(context))return;
+      if(result.status!=='resolved'){this.patch({error:this.translationNotice(result)});return;}
+      const sequence=Math.max(this.snapshot.draftSeq,this.snapshot.session?.appliedDraftSeq??0)+1;
+      commandStarted=true;submittedSequence=sequence;
+      const applied=await this.engine.applyDraft(context,sequence,[...result.value]);
+      if(generation!==this.generation||sceneGeneration!==this.sceneGeneration||!this.matches(context))return;
+      if(applied.state.sessionId!==context.sessionId||applied.state.sceneEpoch!==context.sceneEpoch)throw new Error('原生模板确认不属于当前场景。');
+      this.receive(applied.state);
+      if(applied.status!=='applied'||applied.state.appliedDraftSeq!==sequence||this.snapshot.session?.appliedDraftSeq!==sequence)throw new Error('原生引擎未确认模板灯光，请重试。');
+      this.patch({appliedPresetRevisionId:presetRevisionId,notice:'模板已应用到当前草稿。微调后点击保存，生成项目新版本。'});
+    }catch(error){
+      if(generation===this.generation&&sceneGeneration===this.sceneGeneration){
+        if(commandStarted){
+          let unchanged=false;
+          try{
+            const recovered=await this.engine.getState(this.context());
+            if(generation!==this.generation||sceneGeneration!==this.sceneGeneration||!this.matches(context))return;
+            unchanged=submittedSequence!==undefined&&recovered.appliedDraftSeq<submittedSequence;
+            this.receive(recovered);
+          }catch{}
+          if(generation!==this.generation||sceneGeneration!==this.sceneGeneration)return;
+          this.patch({appliedPresetRevisionId:unchanged?previousPreset:undefined});
+        }
+        this.patch({error:errorMessage(error)});
+      }
+    }finally{if(generation===this.generation&&sceneGeneration===this.sceneGeneration)this.patch({busy:false});}
   };
 
   readonly setAppActive = (active: boolean): void => {

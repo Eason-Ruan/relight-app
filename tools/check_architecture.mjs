@@ -8,10 +8,15 @@ function files(dir) {
   });
 }
 let failed = false;
-for (const path of files('src')) {
+for (const path of [...files('src'), 'App.tsx', 'index.ts']) {
   if (path.includes('.test.')) continue;
   const text = readFileSync(path, 'utf8');
   const model = /[/\\]models?[/\\]/.test(path);
+  const developmentOnly = /[/\\]dev[/\\]/.test(path);
+  if (!developmentOnly && /(?:from\s*|import\s*\()\s*['"][^'"]*[/\\]dev[/\\]/.test(text)) {
+    process.stderr.write(path + ': production modules must not import development mock providers\n');
+    failed = true;
+  }
   if (model && /from\s+['"](?:react(?:-native)?|expo(?:-modules-core)?|.*spatial-relight)['"]/.test(text)) {
     process.stderr.write(`${path}: business Model contracts must not depend on UI or native adapters\n`);
     failed = true;

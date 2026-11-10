@@ -1,12 +1,12 @@
 # 架构与契约
 
-本实现采用 React Native MVVM + 本地 Expo Module。产品需求依据[飞书文档 435 版](https://d5abb0zl2u.feishu.cn/wiki/VefNw02BgiwX7JkUr7kcaKwKn6f)，当前交付范围为一个连接真实原生能力的 AR 技术编辑器与业务模块接口。
+本实现采用 React Native MVVM + 本地 Expo Module。产品需求依据[飞书文档 435 版](https://d5abb0zl2u.feishu.cn/wiki/VefNw02BgiwX7JkUr7kcaKwKn6f)，当前交付包括 AR 技术编辑器，以及 SQLite 项目/版本/素材、个人模板库和第四批账号/HTTP/同步/社区服务。原生真机验收状态见验证记录与第二批交接说明。
 
 ## 层次与依赖
 
 ```mermaid
 flowchart TD
-  App[App 简单入口] --> Project[ProjectListView 展示壳]
+  App[App 简单入口] --> Project[ProjectListView 项目列表]
   App --> View[EditorView]
   View --> VM[EditorViewModel / ObservableViewModel]
   VM --> Adapter[SpatialRelightAdapter]
@@ -26,19 +26,19 @@ flowchart TD
   Depth --> Renderer
 ```
 
-`App.tsx` 仅切换入口和编辑器，未引入导航框架。View 负责布局、原生预览和输入；ViewModel 通过 `useSyncExternalStore` 向 React 发布稳定、不可变的类型化快照。生产依赖注入实际 `SpatialRelightAdapter`，测试替身只存在于测试文件。
+`App.tsx` 仅切换入口和编辑器，未引入导航框架。View 负责布局、原生预览和输入；ViewModel 通过 `useSyncExternalStore` 向 React 发布稳定、不可变的类型化快照。生产依赖注入真实 SpatialRelightAdapter 和 LocalStore；内存 Mock 只供独立开发样例和测试，不接入 App。
 
-业务 Model 契约位于 `src/features/*/models/contracts.ts`，只依赖普通 DTO 或其他业务契约，不依赖 React、React Native、Expo 或原生渲染模块。`src/core/BusinessDependencies.ts` 统一声明未来服务依赖；当前未注册业务服务提供者。
+业务 Model 契约位于 `src/features/*/models/contracts.ts`，只依赖普通 DTO 或其他业务契约，不依赖 React、React Native、Expo 或原生渲染模块。`src/core/BusinessDependencies.ts` 统一声明未来服务依赖；当前注册 LocalStore 的项目、工作区、素材、个人模板服务与转换校验边界；真实转换算法待负责人注入；账号/云同步/社区已接上本机 HTTP 服务，真实 Apple/iPhone/外部部署待验收。
 
 | 模块 | 当前接口 | 尚未接入的能力 |
 | --- | --- | --- |
-| Project | Project / 不可变 LightingRevision / ARMap DTO；Repository；ProjectList observable 展示壳 | 项目事务、head 冲突检查、文件引用与同步队列联动 |
-| Preset | Preset / 不可变 PresetRevision / 可移植 LightIntent DTO；Repository | 个人模板读取、现场提取与导入 |
-| Auth | 按工作区隔离的 restoring / signedOut / signedIn 会话；AuthService | 安全凭据适配、登录、退出与账号切换隔离 |
-| Community | 社区模板 DTO；browse / fetchRevision / publish 接口 | 社区检索与发布；个人导入和应用分别处理 |
-| 光源转译 | LightTranslationService.resolve / extract / translateColor；坐标/颜色/能力 DTO | 纯运算转译模板相对坐标、图片坐标和世界坐标；缺参考返回 missingReference |
-| Assets | Asset / LocalAsset / ModelWeights DTO；AssetRepository | 持久素材导入、上传、资产 URI 解析与删除 |
-| Sync | SyncOperation / 冲突/回执 DTO；队列与 SyncService | 资产优先、按 opId 幂等提交与冲突保留历史 |
+| Project | SQLite Repository、项目/历史列表、恢复准备、事务与 head 冲突检查 | 真机保存/恢复验收 |
+| Preset | SQLite 个人库、不可变版本、导入/改名/删除、提取与应用调用接入 | 真实参考采集和算法联调 |
+| Auth | Apple/SecureStore 适配、服务端验签和会话、账号工作区与旧请求隔离 | Apple 开发者配置和真机验证 |
+| Community | HTTP 检索/读取/发布、导入个人库，严格不传私人地图 | 真实服务器与真机联调 |
+| 光源转译 | 可注入的 LightTranslationService，输入/输出和能力校验；缺参考返回 missingReference | 负责人提供真实空间/颜色算法 |
+| Assets | 持久文件、上传/下载、SHA-256/大小校验、授权读取 | 跨设备原生地图导入、自动文件回收 |
+| Sync | 固定 outbox、FIFO/租约/重试、幂等回执、远端冲突及双方历史合并 | 外部部署与多设备真机验收 |
 
 业务灯光契约使用按 `space` 区分的 pose：`arWorld.positionM` 是米，`imageUV` 使用 `u/v/zPreview`。模板存可移植意图，项目的 LightingRevision 存完整现场快照；`resolve` 缺少主体、尺度或地图参考时不得猜测位置。光源转译是纯运算服务；颜色转换保留 RGB 或色温输入语义，原生快照保存解析后的线性 RGB 与转换版本。当前业务转译接口没有提供者，技术演示仅实现 UI sRGB 到原生线性 RGB 的直接输入转换。
 
@@ -89,10 +89,20 @@ DA3 depth 是相对直接深度，confidence 是 `exp(logit)+1`。几何层利�
 
 原生演示存档位于应用 Application Support 下 `SpatialRelight/Maps/<mapId>/`，包含安全归档的 ARWorldMap、灯光快照与可选参考 JPEG；独立 `latest-demo.plist` 记录最近存档。每次保存发布新目录，已有 mapId 不覆盖。快照 `schemaVersion: 1` 包含 `mapId/lights/appliedDraftSeq/stateRevision/createdAt/referenceImageUri?/mapAssetRefs`；引用标识采用 `relight-map://`，当前只供原生本地存档使用。
 
-这些原生 blob 与业务 `ProjectRepository` 分开。后续项目持久化需要真实 Repository 和 Assets 提供者来存储文档、解析资产引用及协调版本；当前保存按钮不会伪造业务项目保存成功。
+正式项目通过 ProjectEditorSession 在捕获后提交 LocalStore；资产、地图、版本、head 和可选队列处于同一 SQLite 事务。演示入口仍只保存原生演示存档。
 
 恢复操作先关闭旧 session，用存档 mapId 创建新 session，呈现原场景参考图，等待 AR 重定位并重新选择校准面。地图能解码不代表当前环境已匹配；保存可用性以原生 `canSave` 和捕获时版本检查为准。
 
 Editor 的挂载订阅与未完成的 `openScene` 属于同一代生命周期。StrictMode 重新挂载或用户返回时会取消订阅、清理定时草稿并关闭 session；较晚创建成功的孤立 session 也会被关闭。前后台操作串行暂停/恢复，退出时原生关闭相机和后续工作。所有运行错误向界面展示，生产层不存在假相机帧或伪成功实现。
 
 支持 AR 的设备在原生 View 通知预览绑定完成、读取到权威 `previewReady` 状态后才调用 `startScene`；重复布局事件不会重复启动。不支持 AR 的模拟器仍创建 `created` session 并挂载真正的原生 View，以检查桥接、资源和模型状态；界面保持“不支持 AR”，不会调用 `startScene` 或生成假帧。
+
+第二批实现与 Mac 依赖安装、文件失败语义及待验收范围见 [第二批交接](business/milestone-ii.md)。
+
+第三批模板服务与注入方式见 [第三批交接](business/milestone-iii.md)。个人模板只存可移植意图；应用不推进项目 head，原生确认并捕获保存后才写项目新版本及 sourcePresetRevisionId。
+
+## 账号与云端
+
+第四批通过 AccountService 绑定独立账号 LocalStore 和请求租约；切换时失效旧请求，未登录资料不自动迁入账号。App 仅在配置 API origin 后显示实际登录入口。
+Node 服务独立运行并使用另一份 SQLite + 私有 objects 目录。HTTP 鉴权从 opaque session 得到账户，项目载荷不包含凭据或本地定位路径。
+同步操作与本机保存同事务固定载荷，上传依赖文件后提交；服务端持久保存操作指纹/回执并比较 baseRemoteVersion。冲突解决保留双方不可变历史，另排新操作。详见 [第四批交接](business/milestone-iv.md)。

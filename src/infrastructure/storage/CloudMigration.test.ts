@@ -1,0 +1,45 @@
+import {afterEach,describe,expect,it} from 'vitest';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import schema1 from './schema-v1.json';
+import {nodeDatabase,NodeFiles,nodeId} from './testing';
+import {LocalStore} from './LocalStore';
+import {migrate} from './migrations';
+const cleanup:(()=>Promise<void>)[]=[];
+afterEach(async()=>{for(const f of cleanup.splice(0).reverse())await f();});
+describe('migration 1 to 2 and durable outbox',()=>{
+  it('upgrades old guest projects, templates and unsent queues without clearing data',async()=>{
+    const root=mkdtempSync(join(process.env.TEMP??tmpdir(),'relight-upgrade-')),c=nodeDatabase(join(root,'db.sqlite'));
+    cleanup.push(async()=>{await c.db.close();rmSync(root,{recursive:true,force:true});});
+    c.raw.exec(schema1);c.raw.exec('PRAGMA user_version=1');
+    const now='2026-11-04T12:00:00.000Z';
+    c.raw.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run('guest',null,'Guest',now);
+    c.raw.prepare('INSERT INTO projects(project_id,workspace_id,name,sync_mode,created_at,updated_at) VALUES(?,?,?,?,?,?)').run('project','guest','Old','cloud',now,now);
+    c.raw.prepare('INSERT INTO sync_operations(op_id,workspace_id,project_id,kind,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run('old-op','guest','project','upsert','pending',now,now);
+    const store=await LocalStore.open({db:c.db,files:new NodeFiles(join(root,'files')),id:nodeId});
+    expect(c.raw.prepare('PRAGMA user_version').get()!.user_version).toBe(4);
+    expect((await store.projects.get('project')).name).toBe('Old');
+    const pending=await store.syncQueue.claim();expect(pending?.operation.opId).toBe('old-op');
+    expect(pending?.request.document.project.name).toBe('Old');
+    expect(()=>c.raw.prepare("UPDATE sync_operations SET payload_json='{}' WHERE op_id='old-op'").run()).toThrow(/IMMUTABLE/);
+    expect(()=>c.raw.prepare("UPDATE sync_operations SET request_json='{}' WHERE op_id='old-op'").run()).toThrow(/IMMUTABLE/);
+    await expect(migrate(c.db,[{version:1,sql:''},{version:2,sql:''},{version:3,sql:''},{version:4,sql:''},{version:5,sql:'CREATE TABLE partial(id);INVALID SQL;'}])).rejects.toThrow();
+    expect(c.raw.prepare('PRAGMA user_version').get()!.user_version).toBe(4);
+    expect(c.raw.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='partial'").get()!.n).toBe(0);
+  });
+  it('does not let a second worker claim an active lease or bypass a failed predecessor',async()=>{
+    const root=mkdtempSync(join(process.env.TEMP??tmpdir(),'relight-queue-')),c=nodeDatabase(join(root,'db.sqlite'));
+    cleanup.push(async()=>{await c.db.close();rmSync(root,{recursive:true,force:true});});
+    const s=await LocalStore.open({db:c.db,files:new NodeFiles(join(root,'files')),id:nodeId});
+    const p=await s.projects.create({workspaceId:s.workspace.workspaceId,name:'Cloud',syncMode:'cloud'});
+    await s.projects.updateMetadata(p.projectId,{name:'Second'});
+    const first=await s.syncQueue.claim();expect(first).not.toBeNull();
+    expect(await s.syncQueue.claim()).toBeNull();
+    await s.syncQueue.markFailed(first!.operation.opId,'offline');
+    expect(await s.syncQueue.claim()).toBeNull();
+    const retried=await s.syncQueue.claim(true);
+    expect(retried?.request).toEqual(first!.request);
+    expect(retried?.operation.opId).toBe(first!.operation.opId);
+  });
+});

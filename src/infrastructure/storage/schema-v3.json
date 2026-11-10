@@ -1,0 +1,1 @@
+"CREATE TABLE photo_light_groups (group_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id), name TEXT NOT NULL, lights_json TEXT NOT NULL CHECK(json_valid(lights_json)), created_at TEXT NOT NULL); CREATE INDEX photo_groups_workspace ON photo_light_groups(workspace_id,created_at DESC,group_id);"

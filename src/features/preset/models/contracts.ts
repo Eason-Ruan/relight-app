@@ -1,9 +1,26 @@
+import type { BusinessId, PageDTO, UTCDateTime } from '../../../core/models/common';
 import type { LightIntentDTO, SceneReferenceDTO, TranslationResultDTO } from '../../../core/models/lighting';
-export interface PresetDTO { presetId: string; workspaceId: string; name: string; headPresetRevisionId: string }
-export interface PresetRevisionDTO { presetRevisionId: string; presetId: string; schemaVersion: number; lightIntents: readonly LightIntentDTO[]; createdAt: string }
+export interface PresetDTO { presetId: BusinessId; workspaceId: BusinessId; name: string; headPresetRevisionId: BusinessId }
+export interface PresetRevisionDTO {
+  presetRevisionId: BusinessId; presetId: BusinessId; schemaVersion: number;
+  lightIntents: readonly LightIntentDTO[]; createdAt: UTCDateTime;
+}
+export type SavePresetOptionsDTO =
+  | {name?:string;presetId?:never;expectedHead?:never}
+  | {name?:string;presetId:BusinessId;expectedHead:BusinessId};
+/** Workspace-bound. Import, apply and capture/commit are distinct actions. */
 export interface PresetRepository {
-  listMine(workspaceId: string, cursor?: string): Promise<{ presets: readonly PresetDTO[]; nextCursor?: string }>;
-  getRevision(presetRevisionId: string): Promise<PresetRevisionDTO>;
-  saveFromLightingRevision(revisionId: string, reference: SceneReferenceDTO | null): Promise<TranslationResultDTO<PresetRevisionDTO>>;
-  importRevision(template: PresetRevisionDTO): Promise<PresetRevisionDTO>;
+  listMine(workspaceId: BusinessId, cursor?: string, pageSize?: number): Promise<{ presets: readonly PresetDTO[]; nextCursor?: string }>;
+  get(presetId: BusinessId): Promise<PresetDTO>;
+  listRevisions(presetId: BusinessId, cursor?: string, pageSize?: number): Promise<PageDTO<PresetRevisionDTO>>;
+  getRevision(presetRevisionId: BusinessId): Promise<PresetRevisionDTO>;
+  /** No mutation on missingReference; successful extraction creates an immutable version. */
+  saveFromLightingRevision(revisionId: BusinessId, reference: SceneReferenceDTO | null, options?: SavePresetOptionsDTO): Promise<TranslationResultDTO<PresetRevisionDTO>>;
+  /** Append a full immutable template version, with optimistic head comparison. */
+  commitRevision(presetId:BusinessId,expectedHead:BusinessId,input:{schemaVersion:number;lightIntents:readonly LightIntentDTO[]}):Promise<PresetRevisionDTO>;
+  rename(presetId:BusinessId,name:string):Promise<PresetDTO>;
+  /** Soft delete: existing project history still retains its original template version ID. */
+  remove(presetId:BusinessId):Promise<void>;
+  /** Allocate personal IDs; never overwrite the incoming version or apply to a project. */
+  importRevision(template: PresetRevisionDTO, options?: { name?: string }): Promise<PresetRevisionDTO>;
 }

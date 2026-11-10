@@ -1,4 +1,5 @@
 import ARKit
+import CryptoKit
 import CoreImage
 import Foundation
 import UIKit
@@ -66,6 +67,39 @@ actor SceneStore {
             throw RelightError(code: "MAP_ANCHOR_MISSING", message: "The saved AR world map is missing its lamp anchor.")
         }
         return LoadedScene(map: map, light: light, lightId: s.lightId, referenceJPEG: archive.referenceJPEG)
+    }
+    /// Read only native-owned archive files. No arbitrary path is accepted across the bridge.
+    func archiveFiles(mapId: String) async throws -> [String: Any] {
+        let archive = try await archives.load(mapId: mapId)
+        let directory = try archives.directory(for: mapId)
+        func describe(_ url: URL) throws -> [String: Any] {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            var hash = SHA256()
+            var size = 0
+            while let chunk = try handle.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+                hash.update(data: chunk)
+                size += chunk.count
+            }
+            return ["uri": url.absoluteString, "byteSize": size,
+                    "sha256": hash.finalize().map { String(format: "%02x", $0) }.joined()]
+        }
+        func expectedHash(_ data: Data) -> String {
+            SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+        let world = try describe(directory.appendingPathComponent("world-map.archive"))
+        guard world["sha256"] as? String == expectedHash(archive.worldMap) else {
+            throw RelightError(code: "CORRUPT_MAP", message: "Exported world map does not match its immutable archive.")
+        }
+        var result: [String: Any] = ["mapId": archive.snapshot.mapId, "worldMap": world]
+        if let reference = archive.referenceJPEG {
+            let preview = try describe(directory.appendingPathComponent("reference.jpg"))
+            guard preview["sha256"] as? String == expectedHash(reference) else {
+                throw RelightError(code: "CORRUPT_MAP", message: "Exported preview does not match its immutable archive.")
+            }
+            result["preview"] = preview
+        }
+        return result
     }
     func latestSnapshot() async throws -> CapturedSnapshot? { try await archives.latestSnapshot() }
 }

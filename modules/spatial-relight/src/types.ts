@@ -95,3 +95,10 @@ export interface SpatialRelightAdapter {
   subscribeState(listener: (state: SessionState) => void): () => void;
   subscribeError(listener: (error: NativeError) => void): () => void;
 }
+
+/** Local-only archive descriptors. Never include these URIs in syncable business payloads. */
+export interface NativeArchiveFiles {
+  mapId: string;
+  worldMap: {uri:string;byteSize:number;sha256:string};
+  preview?: {uri:string;byteSize:number;sha256:string};
+}

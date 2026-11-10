@@ -1,0 +1,49 @@
+import type {SqlDatabase} from './SqlDatabase';
+import {validateLibrarySnapshot,type LibrarySnapshot} from '../../features/cloud/library';
+import {validateId,requireInput} from '../../core/models/validation';
+export class SqlLibrary{
+ constructor(private db:SqlDatabase,private workspaceId:string,private id:()=>string,private now:()=>string,private changed:()=>void){}
+ async favorites():Promise<string[]>{return this.db.read(async c=>JSON.parse((await c.get<{favorites_json:string}>('SELECT favorites_json FROM workspace_preferences WHERE workspace_id=?',[this.workspaceId]))?.favorites_json??'[]'));}
+ async setFavorites(ids:readonly string[],onlyIfMissing=false){
+   requireInput(Array.isArray(ids)&&ids.length<=1000,'favorites');ids.forEach(id=>validateId(id));
+   await this.db.transaction(c=>c.run('INSERT INTO workspace_preferences VALUES(?,?) ON CONFLICT(workspace_id) DO '+(onlyIfMissing?'NOTHING':'UPDATE SET favorites_json=excluded.favorites_json'),[this.workspaceId,JSON.stringify([...new Set(ids)])]));
+   this.changed();
+ }
+ async snapshot():Promise<LibrarySnapshot>{
+   const s=await this.db.read(async c=>{
+     const photoGroups=(await c.all<{group_id:string;name:string;lights_json:string;created_at:string}>('SELECT * FROM photo_light_groups WHERE workspace_id=? ORDER BY group_id',[this.workspaceId])).map(g=>({id:g.group_id,name:g.name,createdAt:g.created_at,lights:JSON.parse(g.lights_json)}));
+     const roots=await c.all<{preset_id:string;name:string;head_preset_revision_id:string}>('SELECT * FROM presets WHERE workspace_id=? AND deleted_at IS NULL AND head_preset_revision_id IS NOT NULL ORDER BY preset_id',[this.workspaceId]);
+     const presets=[];
+     for(const p of roots){
+       const rows=await c.all<{preset_revision_id:string;schema_version:number;light_intents_json:string;created_at:string}>('SELECT * FROM preset_revisions WHERE preset_id=? AND workspace_id=? ORDER BY created_at,preset_revision_id',[p.preset_id,this.workspaceId]);
+       presets.push({presetId:p.preset_id,name:p.name,headPresetRevisionId:p.head_preset_revision_id,revisions:rows.map(r=>({presetId:p.preset_id,presetRevisionId:r.preset_revision_id,schemaVersion:r.schema_version,lightIntents:JSON.parse(r.light_intents_json),createdAt:r.created_at}))});
+     }
+     const favorites=JSON.parse((await c.get<{favorites_json:string}>('SELECT favorites_json FROM workspace_preferences WHERE workspace_id=?',[this.workspaceId]))?.favorites_json??'[]');
+     return {schemaVersion:1 as const,workspaceId:this.workspaceId,favorites,photoGroups,presets};
+   });validateLibrarySnapshot(s);return s;
+ }
+ /** Import a backup as new personal items, retain existing items/history, dedupe retries by backup ID. */
+ async restore(backupId:string,input:LibrarySnapshot){
+   validateId(backupId);validateLibrarySnapshot(input);requireInput(input.workspaceId===this.workspaceId,'library.workspace');
+   const s=JSON.parse(JSON.stringify(input)) as LibrarySnapshot;
+   const result=await this.db.transaction(async c=>{
+     if(await c.get('SELECT 1 FROM library_restores WHERE workspace_id=? AND backup_id=?',[this.workspaceId,backupId]))return {imported:0,alreadyImported:true};
+     const ids=new Map<string,string>(),time=this.now();
+     for(const g of s.photoGroups){const id=this.id();ids.set(g.id,id);await c.run('INSERT INTO photo_light_groups VALUES(?,?,?,?,?)',[id,this.workspaceId,g.name,JSON.stringify(g.lights),g.createdAt]);}
+     for(const p of s.presets){
+       const id=this.id();ids.set(p.presetId,id);let head='';
+       await c.run('INSERT INTO presets(preset_id,workspace_id,name,created_at,updated_at) VALUES(?,?,?,?,?)',[id,this.workspaceId,p.name,time,time]);
+       for(const r of p.revisions){const rid=this.id();if(r.presetRevisionId===p.headPresetRevisionId)head=rid;
+         await c.run('INSERT INTO preset_revisions(preset_revision_id,workspace_id,preset_id,schema_version,light_intents_json,created_at) VALUES(?,?,?,?,?,?)',[rid,this.workspaceId,id,r.schemaVersion,JSON.stringify(r.lightIntents),r.createdAt]);
+       }
+       await c.run('UPDATE presets SET head_preset_revision_id=? WHERE preset_id=?',[head,id]);
+     }
+     const old=JSON.parse((await c.get<{favorites_json:string}>('SELECT favorites_json FROM workspace_preferences WHERE workspace_id=?',[this.workspaceId]))?.favorites_json??'[]') as string[];
+     const favorites=[...new Set([...old,...s.favorites.map(id=>ids.get(id)??id)])];
+     requireInput(favorites.length<=1000,'favorites.limit');
+     await c.run('INSERT INTO workspace_preferences VALUES(?,?) ON CONFLICT(workspace_id) DO UPDATE SET favorites_json=excluded.favorites_json',[this.workspaceId,JSON.stringify(favorites)]);
+     await c.run('INSERT INTO library_restores VALUES(?,?,?)',[this.workspaceId,backupId,time]);
+     return {imported:s.photoGroups.length+s.presets.length,alreadyImported:false};
+   });this.changed();return result;
+ }
+}

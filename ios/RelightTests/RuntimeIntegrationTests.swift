@@ -6,6 +6,29 @@ import MetalKit
 /// real DA3 loading. They do not synthesize production camera frames or AR tracking.
 @MainActor
 final class RuntimeIntegrationTests: XCTestCase {
+    func testArchiveFileDescriptorsHashOnlyNativeOwnedFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let archives = ImmutableSceneArchives(root: root)
+        let mapId = UUID().uuidString.lowercased()
+        let light = LightSnapshot(lightId: "lamp", pose: LightPose(positionM: PositionM(x: 1,y: 2,z: 3),
+            orientationQuat: [0,0,0,1]), colorInputRGB: [1,1,1], intensityScale: 1,
+            colorLinearRGB: [1,1,1], basePositionM: PositionM(x: 1,y: 1,z: 3), heightM: 1)
+        let snapshot = CapturedSnapshot(mapId: mapId, lights: [light], appliedDraftSeq: 1, stateRevision: 1,
+            createdAt: "2026-11-04T00:00:00Z", referenceImageUri: nil,
+            mapAssetRefs: MapAssetRefs(worldMapAssetId: "relight-map://\(mapId)/world-map", mapPreviewAssetId: nil))
+        try await archives.save(SceneArchive(version: 1, snapshot: snapshot, worldMap: Data([1,2,3]),
+            light: ArchivedLight(nativeId: UUID(),snapshot: light), referenceJPEG: nil))
+        let store = SceneStore(root: root)
+        let info = try await store.archiveFiles(mapId: mapId)
+        let world = try XCTUnwrap(info["worldMap"] as? [String: Any])
+        XCTAssertEqual(world["byteSize"] as? Int, 3)
+        XCTAssertEqual((world["sha256"] as? String)?.count, 64)
+        XCTAssertNil(info["preview"])
+        await expectError("INVALID_MAP_ID") { _ = try await store.archiveFiles(mapId: "../outside") }
+        try Data([9]).write(to: root.appendingPathComponent(mapId).appendingPathComponent("world-map.archive"))
+        await expectError("CORRUPT_MAP") { _ = try await store.archiveFiles(mapId: mapId) }
+    }
     private func resources() throws -> Bundle {
         let candidates = [Bundle.main, Bundle(for: RelightRuntime.self), Bundle(for: Self.self)] + Bundle.allFrameworks
         for container in candidates {

@@ -1,37 +1,62 @@
+import type { BusinessId, PageDTO, UTCDateTime } from '../../../core/models/common';
 import type { LightingSnapshotDTO, LightSnapshotDTO } from '../../../core/models/lighting';
 import type { AssetDTO } from '../../assets/models/contracts';
-export type ProjectId = string;
+export type ProjectId = BusinessId;
 export interface ProjectDTO {
   projectId: ProjectId;
-  workspaceId: string;
+  workspaceId: BusinessId;
   name: string;
-  headRevisionId?: string;
-  sourceAssetId?: string;
-  createdAt: string;
-  updatedAt: string;
+  headRevisionId?: BusinessId;
+  sourceAssetId?: BusinessId;
+  createdAt: UTCDateTime;
+  updatedAt: UTCDateTime;
   syncMode: 'localOnly' | 'cloud';
 }
-export interface ProjectSummaryDTO extends ProjectDTO { thumbnailAssetId?: string }
+export interface ProjectSummaryDTO extends ProjectDTO { thumbnailAssetId?: BusinessId }
 export interface LightingRevisionDTO {
-  revisionId: string;
+  revisionId: BusinessId;
   projectId: ProjectId;
-  parentRevisionId?: string;
-  sourcePresetRevisionId?: string;
-  mapId?: string;
+  parentRevisionId?: BusinessId;
+  sourcePresetRevisionId?: BusinessId;
+  mapId?: BusinessId;
   schemaVersion: number;
-  createdAt: string;
+  createdAt: UTCDateTime;
   lights: readonly LightSnapshotDTO[];
 }
-export interface ARMapDTO { mapId: string; projectId: ProjectId; worldMapAssetId: string; mapPreviewAssetId?: string; format: string; createdAt: string }
-export interface CreateProjectDTO { workspaceId: string; name: string; sourceAsset?: AssetDTO; syncMode: ProjectDTO['syncMode'] }
-/** Sole project writer: revisions are immutable; files/references and sync queue commit together. */
+export interface ARMapDTO {
+  mapId: BusinessId; projectId: ProjectId; worldMapAssetId: BusinessId;
+  mapPreviewAssetId?: BusinessId; format: string; createdAt: UTCDateTime;
+}
+export interface CreateProjectDTO {
+  workspaceId: BusinessId; name: string; sourceAsset?: AssetDTO; syncMode: ProjectDTO['syncMode'];
+}
+/** Read-only plan. The ViewModel/native owner applies it and captures actual results. */
+export interface RestorePlanDTO {
+  projectId: ProjectId;
+  sourceRevisionId: BusinessId;
+  expectedHead: BusinessId | null;
+  snapshot: LightingSnapshotDTO;
+  requiresRelocalization: boolean;
+  map?: ARMapDTO;
+}
+/** Workspace-bound provider; ID-only methods also check ownership. */
 export interface ProjectRepository {
-  list(workspaceId: string, cursor?: string): Promise<{ projects: readonly ProjectSummaryDTO[]; nextCursor?: string }>;
+  /** updatedAt DESC, projectId DESC. Opaque cursor; default 20, max 100. */
+  list(workspaceId: BusinessId, cursor?: string, pageSize?: number): Promise<{ projects: readonly ProjectSummaryDTO[]; nextCursor?: string }>;
   create(input: CreateProjectDTO): Promise<ProjectDTO>;
   get(projectId: ProjectId): Promise<ProjectDTO>;
-  getRevision(revisionId: string): Promise<LightingRevisionDTO>;
+  /** createdAt DESC, revisionId DESC. */
+  listRevisions(projectId: ProjectId, cursor?: string, pageSize?: number): Promise<PageDTO<LightingRevisionDTO>>;
+  getRevision(revisionId: BusinessId): Promise<LightingRevisionDTO>;
+  prepareRestore(projectId: ProjectId, revisionId: BusinessId): Promise<RestorePlanDTO>;
+  /** Prepared immutable metadata; native files must already be available. */
+  registerMap(map: ARMapDTO): Promise<ARMapDTO>;
+  getMap(mapId: BusinessId): Promise<ARMapDTO>;
   updateMetadata(projectId: ProjectId, patch: { name?: string; syncMode?: ProjectDTO['syncMode'] }): Promise<ProjectDTO>;
-  commitRevision(projectId: ProjectId, expectedHead: string | null, snapshot: LightingSnapshotDTO, sourcePresetRevisionId?: string): Promise<string>;
+  /** Atomic head comparison/revision/head/optional outbox. Rejects with BusinessError. */
+  commitRevision(projectId: ProjectId, expectedHead: BusinessId | null, snapshot: LightingSnapshotDTO, sourcePresetRevisionId?: BusinessId): Promise<BusinessId>;
+  /** Logical delete; cloud tombstone/outbox survives until acknowledgement. */
   remove(projectId: ProjectId): Promise<void>;
+  /** Initial current value or null (async for SQLite), then latest committed changes; idempotent unsubscribe. */
   observe(projectId: ProjectId, listener: (project: ProjectDTO | null) => void): () => void;
 }

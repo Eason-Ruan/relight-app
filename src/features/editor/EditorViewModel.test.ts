@@ -1,3 +1,4 @@
+import type {ProjectEditorPort} from './ProjectEditorPort';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CapturedSnapshot, Capabilities, LightDraft, NativeError, SceneContext, SessionState, SpatialRelightAdapter } from '../../../modules/spatial-relight/src/types';
 import { EditorViewModel } from './EditorViewModel';
@@ -219,5 +220,143 @@ describe('EditorViewModel light draft and archives', () => {
     expect(h.vm.getSnapshot().session?.sessionId).toBe('restored');
     expect(h.vm.getSnapshot().session?.canSave).toBe(false);
     expect(h.vm.getSnapshot().notice).toContain('重新选择校准面');
+  });
+});
+
+
+describe('EditorViewModel business project handoff',()=>{
+  async function projectHarness(opened: {projectId:string;revisionId?:string;mapId?:string;lights?:LightDraft[]}={projectId:'project-real'},waiting=false){
+    const h=harness();
+    if(waiting)vi.mocked(h.engine.startScene).mockImplementation(async()=>{
+      const started=state({tracking:'relocalizing',calibrationSelected:false,canSave:false});
+      h.emit(started);return started;
+    });
+    const port={open:vi.fn(async()=>opened),save:vi.fn(async()=> 'revision-new')};
+    const vm=new EditorViewModel(h.engine,port);
+    cleanups.push(vm.connect());await settle();
+    h.emit(state({lifecycle:'created',previewReady:true}));
+    vm.previewReady('session-1',1);await settle();
+    return {h,port,vm};
+  }
+  it('uses a real project ID and waits for database success before showing saved',async()=>{
+    const {h,port,vm}=await projectHarness();
+    expect(h.engine.openScene).toHaveBeenCalledWith({projectId:'project-real',mode:'ar'});
+    expect(h.engine.getLastDemoSnapshot).not.toHaveBeenCalled();
+    const saved=deferred<string>();port.save.mockReturnValue(saved.promise);
+    const pending=vm.save();await settle();
+    expect(vm.getSnapshot().notice).not.toBe('项目已保存到本机。');
+    saved.resolve('revision-saved');await pending;
+    expect(port.save).toHaveBeenCalledWith(expect.objectContaining({mapId:'map-1'}),0,1);
+    expect(vm.getSnapshot().savedRevisionId).toBe('revision-saved');
+    expect(vm.getSnapshot().notice).toBe('项目已保存到本机。');
+  });
+  it('preserves the applied draft and displays an error after database conflict',async()=>{
+    const {port,vm}=await projectHarness();
+    vm.setIntensity(2);await vm.flushDrafts();
+    port.save.mockRejectedValue(new Error('HEAD_CONFLICT'));
+    await vm.save();
+    expect(vm.getSnapshot().error).toBe('HEAD_CONFLICT');
+    expect(vm.getSnapshot().drafts[0].intensityScale).toBe(2);
+    expect(vm.getSnapshot().savedRevisionId).toBeUndefined();
+  });
+  it('waits for relocalization/calibration then applies historical lights before enabling save',async()=>{
+    const desired={...state().lights[0],intensityScale:0.25};
+    const {h,vm}=await projectHarness({projectId:'project-history',revisionId:'old-version',mapId:'map-old',lights:[desired]});
+    // Native state in the harness is already normal/calibrated after start; restoration is flushed.
+    await vm.flushDrafts();await settle();
+    expect(h.engine.applyDraft).toHaveBeenCalledWith(expect.anything(),expect.any(Number),[expect.objectContaining({intensityScale:0.25})]);
+    expect(vm.getSnapshot().restorationPending).toBe(false);
+    expect(vm.getSnapshot().drafts[0].intensityScale).toBe(0.25);
+  });
+  it('keeps save disabled until native relocalization and historical draft acknowledgement',async()=>{
+    const desired={...state().lights[0],intensityScale:0.4};
+    const {h,vm}=await projectHarness({projectId:'project-waiting',revisionId:'old',mapId:'map-old',lights:[desired]},true);
+    expect(vm.getSnapshot().restorationPending).toBe(true);
+    expect(h.engine.applyDraft).not.toHaveBeenCalled();
+    await vm.save();expect(h.engine.captureSnapshot).not.toHaveBeenCalled();
+    h.emit(state({eventSeq:2,stateRevision:2,tracking:'normal',calibrationSelected:true,canSave:true}));
+    await settle();await vm.flushDrafts();
+    expect(vm.getSnapshot().restorationPending).toBe(false);
+    expect(vm.getSnapshot().drafts[0].intensityScale).toBe(0.4);
+  });
+  it('never starts a scene when project loading fails',async()=>{
+    const h=harness(),port={open:vi.fn(async()=>{throw new Error('Project not found');}),save:vi.fn(async()=> 'unused')};
+    const vm=new EditorViewModel(h.engine,port);cleanups.push(vm.connect());await settle();
+    expect(vm.getSnapshot().phase).toBe('error');expect(h.engine.openScene).not.toHaveBeenCalled();
+  });
+});
+
+describe('EditorViewModel personal template handoff (scripted owner port)',()=>{
+  async function setup(){
+    const h=harness();
+    const port={
+      open:vi.fn(async()=>({projectId:'project-template',sourcePresetRevisionId:'previous-template'})),
+      save:vi.fn(async()=> 'revision-from-template'),
+      preparePreset:vi.fn<NonNullable<ProjectEditorPort['preparePreset']>>(async()=>({
+        status:'resolved',value:state().lights.map(({colorLinearRGB:_,colorTransformVersion:__,basePositionM:___,heightM:____,...l})=>({...l,intensityScale:0.6})),
+      })),
+      saveAsPreset:vi.fn<NonNullable<ProjectEditorPort['saveAsPreset']>>(async()=>({status:'missingReference',missing:['subject']})),
+    };
+    const vm=new EditorViewModel(h.engine,port),disconnect=vm.connect();cleanups.push(disconnect);
+    await settle();h.emit(state({lifecycle:'created',previewReady:true}));vm.previewReady('session-1',1);await settle();
+    return {h,port,vm,disconnect};
+  }
+  it.each(['missingReference','unsupportedCapability'] as const)('does not apply or save a %s result',async(status)=>{
+    const {h,port,vm}=await setup(),before=structuredClone(vm.getSnapshot().drafts);
+    port.preparePreset.mockResolvedValue(status==='missingReference'?{status,missing:['subject','scale']}:{status,unsupported:['maxLights']});
+    await vm.applyPreset('template-v1');
+    expect(h.engine.applyDraft).not.toHaveBeenCalled();expect(port.save).not.toHaveBeenCalled();
+    expect(vm.getSnapshot().drafts).toEqual(before);expect(vm.getSnapshot().appliedPresetRevisionId).toBe('previous-template');
+    expect(vm.getSnapshot().error).toContain(status==='missingReference'?'缺少':'不支持');
+  });
+  it('records provenance only after native acknowledgement, then passes it with an explicit save',async()=>{
+    const {h,port,vm}=await setup();
+    const applying=deferred<Awaited<ReturnType<SpatialRelightAdapter['applyDraft']>>>();
+    const original=h.engine.applyDraft;
+    vi.mocked(h.engine.applyDraft).mockReturnValueOnce(applying.promise);
+    const pending=vm.applyPreset('template-v1');await settle();
+    expect(vm.getSnapshot().drafts[0].intensityScale).toBe(1);
+    expect(vm.getSnapshot().appliedPresetRevisionId).toBe('previous-template');
+    expect(port.save).not.toHaveBeenCalled();
+    const args=vi.mocked(h.engine.applyDraft).mock.calls[0];
+    // The harness' normal implementation provides a genuine native-state-shaped acknowledgement.
+    const result=await vi.mocked(original).getMockImplementation()!(...args);
+    applying.resolve(result);await pending;
+    expect(vm.getSnapshot().drafts[0].intensityScale).toBe(0.6);
+    expect(vm.getSnapshot().appliedPresetRevisionId).toBe('template-v1');
+    expect(port.save).not.toHaveBeenCalled();
+    await vm.save();
+    expect(port.save).toHaveBeenCalledWith(expect.objectContaining({mapId:'map-1'}),1,2,'template-v1');
+  });
+  it('preserves prior draft and provenance when native rejects before applying',async()=>{
+    const {h,port,vm}=await setup(),before=structuredClone(vm.getSnapshot().drafts);
+    vi.mocked(h.engine.applyDraft).mockRejectedValueOnce(new Error('灯光参数被拒绝'));
+    await vm.applyPreset('template-rejected');
+    expect(vm.getSnapshot().drafts).toEqual(before);
+    expect(vm.getSnapshot().appliedPresetRevisionId).toBe('previous-template');
+    expect(vm.getSnapshot().error).toBe('灯光参数被拒绝');expect(port.save).not.toHaveBeenCalled();
+  });
+  it('ignores late preparation after disconnect without applying to a new scene',async()=>{
+    const {h,port,vm,disconnect}=await setup();
+    const prepared=deferred<Awaited<ReturnType<NonNullable<ProjectEditorPort['preparePreset']>>>>();
+    port.preparePreset.mockReturnValue(prepared.promise);
+    const pending=vm.applyPreset('template-late');await settle();disconnect();
+    prepared.resolve({status:'resolved',value:[]});await pending;
+    expect(h.engine.applyDraft).not.toHaveBeenCalled();expect(vm.getSnapshot().session).toBeNull();
+  });
+  it('invalidates a supplied reference when the native scene epoch changes',async()=>{
+    const {h,port,vm}=await setup();
+    vm.setTemplateReference({space:'arWorld',mapId:'map-current',originM:{x:0,y:0,z:0},orientationQuat:[0,0,0,1],metersPerUnit:1});
+    h.emit(state({sceneEpoch:2}));
+    port.preparePreset.mockResolvedValue({status:'missingReference',missing:['subject']});
+    await vm.applyPreset('template-v1');
+    expect(port.preparePreset).toHaveBeenCalledWith('template-v1',null,expect.anything());
+  });
+  it('reports missing extraction reference without capturing or saving preview drafts',async()=>{
+    const {h,port,vm}=await setup();
+    await vm.saveAsPreset();
+    expect(port.saveAsPreset).toHaveBeenCalledWith(null,undefined);
+    expect(h.engine.captureSnapshot).not.toHaveBeenCalled();expect(port.save).not.toHaveBeenCalled();
+    expect(vm.getSnapshot().error).toContain('主体');
   });
 });

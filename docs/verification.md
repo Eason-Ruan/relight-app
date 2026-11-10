@@ -1,5 +1,14 @@
 # 验证记录
 
+> 第四批补充（2026-11-05，Windows）：类型/架构检查、独立服务器编译与真实进程健康检查、156 项测试、12 项数据库设计检查通过；iOS JS/Hermes 导出通过（744 模块）。
+> 账号、文件和同步使用真实 HTTP/SQLite/磁盘测试；Apple 交互仅在测试中注入，签名验证另用真实 RSA 密钥执行。
+> 当前未外部部署，未运行新增 Pods/Swift/iPhone/Keychain/Docker 验收，AR 地图跨设备原生导入仍待接入。详见[第四批交接](business/milestone-iv.md)。
+
+> 开发分支补充（2026-11-04，Windows）：第二/第三批加入了本机 SQLite、项目持久化和个人模板接入。
+> 当前类型/架构检查、128 项 JS 测试、12 项数据库设计检查和 iOS JS/Hermes 导出通过。
+> 详细范围见[第三批交接](business/milestone-iii.md)；下方 11 月 3 日的 Mac 原生构建/测试记录属于变更前基线，不覆盖这些新代码。
+> 真实模板转换算法尚未交付，当前正向转换验证使用明确标注的测试替身。
+
 记录日期：2026-11-03。本页记录本次迁移中已执行的检查：源码检查、模拟器/设备 Release 构建、原生宿主测试和强化后的 UI 测试已通过；真机 AR 与性能尚未验收。需求基线为[飞书文档 435 版](https://d5abb0zl2u.feishu.cn/wiki/VefNw02BgiwX7JkUr7kcaKwKn6f)，原生来源基线为 `Eason-Ruan/TypeGPU-relighting@e8ccdaa7`。
 
 应用构建与 iOS 宿主验证在独立 fresh clone `/Users/ruanlixin/development/relight-app` 中执行，不依赖来源仓库的本地路径。下列日志位于本次验证机器，Xcode 结果包位于该 checkout 的 `artifacts/`。
@@ -106,3 +115,9 @@ xcodebuild -workspace ios/Relight.xcworkspace -scheme RelightUI \
 - [ ] 保存后退出，在原场景根据参考图恢复；等待重定位并重新校准，不能提前宣告现场对齐。
 - [ ] 验证前后台与返回后资源清理；拒绝权限、追踪丢失、模型失败和异步原生错误可见。
 - [ ] 记录真实联合负载、帧率、ANE 实际分配及持续温控，保留测量条件和证据。
+
+## 第五批 Windows业务与运维交付
+
+2026-11-05：统一check:handoff --ios-export通过类型、架构、服务器编译、19文件180项测试、12项数据库设计检查、编译服务/目录锁/维护CLI自检和744模块iOS JavaScript导出。运行日志与机器可读报告在artifacts/verification/2026-11-05T03-45-09-132Z-13908/。
+
+维护恢复测试使用隔离SQLite和对象目录，验证WAL、项目/历史/回执恢复、文件损坏、无覆盖和未完成目录拒绝。API样例只在测试内注入Apple身份，生产没有测试登录。真实Apple、Mac原生、iPhone、空间算法/跨设备地图导入和外部部署仍待验证。详见[business/milestone-v.md](business/milestone-v.md)。

@@ -19,7 +19,7 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck && pnpm lint && pnpm test
+      - run: pnpm check:handoff
       - run: python3 -m unittest discover -s tools -p 'test_*.py'
       - run: pnpm test:swift
   ios:
@@ -49,7 +49,7 @@ jobs:
           xcrun --kill-cache
           xcrun --toolchain Metal --sdk iphonesimulator metal --version
       - run: bundle exec ruby tools/test_install_pods.rb
-      - run: bundle exec ruby tools/install_pods.rb
+      - run: bundle exec ruby tools/install_pods.rb --allow-cloud-additions
       - name: Unsigned iOS simulator build
         run: >-
           xcodebuild -workspace ios/Relight.xcworkspace -scheme Relight
