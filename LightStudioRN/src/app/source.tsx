@@ -45,9 +45,8 @@ export default function SourceScreen() {
   async function enter() {
     if (!choice || busy) return;
     if (choice.kind === 'video') { router.push({ pathname: '/video-workbench', params: { uri: choice.uri, name: choice.name } }); return; }
-    if (templateId) { setMessage('该模板尚未提供可应用的灯光参数。请从普通图片项目开始。'); return; }
     setBusy(true);
-    const id = await store.importPhoto(choice.uri, choice.mimeType);
+    const id = await store.importPhoto(choice.uri, choice.mimeType, templateId);
     setBusy(false);
     if (id) router.replace({ pathname: '/editor/[id]', params: { id } });
   }

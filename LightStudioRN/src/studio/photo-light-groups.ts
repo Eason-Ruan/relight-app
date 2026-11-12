@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-export type PhotoLight = { id: string; kind: 'area' | 'point' | 'spot'; u: number; v: number; zPreview: number; intensity: number; rgb: readonly [number, number, number] };
-export type PhotoLightGroup = { id: string; name: string; createdAt: string; lights: PhotoLight[] };
+import type {LocalStore,PhotoLight,PhotoLightGroup} from '@relight/mobile';
+export type {PhotoLight,PhotoLightGroup} from '@relight/mobile';
 const key = (workspaceId: string) => `lightstudio.photo-light-groups.v1.${workspaceId}`;
 const builtIns: PhotoLightGroup[] = [
   { id: 'builtin-three-point', name: '三点人像', createdAt: '', lights: [
@@ -15,17 +15,18 @@ const builtIns: PhotoLightGroup[] = [
   ] },
 ];
 
-export async function listPhotoLightGroups(workspaceId: string): Promise<PhotoLightGroup[]> {
-  const raw = await AsyncStorage.getItem(key(workspaceId));
-  if (!raw) return builtIns;
-  const value: unknown = JSON.parse(raw);
-  if (!Array.isArray(value)) return builtIns;
-  return [...value.filter((entry): entry is PhotoLightGroup => Boolean(entry && typeof entry === 'object' && typeof entry.id === 'string' && typeof entry.name === 'string' && Array.isArray(entry.lights))), ...builtIns];
+export async function listPhotoLightGroups(store: LocalStore): Promise<PhotoLightGroup[]> {
+  // Import the old frontend library without deleting its recoverable AsyncStorage copy.
+  const raw=await AsyncStorage.getItem(key(store.workspace.workspaceId));
+  if(raw){
+    const value:unknown=JSON.parse(raw);
+    if(Array.isArray(value))for(const item of value){
+      if(item&&typeof item==='object'&&typeof item.id==='string'&&!item.id.startsWith('builtin-'))
+        await store.photoGroups.save(item.name,item.lights,{id:item.id,createdAt:item.createdAt});
+    }
+  }
+  return [...await store.photoGroups.list(),...builtIns];
 }
-
-export async function savePhotoLightGroup(workspaceId: string, name: string, lights: PhotoLight[]): Promise<PhotoLightGroup> {
-  const current = await listPhotoLightGroups(workspaceId);
-  const group = { id: `group-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, name: name.trim(), createdAt: new Date().toISOString(), lights: lights.map((light) => ({ ...light, rgb: [...light.rgb] as PhotoLight['rgb'] })) };
-  await AsyncStorage.setItem(key(workspaceId), JSON.stringify([group, ...current.filter((entry) => !entry.id.startsWith('builtin-'))]));
-  return group;
+export async function savePhotoLightGroup(store:LocalStore,name:string,lights:PhotoLight[]):Promise<PhotoLightGroup>{
+  return store.photoGroups.save(name,lights);
 }

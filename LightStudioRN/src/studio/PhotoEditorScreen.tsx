@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
-import type { LightingRevisionDTO, LocalStore } from '@relight/mobile';
+import {photoLightsToSnapshot,photoLightsFromSnapshot,type LightingRevisionDTO,type LocalStore} from '@relight/mobile';
 import { Image as ExpoImage } from 'expo-image';
 import { Stack, router } from 'expo-router';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -26,13 +26,7 @@ const colorHex = (rgb: RGB) => '#' + rgb.map((value) => Math.round(clamp(value, 
 const kindLabel: Record<LightKind, string> = { area: '面光源', point: '点光源', spot: '聚光灯' };
 const kindIcon: Record<LightKind, React.ComponentProps<typeof Ionicons>['name']> = { area: 'sunny-outline', point: 'ellipse-outline', spot: 'flashlight-outline' };
 
-function lightFromRevision(revision: LightingRevisionDTO): LightDraft[] {
-  return revision.lights.filter((light) => light.space === 'imageUV').map((light, index) => {
-    if (light.space !== 'imageUV') throw new Error('灯光数据不正确');
-    const kind: LightKind = light.lightId.includes('-point-') ? 'point' : light.lightId.includes('-spot-') ? 'spot' : 'area';
-    return { id: light.lightId, kind, u: light.pose.u, v: light.pose.v, zPreview: light.pose.zPreview, intensity: light.intensityScale, rgb: light.colorLinearRGB };
-  });
-}
+function lightFromRevision(revision: LightingRevisionDTO): LightDraft[] { return photoLightsFromSnapshot(revision.lights); }
 
 function newLight(kind: LightKind, index: number): LightDraft {
   const positions = [{ u: 0.27, v: 0.27 }, { u: 0.73, v: 0.36 }, { u: 0.5, v: 0.7 }];
@@ -66,10 +60,9 @@ export function PhotoEditorScreen({ id, uri, localStore, history, revisionId }: 
   const [groupName, setGroupName] = useState('我的灯光组');
   const [draftName, setDraftName] = useState('人像练习');
   const [hexInput, setHexInput] = useState('#FFD8A8');
-  const [areaSize, setAreaSize] = useState(0.8);
-  const [softness, setSoftness] = useState(0.65);
 
-  useEffect(() => { void listPhotoLightGroups(localStore.workspace.workspaceId).then(setGroups).catch(() => {}); }, [localStore]);
+
+  useEffect(() => { void listPhotoLightGroups(localStore).then(setGroups).catch(() => {}); }, [localStore]);
 
   useEffect(() => {
     let active = true;
@@ -104,6 +97,7 @@ export function PhotoEditorScreen({ id, uri, localStore, history, revisionId }: 
   }, [id, localStore, revisionId]);
 
   const selected = lights.find((light) => light.id === selectedId) ?? null;
+  const areaSize=selected?.areaSize??0.8,softness=selected?.softness??0.65;
   const photoRect = useMemo(() => {
     const width = Math.min(stage.width, stage.height * aspect);
     const height = width / aspect;
@@ -134,19 +128,7 @@ export function PhotoEditorScreen({ id, uri, localStore, history, revisionId }: 
     try {
       const project = await localStore.projects.get(id);
       if ((project.headRevisionId ?? null) !== headId) throw new Error('项目已在其他位置更新，请返回项目列表后重新打开。');
-      const nextId = await localStore.projects.commitRevision(id, headId, {
-        schemaVersion: 1,
-        lights: lights.map((light) => ({
-          lightId: light.id,
-          space: 'imageUV' as const,
-          pose: { u: light.u, v: light.v, zPreview: light.zPreview, orientationQuat: [0, 0, 0, 1] as const },
-          colorMode: 'rgb' as const,
-          colorInputRGB: light.rgb,
-          colorLinearRGB: light.rgb,
-          colorTransformVersion: 'linear-srgb-v1',
-          intensityScale: light.intensity,
-        })),
-      });
+      const nextId = await localStore.projects.commitRevision(id, headId, photoLightsToSnapshot(lights));
       setHeadId(nextId);
       setSavedLights(lights);
       setDirty(false);
@@ -162,7 +144,7 @@ export function PhotoEditorScreen({ id, uri, localStore, history, revisionId }: 
   }
 
   async function nextStep() {
-    if (dirty && !(await save())) return;
+    if ((dirty || !headId) && !(await save())) return;
     setPanel('complete');
   }
 
@@ -178,7 +160,7 @@ export function PhotoEditorScreen({ id, uri, localStore, history, revisionId }: 
   async function saveGroup() {
     if (!groupName.trim()) { setError('请输入灯光组名称'); return; }
     if (!lights.length) { setError('请先添加灯光'); return; }
-    try { const group = await savePhotoLightGroup(localStore.workspace.workspaceId, groupName, lights); setGroups((current) => [group, ...current]); setPanel(null); setNotice('灯光组已保存到本机'); setError(''); }
+    try { const group = await savePhotoLightGroup(localStore, groupName, lights); setGroups((current) => [group, ...current]); setPanel(null); setNotice('灯光组已保存到本机'); setError(''); }
     catch (cause) { setError(cause instanceof Error ? cause.message : '保存灯光组失败'); }
   }
 
@@ -337,8 +319,8 @@ export function PhotoEditorScreen({ id, uri, localStore, history, revisionId }: 
           </> : null}
           {panel === 'area' ? <>
             <Text style={{ color: muted, fontSize: 12, marginBottom: 13 }}>尺寸与柔和度将在渲染引擎接入后影响实际光效。</Text>
-            <Control label="光源尺寸" value={areaSize} min={0} max={1} display={`${Math.round(areaSize * 100)}%`} onChange={setAreaSize} />
-            <Control label="柔和度" value={softness} min={0} max={1} display={`${Math.round(softness * 100)}%`} onChange={setSoftness} />
+            <Control label="光源尺寸" value={areaSize} min={0} max={1} display={`${Math.round(areaSize * 100)}%`} onChange={(areaSize)=>updateLight({areaSize})} />
+            <Control label="柔和度" value={softness} min={0} max={1} display={`${Math.round(softness * 100)}%`} onChange={(softness)=>updateLight({softness})} />
             <SheetButton title="返回调光" onPress={() => setPanel('adjust')} />
           </> : null}
           {panel === 'draft' ? <>

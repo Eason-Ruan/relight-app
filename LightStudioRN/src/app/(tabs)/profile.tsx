@@ -23,11 +23,11 @@ export default function ProfileScreen() {
       <RowButton title="我的收藏" icon="heart-outline" onPress={() => store.guestSession ? openAccountRequired('favorites') : router.push({ pathname: '/(tabs)/library', params: { section: 'favorites' } })} />
     </View>
     <View style={{ borderRadius: 17, overflow: 'hidden', gap: 1, marginBottom: 18 }}>
-      <RowButton title={signedIn ? '账号状态' : '账号与同步'} icon="cloud-outline" onPress={() => router.push('/auth')} />
+      <RowButton title="账号与云备份" icon="cloud-outline" onPress={() => router.push('/cloud')} />
       <RowButton title="权限与设置" icon="settings-outline" onPress={() => router.push({ pathname: '/info', params: { kind: 'permissions' } })} />
       <RowButton title="使用帮助" icon="help-circle-outline" onPress={() => router.push({ pathname: '/info', params: { kind: 'help' } })} />
       <RowButton title="关于打光助手" icon="information-circle-outline" onPress={() => router.push('/about')} />
     </View>
-    <View style={{ backgroundColor: '#F9EBD3', borderRadius: 13, padding: 14 }}><Text style={{ color: '#755B34', fontSize: 11, lineHeight: 18 }}>{store.guestSession ? '游客可临时体验布光，试用项目只在本次打开期间保留。登录后可保存项目、收藏和个人方案。' : '项目、收藏与个人模板目前保存在此设备；云同步将在接入组员后端后启用。'}</Text></View>
+    <View style={{ backgroundColor: '#F9EBD3', borderRadius: 13, padding: 14 }}><Text style={{ color: '#755B34', fontSize: 11, lineHeight: 18 }}>{store.guestSession ? '游客可临时体验布光，试用项目只在本次打开期间保留。登录后可保存项目、收藏和个人方案。' : '本机项目会保存在此设备。Apple 登录启用后，可进入“账号与云备份”为账号工作区的项目开启云备份。本机工作区与账号工作区分开保存。'}</Text></View>
   </Page>;
 }

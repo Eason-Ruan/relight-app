@@ -1,15 +1,46 @@
-const fs=require('fs'),path=require('path');
-const front=path.resolve(__dirname,'..');
-const backend=path.resolve(front,process.argv[2]||'../relight-app');
-for(const file of ['src/integration/mobile.ts','modules/spatial-relight/expo-module.config.json'])
- if(!fs.existsSync(path.join(backend,file)))throw Error('找不到后端接入文件: '+path.join(backend,file));
-const relative=path.relative(front,backend).split(path.sep).join('/');
-fs.writeFileSync(path.join(front,'relight.config.json'),JSON.stringify({backendPath:relative},null,2)+'\n');
-const pkgFile=path.join(front,'package.json'),pkg=JSON.parse(fs.readFileSync(pkgFile,'utf8'));
-pkg.expo={...pkg.expo,autolinking:{...pkg.expo?.autolinking,nativeModulesDir:relative+'/modules'}};
-pkg.scripts['link:relight']='node scripts/link-relight.cjs';pkg.scripts['check:local']='node scripts/check-local.cjs';
-fs.writeFileSync(pkgFile,JSON.stringify(pkg,null,2)+'\n');
-const tsFile=path.join(front,'tsconfig.json'),ts=JSON.parse(fs.readFileSync(tsFile,'utf8'));
-ts.compilerOptions.paths['@relight/mobile']=[relative+'/src/integration/mobile.ts'];
-fs.writeFileSync(tsFile,JSON.stringify(ts,null,2)+'\n');
-console.log('已连接本机后端: '+relative+'；未复制或修改算法。');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const frontend = path.resolve(__dirname, '..');
+const configFile = path.join(frontend, 'relight.config.json');
+const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+const backend = path.resolve(frontend, process.argv[2] || config.backendPath || '../relight-app');
+
+for (const relative of [
+  'src/integration/mobile.ts',
+  'src/integration/cloud.ts',
+  'modules/spatial-relight/expo-module.config.json',
+]) {
+  if (!fs.existsSync(path.join(backend, relative))) {
+    throw new Error('找不到后端接入文件 ' + path.join(backend, relative));
+  }
+}
+
+const packageFile = path.join(frontend, 'package.json');
+const packageJson = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
+const typescriptFile = path.join(frontend, 'tsconfig.json');
+const typescript = JSON.parse(fs.readFileSync(typescriptFile, 'utf8'));
+const relativeBackend = path.relative(frontend, backend).split(path.sep).join('/');
+
+packageJson.expo = {
+  ...packageJson.expo,
+  autolinking: {
+    ...packageJson.expo?.autolinking,
+    nativeModulesDir: relativeBackend + '/modules',
+  },
+};
+typescript.compilerOptions.paths['@relight/mobile'] = [
+  relativeBackend + '/src/integration/mobile.ts',
+];
+typescript.compilerOptions.paths['@relight/cloud'] = [
+  relativeBackend + '/src/integration/cloud.ts',
+];
+
+for (const [file, content] of [
+  [configFile, {...config, backendPath: relativeBackend}],
+  [packageFile, packageJson],
+  [typescriptFile, typescript],
+]) {
+  fs.writeFileSync(file, JSON.stringify(content, null, 2) + '\n');
+}
+console.log('已关联后端目录 ' + relativeBackend);

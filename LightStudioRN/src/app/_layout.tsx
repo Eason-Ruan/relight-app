@@ -28,6 +28,7 @@ function AppNavigator() {
       <Stack.Protected guard={entered}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="projects" options={{ title: '我的项目' }} />
+        <Stack.Screen name="cloud" options={{ title: '账号与云备份' }} />
         <Stack.Screen name="auth-required" options={{ title: '登录后使用' }} />
         <Stack.Screen name="source" options={{ title: '新建项目' }} />
         <Stack.Screen name="video-workbench" options={{ title: '视频布光' }} />

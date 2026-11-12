@@ -1,5 +1,70 @@
 # 打光助手 · React Native iOS 前端
 
+## 本地接入版本 · 2026-11-12
+完整交接和 Mac 获取步骤见 [后端接入开发与测试](docs/后端接入开发与测试_2026-11-12.md)。
+
+
+本目录从 GitHub `frontend-rn@413176cc` 克隆，接入工作参考原本机前端的 11 月 10 日版本。
+交付分支为 `codex/frontend-integration-20261112`。
+业务后端通过 `../../relight-app` 引用，对应 `codex/backend-development@e080805`。
+
+已接入统一账号、图片参数保存、图片项目复制、个人灯光组、SQLite 收藏与旧数据迁移、云备份页面。
+
+### Windows 目录及检查
+
+```text
+Development/code/
+├── relight-app/                          业务后端
+└── LightStudioRN-integration-20261112/    GitHub 克隆
+    └── LightStudioRN/                   本次前端工作目录
+```
+
+先运行课程 `Development/tools/Enter-RelightApp.ps1` 设置 Node、E 盘缓存和临时目录，然后切换到上述前端工作目录。
+
+```bash
+npm ci --prefer-offline --no-audit --no-fund
+node scripts/link-relight.cjs ../../relight-app
+npm run check:local
+npx tsc --noEmit
+npm run lint
+npm run test:apple
+npx expo export --platform ios --max-workers 1
+```
+
+`test:apple` 运行前在业务后端执行 `pnpm server:build`。
+关联脚本的路径参数相对于当前前端目录，换电脑后按实际目录重新运行。
+
+### Mac 与 iPhone
+
+将本次 `LightStudioRN/` 与业务 `relight-app/` 放在同一开发目录，先在后端安装固定依赖并运行 `pnpm models:fetch`。
+前端执行 `npm ci`、`node scripts/link-relight.cjs ../relight-app` 和 `npm run check:local`，
+随后运行 `npx expo prebuild --platform ios --no-install`，安装前端生成工程的 Pods，在 Xcode 打开前端 workspace。
+使用包含 SpatialRelight、SQLite 和身份原生模块的 development build。
+Metro 启动命令为 `npx expo start --dev-client --max-workers 1`。
+
+本目录 `.env.local` 已填写 `EXPO_PUBLIC_API_URL=https://8.138.39.187`，换电脑后创建同名文件并填写该公开地址。
+Apple 启用状态从 `/v1/config` 读取，真实登录仍需 Apple 开发者及签名配置。
+先从“本机联调”入口验证图片导入、参数保存、退出重开、灯光组、收藏及项目复制。
+
+Mac 编译、真实 Apple 授权、真机 AR 和重定位仍需联合验收。
+真实图片/视频重打光及成片导出依赖原生引擎。
+
+服务字段及部署资料见 [后端交付说明](https://github.com/Eason-Ruan/relight-app/blob/codex/backend-development/docs/handoff/2026-11-10-backend-submission.md)。
+### 本次检查结果（2026-11-12）
+
+| 检查 | 结果 |
+| --- | --- |
+| 后端路径、TypeScript/Metro 别名 | 通过 |
+| TypeScript 与 Lint | 通过 |
+| Apple 登录协议测试 | 10 项通过，临时身份及临时数据库 |
+| iOS JavaScript/Hermes 导出 | 通过，1775 个模块 |
+| 原生自动关联解析 | 找到业务后端 SpatialRelight，以及 SQLite、SecureStore、AppleAuthentication、FileSystem |
+
+上述检查运行于 Windows。Mac Pods/Xcode 构建、iPhone AR 及真实 Apple 授权继续按联合验收流程验证。
+
+以下保留上游前端的阶段说明。
+
+
 这是按小组飞书架构文档改写的 **Expo SDK 58 / React Native / TypeScript** 前端工程。`LightStudioIOS/` 中的 SwiftUI 工程保留作视觉参考，当前继续开发请使用本目录。
 
 本目录是组仓库 [Eason-Ruan/relight-app](https://github.com/Eason-Ruan/relight-app) 的 `LightStudioRN/` 子目录，后端与原生模块在同库的仓库根目录。前端通过 `relight.config.json` 的 `backendPath`（默认 `../relight-app`）引用后端工程，所以单独克隆本库只能看到界面、无法联调；本地开发时需要把后端工程放在与本目录同级的位置。

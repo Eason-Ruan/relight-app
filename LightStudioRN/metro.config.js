@@ -9,7 +9,8 @@ config.watchFolders=[backend];
 config.resolver.disableHierarchicalLookup=true;
 config.resolver.nodeModulesPaths=[path.join(__dirname,'node_modules')];
 config.resolver.resolveRequest=(context,name,platform)=>{
-  const target=name==='@relight/mobile'?path.join(backend,'src/integration/mobile.ts'):name;
+  const entry={'@relight/mobile':'mobile.ts','@relight/cloud':'cloud.ts'}[name];
+  const target=entry?path.join(backend,'src/integration',entry):name;
   return context.resolveRequest(context,target,platform);
 };
 module.exports=config;
