@@ -1,0 +1,22 @@
+{
+  "ExpoCrypto": {
+    "package": "expo-crypto",
+    "sha256": "4bad7960cae20fbb95ac78251ba991975975374c25827531f628bd4a17da1266",
+    "version": "58.0.7"
+  },
+  "ExpoSQLite": {
+    "package": "expo-sqlite",
+    "sha256": "c22d0883f9a5e3e8020303c2fb55d05589c8b6551381f69d6f42e195af6beed7",
+    "version": "58.0.15"
+  },
+  "ExpoAppleAuthentication": {
+    "package": "expo-apple-authentication",
+    "version": "58.0.2",
+    "sha256": "541092863ad1008c3e7b6823a6dde1e88739213a271a9cce4d7f7eff568e59aa"
+  },
+  "ExpoSecureStore": {
+    "package": "expo-secure-store",
+    "version": "58.0.2",
+    "sha256": "e52caabb236489f0e2cfe8014272d30cb9ba0fac1ab97b53487c5fd4b84763ea"
+  }
+}

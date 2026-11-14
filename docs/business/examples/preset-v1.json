@@ -1,0 +1,17 @@
+{
+  "presetId": "example-key-light",
+  "presetRevisionId": "example-key-light-v1",
+  "schemaVersion": 1,
+  "createdAt": "2026-11-04T12:00:00.000Z",
+  "lightIntents": [
+    {
+      "lightId": "key",
+      "role": "key",
+      "directionRelative": {"x": 0, "y": 0, "z": -1},
+      "distanceScale": 1,
+      "orientationQuat": [0, 0, 0, 1],
+      "color": {"colorMode": "rgb", "colorInputRGB": [1, 0.8, 0.5]},
+      "intensityScale": 0.6
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import type { BusinessId } from './common';
 /** Business IDs are opaque strings; all document timestamps are UTC ISO 8601. */
 export type RGB = readonly [number, number, number];
 export type Quaternion = readonly [number, number, number, number];
@@ -9,23 +10,25 @@ export type LightPlacementDTO =
   | { space: 'arWorld'; pose: { positionM: Vector3DTO; orientationQuat: Quaternion } }
   | { space: 'imageUV'; pose: { u: number; v: number; zPreview: number; orientationQuat: Quaternion } };
 /** imageUV/zPreview are never interpreted as metres. RGB is always linear sRGB. */
-export type LightDraftDTO = LightPlacementDTO & ColorInputDTO & { lightId: string; intensityScale: number };
-export type LightSnapshotDTO = LightDraftDTO & { colorLinearRGB: RGB; colorTransformVersion: string };
+export type LightDraftDTO = LightPlacementDTO & ColorInputDTO & { lightId: BusinessId; intensityScale: number };
+export interface PhotoAppearanceDTO { kind: 'area' | 'point' | 'spot'; areaSize?: number; softness?: number }
+/** Photo editor parameters are preserved as planning metadata; native rendering support is capability-gated. */
+export type LightSnapshotDTO = LightDraftDTO & { colorLinearRGB: RGB; colorTransformVersion: string; photoAppearance?: PhotoAppearanceDTO };
 
-export interface MapAssetRefsDTO { worldMapAssetId: string; mapPreviewAssetId?: string }
+export interface MapAssetRefsDTO { worldMapAssetId: BusinessId; mapPreviewAssetId?: BusinessId }
 /** Syncable snapshot contains stable asset IDs, never local URIs or signed URLs. */
 export interface LightingSnapshotDTO {
   schemaVersion: number;
   lights: readonly LightSnapshotDTO[];
-  mapId?: string;
+  mapId?: BusinessId;
   mapAssetRefs?: MapAssetRefsDTO;
 }
 export type SceneReferenceDTO =
-  | { space: 'arWorld'; mapId: string; originM: Vector3DTO; orientationQuat: Quaternion; metersPerUnit: number }
+  | { space: 'arWorld'; mapId: BusinessId; originM: Vector3DTO; orientationQuat: Quaternion; metersPerUnit: number }
   | { space: 'imageUV'; originUV: { u: number; v: number }; orientationQuat: Quaternion; uvPerUnit: number; zPreviewPerUnit: number };
 /** Portable intent has no private world map or absolute scene position. */
 export interface LightIntentDTO {
-  lightId: string;
+  lightId: BusinessId;
   role?: string;
   directionRelative: Vector3DTO;
   distanceScale: number;

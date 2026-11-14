@@ -1,0 +1,19 @@
+{
+  "apiVersion": "1",
+  "scope": "Synthetic examples replayed by ApiExamples.test.ts against real HTTP, SQLite and files. Test identity is injected only by the test harness.",
+  "cases": [
+    {"id":"health","method":"GET","path":"/health","identity":"none","expectedStatus":200},
+    {"id":"unauthenticated","method":"GET","path":"/v1/projects","identity":"none","expectedStatus":401,"expectedCode":"UNAUTHENTICATED"},
+    {"id":"create-project","method":"POST","path":"/v1/sync/operations","identity":"alice","body":{"opId":"example-create","projectId":"example-project","baseRemoteVersion":null,"kind":"upsert","document":{"project":{"projectId":"example-project","workspaceId":"$workspaceId","name":"Example project","syncMode":"cloud","createdAt":"2026-11-05T12:00:00.000Z","updatedAt":"2026-11-05T12:00:00.000Z"},"revisions":[],"maps":[],"presets":[],"assets":[]}},"expectedStatus":200,"expectedReceipt":"acknowledged","saveRemoteVersion":true},
+    {"id":"repeat-operation","repeatBody":"create-project","method":"POST","path":"/v1/sync/operations","identity":"alice","expectedStatus":200,"expectedReceipt":"acknowledged","sameReceiptAs":"create-project"},
+    {"id":"conflict","method":"POST","path":"/v1/sync/operations","identity":"alice","body":{"opId":"example-stale","projectId":"example-project","baseRemoteVersion":null,"kind":"upsert","document":{"project":{"projectId":"example-project","workspaceId":"$workspaceId","name":"Stale edit","syncMode":"cloud","createdAt":"2026-11-05T12:00:00.000Z","updatedAt":"2026-11-05T12:00:00.000Z"},"revisions":[],"maps":[],"presets":[],"assets":[]}},"expectedStatus":200,"expectedReceipt":"conflict"},
+    {"id":"foreign-project","method":"GET","path":"/v1/projects/example-project","identity":"bob","expectedStatus":404,"expectedCode":"NOT_FOUND"},
+    {"id":"illegal-fields","method":"POST","path":"/v1/sync/operations","identity":"alice","body":{"opId":"example-invalid","privatePath":"file:///synthetic-only"},"expectedStatus":400,"expectedCode":"INVALID_INPUT"},
+    {"id":"missing-dependency","method":"POST","path":"/v1/sync/operations","identity":"alice","body":{"opId":"example-missing-file","projectId":"example-file-project","baseRemoteVersion":null,"kind":"upsert","document":{"project":{"projectId":"example-file-project","workspaceId":"$workspaceId","name":"Missing upload","sourceAssetId":"example-asset","syncMode":"cloud","createdAt":"2026-11-05T12:00:00.000Z","updatedAt":"2026-11-05T12:00:00.000Z"},"revisions":[],"maps":[],"presets":[],"assets":[{"assetId":"example-asset","workspaceId":"$workspaceId","kind":"image","contentType":"image/jpeg","byteSize":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]}},"expectedStatus":404,"expectedCode":"NOT_FOUND"},
+    {"id":"register-asset","method":"POST","path":"/v1/assets","identity":"alice","body":{"assetId":"example-asset","workspaceId":"$workspaceId","kind":"image","contentType":"image/jpeg","byteSize":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},"expectedStatus":201},
+    {"id":"upload-content","method":"PUT","path":"/v1/assets/example-asset/content","identity":"alice","rawBody":"abc","expectedStatus":200},
+    {"id":"download-content","method":"GET","path":"/v1/assets/example-asset/content","identity":"alice","expectedStatus":200,"expectedText":"abc"},
+    {"id":"foreign-asset","method":"GET","path":"/v1/assets/example-asset/content","identity":"bob","expectedStatus":404,"expectedCode":"NOT_FOUND"},
+    {"id":"read-project","method":"GET","path":"/v1/projects/example-project","identity":"alice","expectedStatus":200}
+  ]
+}

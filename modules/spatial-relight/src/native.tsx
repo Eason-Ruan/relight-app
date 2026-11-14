@@ -5,6 +5,7 @@ import type { InteractionMode, NativeError, RenderMode, SessionState, SpatialRel
 
 type Subscription = { remove(): void };
 type NativeModule = Omit<SpatialRelightAdapter, 'subscribeState' | 'subscribeError'> & {
+  getArchiveFiles(mapId: string): Promise<import('./types').NativeArchiveFiles>;
   addListener(event: StateEvent, listener: (event: SessionState) => void): Subscription;
   addListener(event: 'onError', listener: (event: NativeError) => void): Subscription;
 };
@@ -58,4 +59,10 @@ export const spatialRelight: SpatialRelightAdapter = {
 export function SpatialRelightView(props: SpatialRelightViewProps) {
   if (!NativeView) return <View style={props.style} />;
   return <NativeView {...props} />;
+}
+
+export async function readNativeArchiveFiles(mapId: string): Promise<import('./types').NativeArchiveFiles> {
+  const module=moduleOrThrow();
+  if(typeof module.getArchiveFiles!=='function')throw Object.assign(new Error('请重新构建包含归档文件接口的 iOS 开发版本。'),{code:'NATIVE_MODULE_UNAVAILABLE'});
+  return module.getArchiveFiles(mapId);
 }

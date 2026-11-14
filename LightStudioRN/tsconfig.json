@@ -10,10 +10,10 @@
         "./assets/*"
       ],
       "@relight/mobile": [
-        "../../relight-app/src/integration/mobile.ts"
+        "../src/integration/mobile.ts"
       ],
       "@relight/cloud": [
-        "../../relight-app/src/integration/cloud.ts"
+        "../src/integration/cloud.ts"
       ]
     }
   },

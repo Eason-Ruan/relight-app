@@ -6,9 +6,10 @@ export interface SyncOperationDTO {
   baseRemoteVersion?: string;
   dependsOnAssetIds: readonly string[];
   kind: 'upsert' | 'delete';
+  supersededByOpId?:string;
   state: 'pending' | 'syncing' | 'synced' | 'conflict' | 'failed';
 }
-export interface SyncConflictDTO { opId: string; projectId: string; localRevisionId: string; remoteVersion: string }
+export interface SyncConflictDTO { opId: string; projectId: string; localRevisionId?: string; remoteVersion: string }
 export interface SyncResultDTO { acknowledgedOpIds: readonly string[]; conflicts: readonly SyncConflictDTO[] }
 /** Only cloud projects enqueue; Project mutations and queue changes share a transaction. */
 export interface SyncQueueRepository {

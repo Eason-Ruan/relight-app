@@ -37,7 +37,44 @@ module RelightPods
     raise "Unexpected Podfile.lock changes (#{changed.join(', ')}). Review dependency updates separately."
   end
 
-  def self.install!(root)
+  # Explicit Milestone II dependency update, not a blanket lockfile-update option.
+  # All pre-existing pods still pass the original full comparison.
+  def self.verify_storage_lock_change!(before, after, pins_file: 'local-storage-pods.json')
+    pins = JSON.parse(File.read(File.join(__dir__, pins_file)))
+    normalized = Marshal.load(Marshal.dump(after))
+    pins.each do |name, pin|
+      next if before.fetch('SPEC CHECKSUMS').key?(name)
+      entry = { "#{name} (#{pin.fetch('version')})" => ['ExpoModulesCore'] }
+      raise "Missing or unexpected #{name} dependency/version." unless normalized.fetch('PODS').include?(entry)
+      normalized['PODS'].delete(entry)
+      source = normalized.fetch('EXTERNAL SOURCES').fetch(name).fetch(:podspec)
+      expected_suffix = "/node_modules/#{pin.fetch('package')}/ios/#{name}.podspec"
+      raise "Unexpected #{name} pod source." unless source.end_with?(expected_suffix)
+      dependency = "#{name} (from `#{source}`)"
+      raise "Unexpected #{name} dependency entry." unless normalized.fetch('DEPENDENCIES').delete(dependency)
+      normalized['EXTERNAL SOURCES'].delete(name)
+      checksum = normalized.fetch('SPEC CHECKSUMS').delete(name)
+      raise "Invalid #{name} checksum." unless checksum.is_a?(String) && checksum.match?(/\A[0-9a-f]{40}\z/)
+    end
+    verify_lock_change!(before, normalized)
+  end
+
+  def self.verify_storage_specs!(root, after, pins_file: 'local-storage-pods.json')
+    pins = JSON.parse(File.read(File.join(__dir__, pins_file)))
+    pins.each do |name, pin|
+      expected = root.join('node_modules', pin.fetch('package'), 'ios', "#{name}.podspec").realpath
+      source = after.fetch('EXTERNAL SOURCES').fetch(name).fetch(:podspec)
+      actual = root.join('ios', source).realpath
+      raise "Unexpected #{name} installed source." unless expected == actual
+      raise "#{name} source integrity changed." unless Digest::SHA256.file(expected).hexdigest == pin.fetch('sha256')
+      raw = root.join('ios/Pods/Local Podspecs', "#{name}.podspec.json").read
+      spec = JSON.parse(raw)
+      raise "#{name} installed version changed." unless spec.fetch('name') == name && spec.fetch('version') == pin.fetch('version')
+      raise "#{name} installed checksum mismatch." unless after.fetch('SPEC CHECKSUMS').fetch(name) == Digest::SHA1.hexdigest(raw)
+    end
+  end
+
+  def self.install!(root, allow_storage_additions: false, allow_cloud_additions: false)
     root = Pathname(root).realpath
     lock_path = root.join('ios/Podfile.lock')
     raise 'The checked-in ios/Podfile.lock is required.' unless lock_path.file?
@@ -50,7 +87,13 @@ module RelightPods
     raw = spec_path.read
     verify_portable_spec!(raw, root)
     after = Pod::Lockfile.from_file(lock_path).to_hash
-    verify_lock_change!(before, after)
+    if allow_storage_additions || allow_cloud_additions
+      pins_file = allow_cloud_additions ? 'cloud-pods.json' : 'local-storage-pods.json'
+      verify_storage_specs!(root, after, pins_file: pins_file)
+      verify_storage_lock_change!(before, after, pins_file: pins_file)
+    else
+      verify_lock_change!(before, after)
+    end
     unless after.fetch('SPEC CHECKSUMS').fetch('ExpoModulesCore') == Digest::SHA1.hexdigest(raw)
       raise 'Installed ExpoModulesCore podspec does not match Podfile.lock.'
     end
@@ -62,9 +105,11 @@ module RelightPods
 end
 
 if $PROGRAM_NAME == __FILE__
-  abort 'Usage: bundle exec ruby tools/install_pods.rb' unless ARGV.empty?
+  allow_storage = ARGV == ['--allow-local-storage-additions']
+  allow_cloud = ARGV == ['--allow-cloud-additions']
+  abort 'Usage: bundle exec ruby tools/install_pods.rb [--allow-local-storage-additions | --allow-cloud-additions]' unless ARGV.empty? || allow_storage || allow_cloud
   begin
-    RelightPods.install!(File.expand_path('..', __dir__))
+    RelightPods.install!(File.expand_path('..', __dir__), allow_storage_additions: allow_storage, allow_cloud_additions: allow_cloud)
   rescue StandardError => error
     warn "Pods verification failed: #{error.message}"
     exit 1

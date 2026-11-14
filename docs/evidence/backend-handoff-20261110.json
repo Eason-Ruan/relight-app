@@ -1,0 +1,59 @@
+{
+  "formatVersion": 1,
+  "command": "pnpm check:handoff",
+  "startedAt": "2026-11-10T06:25:29.068Z",
+  "completedAt": "2026-11-10T06:25:51.588Z",
+  "platform": "win32",
+  "node": "26.11.1",
+  "status": "passed",
+  "tests": {
+    "filesPassed": 22,
+    "testsPassed": 191,
+    "failed": 0
+  },
+  "checks": [
+    {
+      "name": "typecheck",
+      "exitCode": 0,
+      "durationMs": 13857
+    },
+    {
+      "name": "architecture",
+      "exitCode": 0,
+      "durationMs": 91
+    },
+    {
+      "name": "server-build",
+      "exitCode": 0,
+      "durationMs": 1020
+    },
+    {
+      "name": "tests",
+      "exitCode": 0,
+      "durationMs": 6611
+    },
+    {
+      "name": "database-design",
+      "exitCode": 0,
+      "durationMs": 74
+    },
+    {
+      "name": "compiled-server-smoke",
+      "exitCode": 0,
+      "durationMs": 553
+    },
+    {
+      "name": "isolated-cloud-e2e",
+      "exitCode": 0,
+      "durationMs": 307
+    }
+  ],
+  "notVerified": [
+    "Apple real login and Keychain",
+    "Mac Pods/Swift/Xcode build",
+    "iPhone AR and cross-device native map import",
+    "Live ECS/HTTPS status (validated separately; see deployment handoff)",
+    "Real spatial translation algorithm"
+  ],
+  "note": "Backend-only submission; isolated test data and synthetic identities; full logs under ignored artifacts/verification."
+}

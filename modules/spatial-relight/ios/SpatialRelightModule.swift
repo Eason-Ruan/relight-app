@@ -92,6 +92,9 @@ public final class SpatialRelightModule: Module {
         AsyncFunction("getLastDemoSnapshot") { (promise: Promise) in
             self.perform(promise) { try await self.host().getLastDemoSnapshot() }
         }
+        AsyncFunction("getArchiveFiles") { (mapId: String, promise: Promise) in
+            self.perform(promise) { try await self.host().archiveFiles(mapId: mapId) }
+        }
         OnAppEntersBackground {
             Task { @MainActor in await self.registry?.suspendAll() }
         }

@@ -1,0 +1,313 @@
+/** Real HTTP, disk SQLite and files. Apple UI/token exchange is the only injected test double. */
+import {afterEach,describe,expect,it,vi} from 'vitest';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {CloudService} from '../../../server/CloudService';
+import {createCloudServer} from '../../../server/http';
+import {AccountService,type CredentialVault} from '../../infrastructure/cloud/AccountService';
+import {CloudHttpClient} from '../../infrastructure/cloud/CloudHttpClient';
+import {CloudSyncService} from '../../infrastructure/cloud/CloudSyncService';
+import {CloudCommunityRepository} from '../../infrastructure/cloud/CloudCommunityRepository';
+import {LocalStore} from '../../infrastructure/storage/LocalStore';
+import {nodeDatabase,NodeFiles,nodeId} from '../../infrastructure/storage/testing';
+import {imageSnapshotFixture,presetFixture} from '../business/fixtures';
+import type {CloudApi} from '../../features/cloud/models/contracts';
+import {BusinessError} from '../../core/models/errors';
+const cleanup:(()=>Promise<void>)[]=[];
+afterEach(async()=>{for(const f of cleanup.splice(0).reverse())await f();});
+function vault():CredentialVault&{value:string|null}{
+  return {value:null,async read(){return this.value;},async write(value){this.value=value;},async clear(){this.value=null;}};
+}
+function deferred(){let resolve!:()=>void;const promise=new Promise<void>(r=>{resolve=r;});return {promise,resolve};}
+// Each ephemeral test server gets independent TCP connections. This prevents a pool
+// from reusing a socket after a previous fixture closed/rebound the same local port.
+const fixtureFetch:typeof fetch=(input,init)=>{
+ const headers=new Headers(init?.headers);headers.set('Connection','close');
+ return fetch(input,{...init,headers});
+};
+async function setup(){
+  const root=mkdtempSync(join(process.env.TEMP??tmpdir(),'relight-cloud-'));
+  const server=new CloudService({databasePath:join(root,'cloud.sqlite'),objectsPath:join(root,'objects'),
+    verifyApple:async(token,nonce)=>{const [sub,n]=token.split('|');if(n!==nonce)throw new BusinessError('UNAUTHENTICATED','Scripted nonce mismatch.');return {sub};}});
+  const http=createCloudServer(server);await new Promise<void>(r=>http.listen(0,'127.0.0.1',r));
+  const url='http://127.0.0.1:'+(http.address() as {port:number}).port;
+  cleanup.push(async()=>{http.closeAllConnections();await new Promise<void>(r=>http.close(()=>r()));server.db.close();rmSync(root,{recursive:true,force:true});});
+  async function device(subject:string,network:typeof fetch=fixtureFetch){
+    const path=join(root,nodeId()+'.sqlite'),files=new NodeFiles(join(root,nodeId())),saved=vault();
+    let connection=nodeDatabase(path),guest=await LocalStore.open({db:connection.db,files,id:nodeId});
+    cleanup.push(async()=>connection.db.close());
+    let selected=subject;
+    const makeAuth=()=>new AccountService({guest,url,http:network,allowLocalHttp:true,vault:saved,
+      apple:{identity:async(nonce,state)=>({identityToken:selected+'|'+nonce,state})}});
+    let auth=makeAuth();await auth.restoreSession();await auth.signIn({provider:'apple'});
+    const services=()=>{const lease=auth.lease();return new CloudSyncService(auth.store,auth.client(),()=>lease.assertCurrent());};
+    async function project(){
+      const image=join(root,nodeId()+'.jpg');writeFileSync(image,'synthetic source bytes');
+      const {localRelativePath:_,...asset}=await auth.store.assets.importToPersistentStorage(pathToFileURL(image).href,{workspaceId:auth.store.workspace.workspaceId,kind:'image',contentType:'image/jpeg'});
+      const p=await auth.store.projects.create({workspaceId:auth.store.workspace.workspaceId,name:'Portrait',sourceAsset:asset,syncMode:'cloud'});
+      const revision=await auth.store.projects.commitRevision(p.projectId,null,imageSnapshotFixture());
+      return {p,revision,asset};
+    }
+    return {get auth(){return auth;},saved,files,services,project,get raw(){return connection.raw;},
+      async switchTo(sub:string){await auth.signOut();selected=sub;await auth.signIn({provider:'apple'});},
+      async reopen(){await connection.db.close();connection=nodeDatabase(path);guest=await LocalStore.open({db:connection.db,files,id:nodeId});auth=makeAuth();await auth.restoreSession();}};
+  }
+  return {root,server,url,device};
+}
+function proxy(api:CloudApi,override:Partial<CloudApi>):CloudApi{
+  return {identity:()=>api.identity(),upload:(...a)=>api.upload(...a),download:id=>api.download(id),mutate:m=>api.mutate(m),
+    getProject:id=>api.getProject(id),listProjects:c=>api.listProjects(c),...override};
+}
+describe('real cloud API integration; scripted Apple exchange only',()=>{
+  it('requires authentication, separates account ownership and revokes signed-out sessions',async()=>{
+    const h=await setup(),alice=await h.device('alice'),bob=await h.device('bob'),{p,asset}=await alice.project();
+    expect((await fetch(h.url+'/v1/projects')).status).toBe(401);
+    await alice.services().synchronize(alice.auth.store.workspace.workspaceId);
+    await expect(bob.auth.client().getProject(p.projectId)).rejects.toMatchObject({code:'NOT_FOUND'});
+    await expect(bob.auth.client().download(asset.assetId)).rejects.toMatchObject({code:'NOT_FOUND'});
+    const credential=JSON.parse(alice.saved.value!);
+    await alice.auth.signOut();
+    expect(alice.saved.value).toBeNull();
+    await vi.waitFor(async()=>expect((await fetch(h.url+'/v1/me',{headers:{Authorization:'Bearer '+credential.token}})).status).toBe(401));
+    expect(alice.auth.store.workspace.accountUserId).toBeUndefined();
+  });
+  it('uploads real files before project submission, acknowledges each queued version and reopens credentials/workspace',async()=>{
+    const h=await setup(),a=await h.device('alice'),{p,revision,asset}=await a.project(),store=a.auth.store;
+    const result=await a.services().synchronize(store.workspace.workspaceId);
+    expect(result.acknowledgedOpIds).toHaveLength(2);
+    const remote=await a.auth.client().getProject(p.projectId);
+    expect(remote.document.project.headRevisionId).toBe(revision);
+    expect(Buffer.from(await a.auth.client().download(asset.assetId)).toString()).toBe('synthetic source bytes');
+    expect((await store.syncQueue.status(p.projectId)).state).toBe('synced');
+    await a.reopen();
+    expect(a.auth.getSnapshot().state).toBe('signedIn');
+    expect((await a.auth.store.projects.get(p.projectId)).headRevisionId).toBe(revision);
+    expect(await a.auth.store.syncQueue.listPending(a.auth.store.workspace.workspaceId)).toHaveLength(0);
+  });
+  it('retries the same opId/body after a server commit whose receipt was lost, including process restart',async()=>{
+    const h=await setup(),a=await h.device('alice'),{p}=await a.project(),client=a.auth.client();
+    let lost=true;const seen:string[]=[];
+    const flaky=proxy(client,{mutate:async m=>{seen.push(JSON.stringify(m));const receipt=await client.mutate(m);if(lost){lost=false;throw new BusinessError('NETWORK_FAILURE','Simulated lost receipt.');}return receipt;}});
+    const lease=a.auth.lease(),sync=new CloudSyncService(a.auth.store,flaky,()=>lease.assertCurrent());
+    await sync.synchronize(a.auth.store.workspace.workspaceId);
+    expect((await a.auth.store.syncQueue.status(p.projectId)).state).toBe('failed');
+    await a.reopen();
+    const nextClient=a.auth.client(),nextLease=a.auth.lease();
+    await new CloudSyncService(a.auth.store,proxy(nextClient,{mutate:m=>{seen.push(JSON.stringify(m));return nextClient.mutate(m);}}),()=>nextLease.assertCurrent())
+      .synchronize(a.auth.store.workspace.workspaceId,true);
+    expect(seen[0]).toBe(seen[1]);
+    expect(h.server.db.raw.prepare('SELECT count(*) n FROM project_versions WHERE project_id=?').get(p.projectId)!.n).toBe(2);
+  });
+  it('freezes metadata at enqueue time and never confirms a newer local revision using an old receipt',async()=>{
+    const h=await setup(),a=await h.device('alice'),{p,revision}=await a.project(),store=a.auth.store;
+    const first=await store.syncQueue.claim();expect(first).not.toBeNull();
+    expect(first!.request.document.project.headRevisionId).toBeUndefined();
+    await store.projects.updateMetadata(p.projectId,{name:'Later name'});
+    const newer=await store.projects.commitRevision(p.projectId,revision,imageSnapshotFixture(0.9));
+    expect(first!.request.document.project.name).toBe('Portrait');
+    for(const id of first!.operation.dependsOnAssetIds)await store.assets.upload(id).catch(async()=>{
+      const material=await store.uploadMaterial(id);await a.auth.client().upload(material.metadata,material.bytes);
+    });
+    const receipt=await a.auth.client().mutate(first!.request);
+    await store.syncQueue.verifyReceipt(first!.request,receipt);
+    const status=await store.syncQueue.status(p.projectId);
+    expect(status.localRevisionId).toBe(newer);expect(status.confirmedRevisionId).toBeNull();expect(status.state).toBe('pending');
+    await expect(store.syncQueue.verifyReceipt(first!.request,{...receipt,opId:'another-op'})).rejects.toMatchObject({code:'INVALID_INPUT'});
+    await a.services().synchronize(store.workspace.workspaceId,true);
+    expect((await store.syncQueue.status(p.projectId)).confirmedRevisionId).toBe(newer);
+    await store.syncQueue.verifyReceipt(first!.request,receipt);
+    expect((await store.syncQueue.status(p.projectId)).confirmedRevisionId).toBe(newer);
+  });
+  it.each(['local','remote'] as const)('detects device conflicts and preserves both histories when choosing %s',async resolution=>{
+    const h=await setup(),a=await h.device('same-user'),b=await h.device('same-user'),{p,revision}=await a.project();
+    await a.services().synchronize(a.auth.store.workspace.workspaceId);
+    const bs=b.services();await bs.pull(p.projectId);
+    const ar=await a.auth.store.projects.commitRevision(p.projectId,revision,imageSnapshotFixture(0.7));
+    const br=await b.auth.store.projects.commitRevision(p.projectId,revision,imageSnapshotFixture(0.9));
+    await a.services().synchronize(a.auth.store.workspace.workspaceId);
+    const failed=await bs.synchronize(b.auth.store.workspace.workspaceId);
+    expect(failed.conflicts).toHaveLength(1);expect((await b.auth.store.projects.get(p.projectId)).headRevisionId).toBe(br);
+    await bs.resolve(failed.conflicts[0],resolution);
+    expect((await b.auth.store.projects.listRevisions(p.projectId)).items).toHaveLength(3);
+    expect((await b.auth.store.projects.get(p.projectId)).headRevisionId).toBe(resolution==='local'?br:ar);
+    expect((await b.auth.store.syncQueue.status(p.projectId)).state).toBe('pending');
+    await bs.synchronize(b.auth.store.workspace.workspaceId);
+    const remote=await b.auth.client().getProject(p.projectId);
+    expect(remote.document.revisions).toHaveLength(3);expect(remote.document.project.headRevisionId).toBe(resolution==='local'?br:ar);
+  });
+  it('rejects changed bodies for the same opId, bad hashes, private fields and missing file dependencies',async()=>{
+    const h=await setup(),a=await h.device('alice'),{p,asset}=await a.project(),client=a.auth.client(),store=a.auth.store;
+    const operation=(await store.syncQueue.claim())!;
+    await expect(client.mutate(operation.request)).rejects.toMatchObject({code:'NOT_FOUND'});
+    const metadata={...asset,assetId:nodeId()};await client.request('/v1/assets','POST',metadata);
+    await expect(client.request('/v1/assets/'+metadata.assetId+'/content','PUT',new TextEncoder().encode('bad'))).rejects.toBeInstanceOf(BusinessError);
+    const material=await store.uploadMaterial(asset.assetId);await client.upload(material.metadata,material.bytes);
+    await client.mutate(operation.request);
+    await expect(client.mutate({...operation.request,document:{...operation.request.document,project:{...operation.request.document.project,name:'changed'}}})).rejects.toMatchObject({code:'INVALID_INPUT'});
+    await expect(client.request('/v1/sync/operations','POST',{...operation.request,opId:nodeId(),privatePath:'file:///private'})).rejects.toMatchObject({code:'INVALID_INPUT'});
+    expect((await client.getProject(p.projectId)).document.project.name).toBe('Portrait');
+  });
+  it('stores community intent only; fetch/import/publish do not apply or change a project',async()=>{
+    const h=await setup(),a=await h.device('alice'),b=await h.device('bob'),{p,revision}=await a.project();
+    const template=await a.auth.store.presets.importRevision(presetFixture(),{name:'Golden key'});
+    const community=new CloudCommunityRepository(a.auth.client(),a.auth.store.presets);
+    const id=await community.publish(template.presetRevisionId);
+    expect(await community.publish(template.presetRevisionId)).toBe(id);
+    const browse=await b.auth.client().browse('Golden');expect(browse.presets).toHaveLength(1);
+    const publicTemplate=await b.auth.client().fetchRevision(browse.presets[0].presetRevisionId);
+    expect(publicTemplate.presetRevisionId).not.toBe(template.presetRevisionId);
+    expect(JSON.stringify(publicTemplate)).not.toMatch(/mapId|file:|token|worldMap/);
+    const imported=await new CloudCommunityRepository(b.auth.client(),b.auth.store.presets).import(publicTemplate.presetRevisionId,'Imported');
+    expect(imported.presetRevisionId).not.toBe(publicTemplate.presetRevisionId);
+    expect((await a.auth.store.projects.get(p.projectId)).headRevisionId).toBe(revision);
+  });
+  it('blocks late responses and old queues on account switch without mixing guest/account data',async()=>{
+    const gate=deferred();let delayed=false;
+    const network:typeof fetch=async(input,init)=>{
+      const result=await fetch(input,init);
+      if(String(input).includes('/sync/operations')&&!delayed){delayed=true;await gate.promise;}
+      return result;
+    };
+    const h=await setup(),a=await h.device('alice',network),{p}=await a.project(),old=a.auth.store,sync=a.services();
+    const pending=sync.synchronize(old.workspace.workspaceId);
+    await vi.waitFor(()=>expect(delayed).toBe(true));
+    await a.switchTo('bob');gate.resolve();
+    await expect(pending).rejects.toMatchObject({code:'SESSION_CHANGED'});
+    expect(a.auth.store.workspace.workspaceId).not.toBe(old.workspace.workspaceId);
+    expect((await a.auth.store.projects.list(a.auth.store.workspace.workspaceId)).projects).toHaveLength(0);
+    expect((await old.syncQueue.status(p.projectId)).state).toBe('pending');
+    expect((await old.syncQueue.listPending(old.workspace.workspaceId)).length).toBeGreaterThan(0);
+  });
+  it('keeps localOnly projects out of the server and synchronizes a durable delete tombstone',async()=>{
+    const h=await setup(),a=await h.device('alice'),store=a.auth.store;
+    const local=await store.projects.create({workspaceId:store.workspace.workspaceId,name:'Local',syncMode:'localOnly'});
+    const {p}=await a.project(),sync=a.services();await sync.synchronize(store.workspace.workspaceId);
+    await expect(a.auth.client().getProject(local.projectId)).rejects.toMatchObject({code:'NOT_FOUND'});
+    await store.projects.remove(p.projectId);
+    await sync.synchronize(store.workspace.workspaceId);
+    expect((await a.auth.client().getProject(p.projectId)).document.deletedAt).toBeDefined();
+    await expect(store.projects.get(p.projectId)).rejects.toMatchObject({code:'NOT_FOUND'});
+  });
+});
+
+describe('cloud credential and recovery boundaries',()=>{
+  it('leaves credentials in secure storage only and invalidates a session rejected by the server',async()=>{
+    const h=await setup(),a=await h.device('alice'),credential=JSON.parse(a.saved.value!);
+    const session=h.server.db.raw.prepare('SELECT token_hash FROM sessions').get()!;
+    expect(session.token_hash).not.toBe(credential.token);
+    expect(JSON.stringify(a.auth.getSnapshot())).not.toContain(credential.token);
+    h.server.db.raw.exec('DELETE FROM sessions');
+    await expect(a.auth.client().identity()).rejects.toMatchObject({code:'SESSION_CHANGED'});
+    await vi.waitFor(()=>expect(a.saved.value).toBeNull());
+    expect(a.auth.getSnapshot().state).toBe('signedOut');
+  });
+  it('restores a valid secure identity offline and keeps the same account workspace',async()=>{
+    let offline=false;
+    const network:typeof fetch=(...args)=>offline?Promise.reject(new Error('offline')):fetch(...args);
+    const h=await setup(),a=await h.device('alice',network),id=a.auth.store.workspace.workspaceId;
+    offline=true;await a.reopen();
+    expect(a.auth.getSnapshot().state).toBe('signedIn');expect(a.auth.store.workspace.workspaceId).toBe(id);
+  });
+  it('rejects replayed login challenges',async()=>{
+    const h=await setup(),publicClient=new CloudHttpClient(h.url,undefined,fetch,true);
+    const c=await publicClient.challenge();await publicClient.signIn(c.challengeId,'alice|'+c.nonce);
+    await expect(publicClient.signIn(c.challengeId,'alice|'+c.nonce)).rejects.toMatchObject({code:'UNAUTHENTICATED'});
+  });
+  it('reuses completed download files after interruption before local metadata commit',async()=>{
+    const h=await setup(),a=await h.device('same'),b=await h.device('same'),{p}=await a.project();
+    await a.services().synchronize(a.auth.store.workspace.workspaceId);
+    const remote=await b.auth.client().getProject(p.projectId);
+    // Simulates process interruption after durable file write but before the SQL transaction.
+    await b.auth.store.receiveCloudAssets(remote,id=>b.auth.client().download(id));
+    await b.services().pull(p.projectId);
+    expect((await b.auth.store.projects.get(p.projectId)).headRevisionId).toBe(remote.document.project.headRevisionId);
+  });
+  it('rolls back conflict resolution if local editing advances while the remote project is being fetched',async()=>{
+    const h=await setup(),a=await h.device('same'),b=await h.device('same'),{p,revision}=await a.project();
+    await a.services().synchronize(a.auth.store.workspace.workspaceId);await b.services().pull(p.projectId);
+    await a.auth.store.projects.commitRevision(p.projectId,revision,imageSnapshotFixture(0.7));
+    const br=await b.auth.store.projects.commitRevision(p.projectId,revision,imageSnapshotFixture(0.8));
+    await a.services().synchronize(a.auth.store.workspace.workspaceId);
+    const conflict=(await b.services().synchronize(b.auth.store.workspace.workspaceId)).conflicts[0];
+    const client=b.auth.client(),lease=b.auth.lease();let newer='';
+    const racing=proxy(client,{getProject:async id=>{
+      newer=await b.auth.store.projects.commitRevision(p.projectId,br,imageSnapshotFixture(0.9));return client.getProject(id);
+    }});
+    await expect(new CloudSyncService(b.auth.store,racing,()=>lease.assertCurrent()).resolve(conflict,'remote')).rejects.toMatchObject({code:'HEAD_CONFLICT'});
+    expect((await b.auth.store.projects.get(p.projectId)).headRevisionId).toBe(newer);
+    expect((await b.auth.store.syncQueue.listPending(b.auth.store.workspace.workspaceId)).filter(o=>o.state==='conflict')).toHaveLength(1);
+  });
+});
+
+describe('credential corruption and late login',()=>{
+  it('clears malformed secure credentials without merging account records into guest data',async()=>{
+    const h=await setup(),a=await h.device('alice'),{p}=await a.project();
+    a.saved.value='{malformed';await a.reopen();
+    expect(a.saved.value).toBeNull();expect(a.auth.getSnapshot().state).toBe('signedOut');
+    await expect(a.auth.store.projects.get(p.projectId)).rejects.toMatchObject({code:'NOT_FOUND'});
+    expect(a.raw.prepare('SELECT count(*) n FROM projects WHERE project_id=?').get(p.projectId)!.n).toBe(1);
+  });
+  it('does not restore a late login after the user has signed out',async()=>{
+    const gate=deferred();let block=false,reached=false;
+    const network:typeof fetch=async(input,init)=>{
+      const response=await fetch(input,init);
+      if(block&&String(input).includes('/auth/apple')){reached=true;await gate.promise;}return response;
+    };
+    const h=await setup(),a=await h.device('alice',network);block=true;
+    const login=a.auth.signIn({provider:'apple'});await vi.waitFor(()=>expect(reached).toBe(true));
+    const logout=a.auth.signOut();gate.resolve();
+    await expect(login).rejects.toMatchObject({code:'SESSION_CHANGED'});await logout;
+    expect(a.auth.getSnapshot().state).toBe('signedOut');expect(a.saved.value).toBeNull();
+  });
+});
+
+describe('downloaded bytes cannot bypass metadata integrity',()=>{
+  it('does not publish local project or asset metadata after a corrupted download',async()=>{
+    const h=await setup(),a=await h.device('same'),b=await h.device('same'),{p}=await a.project();
+    await a.services().synchronize(a.auth.store.workspace.workspaceId);
+    const client=b.auth.client(),lease=b.auth.lease();
+    const broken=proxy(client,{download:async()=>new TextEncoder().encode('corrupted')});
+    await expect(new CloudSyncService(b.auth.store,broken,()=>lease.assertCurrent()).pull(p.projectId)).rejects.toMatchObject({code:'ASSET_UNAVAILABLE'});
+    await expect(b.auth.store.projects.get(p.projectId)).rejects.toMatchObject({code:'NOT_FOUND'});
+    expect(b.raw.prepare('SELECT count(*) n FROM assets WHERE workspace_id=?').get(b.auth.store.workspace.workspaceId)!.n).toBe(0);
+  });
+});
+
+it('backs up the complete personal library, dedupes uploads, isolates users and restores new copies once',async()=>{
+ const h=await setup(),a=await h.device('library-alice'),b=await h.device('library-bob'),store=a.auth.store;
+ const group=await store.photoGroups.save('图片布局',[{id:'area-one',kind:'area',u:.2,v:.3,zPreview:1,intensity:.7,rgb:[1,.5,.2],areaSize:.8,softness:.6}]);
+ const first=await store.presets.importRevision(presetFixture(),{name:'空间方案'});
+ await store.presets.commitRevision(first.presetId,first.presetRevisionId,{schemaVersion:1,lightIntents:first.lightIntents});
+ await store.library.setFavorites(['soft',group.id,first.presetId]);
+ const snapshot=await store.library.snapshot(),receipt=await a.auth.client().backupLibrary(snapshot);
+ expect(await a.auth.client().backupLibrary(snapshot)).toEqual(receipt);
+ expect(await a.auth.client().listLibrary()).toHaveLength(1);
+ await expect(b.auth.client().readLibrary(receipt.backupId)).rejects.toMatchObject({code:'NOT_FOUND'});
+ await expect(a.auth.client().backupLibrary({...snapshot,workspaceId:b.auth.store.workspace.workspaceId})).rejects.toMatchObject({code:'INVALID_INPUT'});
+ const second=await h.device('library-alice'),imported=await second.auth.client().readLibrary(receipt.backupId);
+ expect(await second.auth.store.library.restore(receipt.backupId,imported)).toEqual({imported:2,alreadyImported:false});
+ expect(await second.auth.store.library.restore(receipt.backupId,imported)).toEqual({imported:0,alreadyImported:true});
+ const restored=await second.auth.store.library.snapshot();
+ expect(restored.photoGroups[0].id).not.toBe(group.id);
+ expect(restored.presets[0].revisions).toHaveLength(2);
+ expect(restored.favorites).toContain(restored.photoGroups[0].id);
+ expect(restored.favorites).toContain(restored.presets[0].presetId);
+ expect(restored.favorites).toContain('soft');
+ const third=await h.device('library-alice');
+ await third.auth.store.library.setFavorites(Array.from({length:1000},(_,i)=>'existing-'+i));
+ await expect(third.auth.store.library.restore(receipt.backupId,imported)).rejects.toMatchObject({code:'INVALID_INPUT'});
+ expect(await third.auth.store.photoGroups.list()).toHaveLength(0);
+ expect((await third.auth.store.library.snapshot()).presets).toHaveLength(0);
+ await third.auth.store.library.setFavorites([]);
+ expect((await third.auth.store.library.restore(receipt.backupId,imported)).imported).toBe(2);
+});
+it('rejects private/invalid fields in library backups and keeps earlier snapshots',async()=>{
+ const h=await setup(),a=await h.device('privacy');
+ const snapshot=await a.auth.store.library.snapshot();
+ const backup=await a.auth.client().backupLibrary(snapshot);
+ await expect(a.auth.client().request('/v1/library','POST',{...snapshot,mapId:'private'})).rejects.toMatchObject({code:'INVALID_INPUT'});
+ await expect(a.auth.client().request('/v1/library','POST',{...snapshot,photoGroups:[{id:'g',name:'G',createdAt:new Date().toISOString(),lights:[{id:'l',kind:'area',u:.5,v:.5,zPreview:1,intensity:1,rgb:'invalid'}]}]})).rejects.toMatchObject({code:'INVALID_INPUT'});
+ expect(await a.auth.client().readLibrary(backup.backupId)).toEqual(snapshot);
+});

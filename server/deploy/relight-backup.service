@@ -1,0 +1,5 @@
+[Unit]
+Description=Verified offline LightStudio backup
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/relight-backup

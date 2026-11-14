@@ -58,13 +58,16 @@
     "web": "expo start --web",
     "lint": "eslint src",
     "test:apple": "node --test tests/apple-session.test.mjs",
-    "link:relight": "node scripts/link-relight.cjs",
-    "check:local": "node scripts/check-local.cjs"
+    "check:local": "node scripts/check-local.cjs",
+    "typecheck": "tsc --noEmit --incremental false",
+    "check": "npm run check:local && npm run typecheck && npm run lint",
+    "prebuild": "expo prebuild --platform ios --no-install",
+    "export:ios": "expo export --platform ios --max-workers 1"
   },
   "private": true,
   "expo": {
     "autolinking": {
-      "nativeModulesDir": "../../relight-app/modules"
+      "nativeModulesDir": "../modules"
     }
   }
 }

@@ -1,7 +1,7 @@
 const {getDefaultConfig}=require('expo/metro-config');
 const path=require('path');
-const {backendPath}=require('./relight.config.json');
-const backend=path.resolve(__dirname,backendPath);
+// Product UI, business services and native module share this checkout.
+const backend=path.resolve(__dirname,'..');
 const config=getDefaultConfig(__dirname);
 config.watchFolders=[backend];
 // Both folders execute inside the frontend app. Resolve React/native dependencies

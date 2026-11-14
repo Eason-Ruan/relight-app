@@ -1,0 +1,50 @@
+### Use with an HTTP client that supports .http files, or copy the request into your tool.
+### Real protected calls require a valid Apple login. Do not commit real tokens.
+@origin = http://127.0.0.1:3000
+@sessionToken = REPLACE_LOCALLY_WITH_VALID_SESSION
+@workspaceId = REPLACE_WITH_ME_RESPONSE_WORKSPACE
+
+### No configuration required: expected 200 {status:ok, apiVersion:1}
+GET {{origin}}/health
+
+### No bearer: expected 401 UNAUTHENTICATED
+GET {{origin}}/v1/projects
+
+### Valid session: expected 200 identity and workspaceId
+GET {{origin}}/v1/me
+Authorization: Bearer {{sessionToken}}
+
+### Create metadata-only cloud project: expected 200 acknowledged
+### Repeating this identical request gives the identical receipt.
+POST {{origin}}/v1/sync/operations
+Authorization: Bearer {{sessionToken}}
+Content-Type: application/json
+
+{
+  "opId": "example-create",
+  "projectId": "example-project",
+  "baseRemoteVersion": null,
+  "kind": "upsert",
+  "document": {
+    "project": {
+      "projectId": "example-project",
+      "workspaceId": "{{workspaceId}}",
+      "name": "Example project",
+      "syncMode": "cloud",
+      "createdAt": "2026-11-05T12:00:00.000Z",
+      "updatedAt": "2026-11-05T12:00:00.000Z"
+    },
+    "revisions": [], "maps": [], "presets": [], "assets": []
+  }
+}
+
+### After create: expected 200 cloud record; before create: 404 NOT_FOUND
+GET {{origin}}/v1/projects/example-project
+Authorization: Bearer {{sessionToken}}
+
+### Illegal fields: expected 400 INVALID_INPUT
+POST {{origin}}/v1/sync/operations
+Authorization: Bearer {{sessionToken}}
+Content-Type: application/json
+
+{"opId":"example-invalid","privatePath":"file:///synthetic-only"}

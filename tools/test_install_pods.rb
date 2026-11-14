@@ -53,3 +53,40 @@ Dir.mktmpdir('relight-pod-path-') do |first|
   end
 end
 puts "PASS #{checks} strict Pods integrity checks"
+
+
+storage = copy.call
+storage['EXTERNAL SOURCES'] = storage.fetch('EXTERNAL SOURCES').dup
+pins = JSON.parse(File.read(File.join(__dir__, 'local-storage-pods.json')))
+pins.each do |name, pin|
+  source = "../node_modules/#{pin.fetch('package')}/ios/#{name}.podspec"
+  storage['PODS'] << { "#{name} (#{pin.fetch('version')})" => ['ExpoModulesCore'] }
+  storage['DEPENDENCIES'] << "#{name} (from `#{source}`)"
+  storage['EXTERNAL SOURCES'][name] = { :podspec => source }
+  storage['SPEC CHECKSUMS'][name] = 'f' * 40
+end
+RelightPods.verify_storage_lock_change!(base, storage)
+assert.call(true, 'Explicit pinned storage additions accepted')
+rejects.call('Default strict mode must not permit new pods') { RelightPods.verify_lock_change!(base, storage) }
+wrong = Marshal.load(Marshal.dump(storage))
+wrong['PODS'].map! { |entry| entry.is_a?(Hash) && entry.keys.first.start_with?('ExpoSQLite') ? {'ExpoSQLite (99.0.0)' => ['ExpoModulesCore']} : entry }
+rejects.call('Unpinned storage version rejected') { RelightPods.verify_storage_lock_change!(base, wrong) }
+wrong = Marshal.load(Marshal.dump(storage))
+wrong['SPEC CHECKSUMS']['React-Core-prebuilt'] = '1' * 40
+rejects.call('Existing pod change still rejected in storage mode') { RelightPods.verify_storage_lock_change!(base, wrong) }
+puts "PASS #{checks} total Pods integrity checks, including scoped storage additions"
+cloud = copy.call
+JSON.parse(File.read(File.join(__dir__, 'cloud-pods.json'))).each do |name, pin|
+  source = "../node_modules/#{pin.fetch('package')}/ios/#{name}.podspec"
+  cloud['PODS'] << { "#{name} (#{pin.fetch('version')})" => ['ExpoModulesCore'] }
+  cloud['DEPENDENCIES'] << "#{name} (from #{96.chr}#{source}#{96.chr})"
+  cloud['EXTERNAL SOURCES'][name] = { :podspec => source }
+  cloud['SPEC CHECKSUMS'][name] = 'f' * 40
+end
+RelightPods.verify_storage_lock_change!(base, cloud, pins_file: 'cloud-pods.json')
+assert.call(true, 'Pinned cloud dependency additions accepted')
+rejects.call('Storage-only mode rejects cloud additions') { RelightPods.verify_storage_lock_change!(base, cloud) }
+wrong = Marshal.load(Marshal.dump(cloud))
+wrong['PODS'].map! { |entry| entry.is_a?(Hash) && entry.keys.first.start_with?('ExpoSecureStore') ? {'ExpoSecureStore (99.0.0)' => ['ExpoModulesCore']} : entry }
+rejects.call('Unpinned credential storage rejected') { RelightPods.verify_storage_lock_change!(base, wrong, pins_file: 'cloud-pods.json') }
+puts "PASS #{checks} total Pods integrity checks, including cloud additions"

@@ -7,7 +7,7 @@ import {resolve,join} from 'node:path';
 import {generateKeyPairSync,sign} from 'node:crypto';
 import {createAppleSession} from '../src/studio/apple-session.ts';
 const require=createRequire(import.meta.url);
-const backend=resolve(process.env.RELIGHT_BACKEND_ROOT || require('../relight.config.json').backendPath);
+const backend=resolve(import.meta.dirname, '../..');
 const {CloudService}=require(join(backend,'artifacts/server/server/CloudService.js'));
 const {createCloudServer}=require(join(backend,'artifacts/server/server/http.js'));
 const {appleVerifier}=require(join(backend,'artifacts/server/server/AppleIdentity.js'));

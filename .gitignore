@@ -24,3 +24,15 @@ artifacts/
 .env
 .env.*
 !.env.example
+
+# Private credentials and runtime data
+*.pem
+*.key
+*.p8
+*.p12
+*.mobileprovision
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.tsbuildinfo

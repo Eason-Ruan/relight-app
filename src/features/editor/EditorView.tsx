@@ -15,7 +15,7 @@ function Button({ label, onPress, disabled = false, selected = false }: { label:
   return <Pressable accessibilityRole="button" accessibilityState={{ disabled, selected }} disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.button, selected && styles.selected, disabled && styles.disabled, pressed && styles.pressed]}><Text style={[styles.buttonText, selected && styles.selectedText]}>{label}</Text></Pressable>;
 }
 
-export function EditorView({ viewModel, onBack }: { viewModel: EditorViewModel; onBack: () => void }) {
+export function EditorView({ viewModel, onBack, templatePanel, onExport, showBackButton = true }: { viewModel: EditorViewModel; onBack: () => void; templatePanel?:React.ReactNode; onExport?:(type:'image'|'video'|'lights')=>void; showBackButton?:boolean }) {
   const state = useSyncExternalStore(viewModel.subscribe, viewModel.getSnapshot, viewModel.getSnapshot);
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -31,8 +31,9 @@ export function EditorView({ viewModel, onBack }: { viewModel: EditorViewModel; 
   const light = state.drafts[0];
   const base = session?.lights.find((item) => item.lightId === light?.lightId)?.basePositionM;
   const lightHeight = light && base ? Math.max(0, Math.min(3, light.pose.positionM.y - base.y)) : 0.6;
-  const editable = !!light && session?.lifecycle === 'running' && !state.busy;
-  const saveEnabled = !!session?.canSave && !state.busy;
+  const editable = !!light && session?.lifecycle === 'running' && !state.busy && !state.restorationPending;
+  const saveEnabled = !!session?.canSave && !state.busy && !state.restorationPending;
+  const referenceUri=state.referenceImageUri??state.lastSnapshot?.referenceImageUri;
   // The parent SafeAreaView already applies insets. Measure its actual child
   // viewport so a landscape row never sizes itself from unbounded text content.
   const viewportWidth = measuredWidth ?? Math.max(0, width - insets.left - insets.right);
@@ -41,8 +42,8 @@ export function EditorView({ viewModel, onBack }: { viewModel: EditorViewModel; 
   const controlsWidth = landscape ? Math.max(0, contentWidth - previewWidth - 20) : contentWidth;
   return <View style={styles.root}>
     <View style={styles.header}>
-      <Button label="‹ 返回" onPress={onBack} />
-      <View style={styles.heading}><Text style={styles.title}>空间补光</Text><Text style={styles.subtitle}>本机演示 · DA3</Text></View>
+      {showBackButton && <Button label="‹ 返回" onPress={onBack} />}
+      <View style={styles.heading}><Text style={styles.title}>空间补光</Text><Text style={styles.subtitle}>本机编辑 · DA3</Text></View>
     </View>
     <ScrollView testID="editor-scroll" onLayout={(event) => setMeasuredWidth(event.nativeEvent.layout.width)} contentContainerStyle={[styles.content, { width: viewportWidth }, landscape && styles.landscape]} keyboardShouldPersistTaps="handled">
       <View style={[styles.previewColumn, { width: previewWidth }]}>
@@ -64,6 +65,8 @@ export function EditorView({ viewModel, onBack }: { viewModel: EditorViewModel; 
       <View testID="editor-controls" collapsable={false} style={[styles.controls, { width: controlsWidth }]}>
         {state.error && <Text accessibilityRole="alert" style={styles.error}>{state.error}</Text>}
         {state.notice && <Text testID="editor-notice" style={styles.notice}>{state.notice}</Text>}
+        {templatePanel}
+        {onExport && <Button label="导出已保存布光方案" disabled={state.busy || !state.savedRevisionId} onPress={() => onExport('lights')} />}
         <View testID="editor-placement-card" collapsable={false} style={styles.card}>
           <Text style={styles.sectionTitle}>点击预览放置</Text>
           <View style={styles.row}>
@@ -87,14 +90,14 @@ export function EditorView({ viewModel, onBack }: { viewModel: EditorViewModel; 
           <View style={styles.row}>{[['#FFFFFF', '白色'], ['#FFE0B8', '暖色'], ['#A9CDFF', '冷色'], ['#FF7D9C', '粉色']].map(([hex, label]) => <Pressable key={hex} accessibilityRole="button" accessibilityLabel={`${label} ${hex}`} disabled={!editable} onPress={() => viewModel.applyColor(hex)} style={[styles.swatch, { backgroundColor: hex }, !editable && styles.disabled]} />)}</View>
         </View>
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>本机演示存档</Text>
+          <Text style={styles.sectionTitle}>本机保存</Text>
           <Text style={styles.helper}>保存 AR 地图、灯光与参考图。恢复需返回同一场景，等待重定位并重新校准。</Text>
           <View style={styles.row}>
             <Button label="新场景" disabled={state.busy || !state.capabilities?.arSupported} onPress={() => { void viewModel.newScene(); }} />
             <Button label={state.busy ? '处理中…' : '保存'} disabled={!saveEnabled} onPress={() => { void viewModel.save(); }} />
-            <Button label="恢复最近" disabled={state.busy || !state.lastSnapshot || !state.capabilities?.arSupported} onPress={() => { void viewModel.restoreLatest(); }} />
+            <Button label="恢复最近" disabled={state.busy || (!state.lastSnapshot && !state.savedRevisionId) || !state.capabilities?.arSupported} onPress={() => { void viewModel.restoreLatest(); }} />
           </View>
-          {state.lastSnapshot?.referenceImageUri && <View style={styles.reference}><Image source={{ uri: state.lastSnapshot.referenceImageUri }} resizeMode="contain" style={styles.referenceImage} accessibilityLabel="最近存档的原场景参考图" /><Text style={styles.helper}>最近存档的场景参考图</Text></View>}
+          {referenceUri && <View style={styles.reference}><Image source={{ uri: referenceUri }} resizeMode="contain" style={styles.referenceImage} accessibilityLabel="最近存档的原场景参考图" /><Text style={styles.helper}>最近存档的场景参考图</Text></View>}
         </View>
       </View>
     </ScrollView>

@@ -3,7 +3,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 
 const frontend = path.resolve(__dirname, '..');
-const backend = path.resolve(frontend, require('../relight.config.json').backendPath);
+const backend = path.resolve(frontend, '..');
 const packageJson = require('../package.json');
 const typescript = require('../tsconfig.json');
 const metro = require('../metro.config');

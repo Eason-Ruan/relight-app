@@ -67,6 +67,7 @@ final class RelightRegistry {
         await runtime.close()
         if runtimes[sessionId] === runtime { runtimes.removeValue(forKey: sessionId) }
     }
+    func archiveFiles(mapId: String) async throws -> [String: Any] { try await store.archiveFiles(mapId: mapId) }
     func lastDemoSnapshot() async throws -> [String: Any]? { try await store.latestSnapshot()?.dictionary }
     func getLastDemoSnapshot() async throws -> [String: Any]? { try await lastDemoSnapshot() }
     func suspendAll() async {
