@@ -30,16 +30,21 @@ final class EditorLifecycleUITests: XCTestCase {
         for index in 0..<3 {
             open.tap()
             XCTAssertTrue(app.staticTexts["空间补光"].waitForExistence(timeout: 15))
-            XCTAssertTrue(app.staticTexts["深度模型：就绪"].waitForExistence(timeout: 60))
-            XCTAssertTrue(app.buttons["DA V2 Small"].isSelected, "Every reopened editor starts with native V2 default")
             waitForPreview(app, landscape: false)
             let unavailable = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "模拟器无法提供相机和空间追踪")).firstMatch
             XCTAssertTrue(unavailable.exists)
+            assertControlsFitHorizontally(app)
+            app.buttons["灯光"].tap()
+            XCTAssertTrue(app.staticTexts["离地高度"].exists)
+            app.buttons["存档"].tap()
+            XCTAssertTrue(app.staticTexts["本机保存"].exists)
+            app.buttons["对比"].tap()
+            XCTAssertTrue(app.staticTexts["深度模型：就绪"].waitForExistence(timeout: 60))
+            XCTAssertTrue(app.buttons["DA V2 Small"].isSelected, "Every reopened editor starts with native V2 default")
             XCUIDevice.shared.orientation = .landscapeLeft
             waitForPreview(app, landscape: true)
             app.buttons["原图"].tap() // An interaction also waits for rotation animations to settle.
             XCTAssertTrue(app.buttons["原图"].isSelected)
-            assertControlsFitHorizontally(app)
             if index == 0 {
                 for mode in ["原图", "补光", "深度", "法线"] {
                     app.buttons[mode].tap()
@@ -62,7 +67,6 @@ final class EditorLifecycleUITests: XCTestCase {
             waitForPreview(app, landscape: false)
             app.buttons["补光"].tap()
             XCTAssertTrue(app.buttons["补光"].isSelected)
-            assertControlsFitHorizontally(app)
             XCTAssertTrue(app.staticTexts["深度模型：就绪"].exists)
             if index == 0 {
                 let portrait = XCTAttachment(screenshot: XCUIScreen.main.screenshot())

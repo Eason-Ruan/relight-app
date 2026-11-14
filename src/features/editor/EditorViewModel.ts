@@ -226,6 +226,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     }
     this.patch({
       session: next, drafts,
+      ...(!next.calibrationSelected ? { interactionMode: 'calibrate' as const } : {}),
       draftSeq,
       ...(draftsAccepted && !this.colorInputDirty && drafts[0]?.colorInputRGB ? { colorHex: linearRGBToHex(drafts[0].colorInputRGB) } : {}),
       ...(next.lifecycle === 'failed' ? { phase: 'error' as const, busy: false, error: next.message ?? '原生场景运行失败。' } : {}),

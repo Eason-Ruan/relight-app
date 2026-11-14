@@ -23,6 +23,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showBac
   const insets = useSafeAreaInsets();
   const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const landscape = width > height;
+  const [panel, setPanel] = useState<'放置' | '灯光' | '对比' | '存档'>('放置');
   useEffect(() => {
     const disconnect = viewModel.connect();
     viewModel.setAppActive(AppState.currentState === 'active');
@@ -40,16 +41,15 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showBac
   // viewport so a landscape row never sizes itself from unbounded text content.
   const viewportWidth = measuredWidth ?? Math.max(0, width - insets.left - insets.right);
   const contentWidth = Math.max(0, viewportWidth - 40);
-  const previewWidth = landscape ? Math.min(contentWidth * 0.57, Math.max(0, height - 126) * 4 / 3) : contentWidth;
-  const controlsWidth = landscape ? Math.max(0, contentWidth - previewWidth - 20) : contentWidth;
+  const previewWidth = landscape ? Math.min(contentWidth * 0.57, Math.max(0, height - 178) * 4 / 3) : Math.min(contentWidth, height * 0.36);
   return <View style={styles.root}>
     <View style={styles.header}>
       {showBackButton && <Button label="‹ 返回" onPress={onBack} />}
       <View style={styles.heading}><Text style={styles.title}>空间补光</Text><Text style={styles.subtitle}>本机编辑</Text></View>
     </View>
-    <ScrollView testID="editor-scroll" onLayout={(event) => setMeasuredWidth(event.nativeEvent.layout.width)} contentContainerStyle={[styles.content, { width: viewportWidth }, landscape && styles.landscape]} keyboardShouldPersistTaps="handled">
+    <View onLayout={(event) => setMeasuredWidth(event.nativeEvent.layout.width)} style={[styles.workspace, landscape && styles.landscape]}>
       <View style={[styles.previewColumn, { width: previewWidth }]}>
-        <View pointerEvents={session?.lifecycle === 'running' && !state.busy ? 'auto' : 'none'} style={[styles.preview, { width: previewWidth, aspectRatio: landscape ? 4 / 3 : 3 / 4 }]}>
+        <View pointerEvents={panel === '放置' && session?.lifecycle === 'running' && !state.busy ? 'auto' : 'none'} style={[styles.preview, { width: previewWidth, aspectRatio: landscape ? 4 / 3 : 3 / 4 }]}>
           {session ? <SpatialRelightView
             key={session.sessionId} testID="spatial-relight-preview" sessionId={session.sessionId} renderMode={state.renderMode} interactionMode={state.interactionMode}
             style={StyleSheet.absoluteFill}
@@ -58,32 +58,33 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showBac
           /> : <View style={styles.previewEmpty}><Text style={styles.emptyIcon}>◉</Text><Text style={styles.emptyText}>{state.phase === 'unsupported' ? '此设备不支持 AR' : state.phase === 'error' ? '场景未就绪' : '正在启动相机…'}</Text></View>}
           {session && !session.previewReady && <View pointerEvents="none" style={styles.previewNotice}><Text style={styles.previewNoticeText}>等待原生相机预览</Text></View>}
         </View>
-        <View style={styles.row}>{modes.map(([mode, label]) => <Button key={mode} label={label} selected={mode === state.renderMode} onPress={() => viewModel.setRenderMode(mode)} disabled={!session} />)}</View>
         {session && <Text style={styles.status}>追踪：{trackingLabels[session.tracking]}　几何：{geometryLabels[session.geometryStatus]}{state.applying ? '　应用参数中' : ''}</Text>}
+      </View>
+      <ScrollView key={panel} testID="editor-scroll" style={{ flex: 1, alignSelf: 'stretch' }} contentContainerStyle={styles.panel} keyboardShouldPersistTaps="handled">
+        <View testID="editor-controls" collapsable={false} style={styles.controls}>
+        {state.error && <Text accessibilityRole="alert" style={styles.error}>{state.error}</Text>}
+        {state.notice && panel === '放置' && <Text testID="editor-notice" style={styles.notice}>{state.notice}</Text>}
+        {session?.modelMessage && <Text style={styles.status}>{session.modelMessage}</Text>}
+        {session?.geometryMessage && <Text style={styles.status}>{session.geometryMessage}</Text>}
+        {session?.message && <Text style={styles.status}>{session.message}</Text>}
+        {panel === '对比' && <View style={styles.card}>
+        <View style={styles.row}>{modes.map(([mode, label]) => <Button key={mode} label={label} selected={mode === state.renderMode} onPress={() => viewModel.setRenderMode(mode)} disabled={!session} />)}</View>
         <View testID="depth-model-selector" style={styles.row}>{depthModels.filter(([model]) => state.capabilities?.models.includes(model)).map(([model, label]) =>
           <Button key={model} label={label} selected={session?.depthModel === model}
             onPress={() => { void viewModel.setDepthModel(model); }}
             disabled={!session || state.busy || session.lifecycle === 'closed' || session.lifecycle === 'failed'} />)}</View>
         {session && <Text testID="selected-depth-model" style={styles.status}>当前模型：{depthModelLabels[session.depthModel]}</Text>}
         {session && <Text style={styles.status}>深度模型：{modelLabels[session.modelState]}</Text>}
-        {session?.modelMessage && <Text style={styles.status}>{session.modelMessage}</Text>}
-        {session?.geometryMessage && <Text style={styles.status}>{session.geometryMessage}</Text>}
-        {session?.message && <Text style={styles.status}>{session.message}</Text>}
-      </View>
-      <View testID="editor-controls" collapsable={false} style={[styles.controls, { width: controlsWidth }]}>
-        {state.error && <Text accessibilityRole="alert" style={styles.error}>{state.error}</Text>}
-        {state.notice && <Text testID="editor-notice" style={styles.notice}>{state.notice}</Text>}
-        {templatePanel}
-        {onExport && <Button label="导出已保存布光方案" disabled={state.busy || !state.savedRevisionId} onPress={() => onExport('lights')} />}
-        <View testID="editor-placement-card" collapsable={false} style={styles.card}>
+        </View>}
+        {panel === '放置' && <View testID="editor-placement-card" collapsable={false} style={styles.card}>
           <Text style={styles.sectionTitle}>点击预览放置</Text>
           <View style={styles.row}>
             <Button label="① 校准平面" selected={state.interactionMode === 'calibrate'} onPress={() => viewModel.setInteractionMode('calibrate')} disabled={session?.lifecycle !== 'running' || state.busy} />
             <Button label="② 放置 / 移动灯" selected={state.interactionMode === 'light'} onPress={() => viewModel.setInteractionMode('light')} disabled={session?.lifecycle !== 'running' || !session.calibrationSelected || state.busy} />
           </View>
           <Text testID="editor-placement-help" style={styles.helper}>先选择可识别的平面，再点击放灯。再次点击可移动现有灯光。</Text>
-        </View>
-        <View style={styles.card}>
+        </View>}
+        {panel === '灯光' && <View style={styles.card}>
           <Text style={styles.sectionTitle}>灯光</Text>
           {!light && <Text style={styles.helper}>在场景中放置一盏灯后调整参数。</Text>}
           <View style={styles.labelRow}><Text style={styles.label}>离地高度</Text><Text style={styles.value}>{lightHeight.toFixed(2)} m</Text></View>
@@ -96,7 +97,8 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showBac
             <Button label="应用" disabled={!editable} onPress={() => viewModel.applyColor()} />
           </View>
           <View style={styles.row}>{[['#FFFFFF', '白色'], ['#FFE0B8', '暖色'], ['#A9CDFF', '冷色'], ['#FF7D9C', '粉色']].map(([hex, label]) => <Pressable key={hex} accessibilityRole="button" accessibilityLabel={`${label} ${hex}`} disabled={!editable} onPress={() => viewModel.applyColor(hex)} style={[styles.swatch, { backgroundColor: hex }, !editable && styles.disabled]} />)}</View>
-        </View>
+        </View>}
+        {panel === '存档' && <>
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>本机保存</Text>
           <Text style={styles.helper}>保存 AR 地图、灯光与参考图。恢复需返回同一场景，等待重定位并重新校准。</Text>
@@ -107,11 +109,21 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showBac
           </View>
           {referenceUri && <View style={styles.reference}><Image source={{ uri: referenceUri }} resizeMode="contain" style={styles.referenceImage} accessibilityLabel="最近存档的原场景参考图" /><Text style={styles.helper}>最近存档的场景参考图</Text></View>}
         </View>
-      </View>
-    </ScrollView>
+        {templatePanel}
+        {onExport && <Button label="导出已保存布光方案" disabled={state.busy || !state.savedRevisionId} onPress={() => onExport('lights')} />}
+        </>}
+        </View>
+      </ScrollView>
+    </View>
+    <View style={styles.toolbar}>{(['放置', '灯光', '对比', '存档'] as const).map(item =>
+      <Button key={item} label={item} selected={panel === item} onPress={() => setPanel(item)} />
+    )}</View>
   </View>;
 }
 
 const styles = StyleSheet.create({
+  workspace: { flex: 1, paddingHorizontal: 12, alignItems: 'center', gap: 8 },
+  panel: { paddingVertical: 8, paddingHorizontal: 4 },
+  toolbar: { flexDirection: 'row', justifyContent: 'space-around', paddingVertical: 8, backgroundColor: '#182027' },
   root: { flex: 1, backgroundColor: '#0D1319' }, header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 12, gap: 15 }, heading: { gap: 3 }, title: { color: '#F4F2E9', fontSize: 23, fontWeight: '700' }, subtitle: { color: '#91A0AC', fontSize: 12 }, content: { padding: 20, paddingTop: 6, gap: 20, paddingBottom: 40 }, landscape: { flexDirection: 'row', alignItems: 'flex-start' }, previewColumn: { alignItems: 'center', gap: 12 }, preview: { backgroundColor: '#06090D', borderRadius: 18, overflow: 'hidden' }, previewEmpty: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20, gap: 18 }, emptyIcon: { color: '#4A5D6A', fontSize: 58 }, emptyText: { color: '#AAB7C1', fontSize: 16, textAlign: 'center' }, previewNotice: { position: 'absolute', top: 14, left: 14, right: 14, alignItems: 'center' }, previewNoticeText: { color: '#E0E8ED', backgroundColor: '#182027DD', padding: 8, borderRadius: 8 }, controls: { gap: 14, minWidth: 0 }, card: { backgroundColor: '#182027', borderRadius: 18, padding: 18, gap: 12 }, sectionTitle: { fontSize: 17, fontWeight: '600', color: '#F4F2E9' }, row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center' }, button: { paddingHorizontal: 13, paddingVertical: 11, backgroundColor: '#25313B', borderRadius: 10 }, selected: { backgroundColor: '#D6F28D' }, buttonText: { color: '#DEE5EB', fontSize: 14, fontWeight: '500' }, selectedText: { color: '#1A2510' }, disabled: { opacity: 0.35 }, pressed: { opacity: 0.7 }, helper: { color: '#A5B3BE', lineHeight: 21, fontSize: 13 }, notice: { color: '#DAE6BB', lineHeight: 23, fontSize: 14 }, error: { color: '#FFB0A8', backgroundColor: '#3A2228', borderRadius: 12, padding: 14, lineHeight: 22 }, status: { color: '#A5B3BE', fontSize: 12, alignSelf: 'flex-start' }, labelRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 }, label: { color: '#D6DFE6', fontSize: 14 }, value: { color: '#D6F28D', fontSize: 14, fontVariant: ['tabular-nums'] }, colorInput: { flex: 1, minWidth: 120, backgroundColor: '#0D1319', color: '#F4F2E9', borderWidth: 1, borderColor: '#36444F', borderRadius: 10, padding: 12, fontSize: 16 }, swatch: { width: 38, height: 38, borderRadius: 19, borderWidth: 2, borderColor: '#52606C', marginRight: 4 }, reference: { gap: 8 }, referenceImage: { width: '100%', height: 140, backgroundColor: '#0D1319', borderRadius: 10 },
 });

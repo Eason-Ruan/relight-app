@@ -52,6 +52,13 @@ afterEach(() => { cleanups.splice(0).forEach((cleanup) => cleanup()); vi.useReal
 async function connected() { const h = harness(); cleanups.push(h.vm.connect()); await settle(); h.ready(); await settle(); return h; }
 
 describe('EditorViewModel native lifecycle', () => {
+  it('routes the next tap to calibration while retaining the lamp after losing a plane', async () => {
+    const h = await connected();
+    h.vm.setInteractionMode('light');
+    h.emit(state({ calibrationSelected: false, geometryStatus: 'waitingCalibration', eventSeq: 10, stateRevision: 10 }));
+    expect(h.vm.getSnapshot().interactionMode).toBe('calibrate');
+    expect(h.vm.getSnapshot().session?.lights).toEqual(state().lights);
+  });
   it('binds a real native preview but never starts an AR session on unsupported devices', async () => {
     const h = harness();
     vi.mocked(h.engine.getCapabilities).mockResolvedValue({ ...capabilities, arSupported: false });

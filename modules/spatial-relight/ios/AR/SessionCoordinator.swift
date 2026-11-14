@@ -33,6 +33,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     private var minimumFrameTime: TimeInterval = 0
     private var stableSince: TimeInterval?
     private var selectedPlane: UUID?
+    private var calibrationAnchorID: UUID?
     private var selectedLocalPoint = SIMD3<Float>.zero
     private var patch: CalibrationPatch?
     private var lampAnchor: ARAnchor?
@@ -74,7 +75,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         try await perform {
             guard !self.isClosed else { throw RelightError(code: "SESSION_CLOSED", message: "This scene is closed.") }
             self.epoch = epoch; self.isPaused = false; self.patch = nil; self.selectedPlane = nil
-            self.lampAnchor = nil; self.stableSince = nil; self.lastStatusTime = 0
+            self.calibrationAnchorID = nil; self.lampAnchor = nil; self.stableSince = nil; self.lastStatusTime = 0
             self.minimumFrameTime = ProcessInfo.processInfo.systemUptime
             self.restoreStart = map == nil ? nil : self.minimumFrameTime
             self.expectedLampName = map == nil ? nil : light?.anchorName
@@ -141,12 +142,25 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             }
             self.selectedPlane = plane.identifier; self.selectedLocalPoint = SIMD3(local.x, local.y, local.z)
             self.updatePatch(plane)
+            // ARKit may merge/remove a detected plane while its physical surface is still present.
+            // Track the validated patch in its own anchor at the tapped point.
+            var transform = plane.transform
+            transform.columns.3 = plane.transform * SIMD4(self.selectedLocalPoint, 1)
+            let reference = ARAnchor(transform: transform)
+            if let id = self.calibrationAnchorID, let previous = frame.anchors.first(where: { $0.identifier == id }) {
+                self.session.remove(anchor: previous)
+            }
+            self.calibrationAnchorID = reference.identifier
+            self.session.add(anchor: reference)
             self.exchange.update { $0.depth = nil; $0.depthRevision += 1 }
         }
     }
     func placeLight(at point: CGPoint, epoch: UInt64) async throws -> LightState {
         try await perform {
             try self.requireActive(epoch)
+            guard self.patch != nil else {
+                throw RelightError(code: "CALIBRATION_REQUIRED", message: "请先点击桌面重新校准，再移动灯。")
+            }
             guard self.restoreStart == nil, !self.restoreTimedOut,
                   let frame = self.session.currentFrame, case .normal = frame.camera.trackingState,
                   let hit = self.raycast(point) else {
@@ -229,9 +243,14 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         return inside
     }
     private func updatePatch(_ plane: ARPlaneAnchor) {
-        let world = plane.transform * SIMD4(selectedLocalPoint, 1)
-        let x = plane.transform.columns.0, y = plane.transform.columns.1, z = plane.transform.columns.2
-        patch = CalibrationPatch(anchorID: plane.identifier, center: SIMD3(world.x, world.y, world.z),
+        var transform = plane.transform
+        transform.columns.3 = plane.transform * SIMD4(selectedLocalPoint, 1)
+        updatePatch(id: plane.identifier, transform: transform)
+    }
+    private func updatePatch(id: UUID, transform: simd_float4x4) {
+        let world = transform.columns.3
+        let x = transform.columns.0, y = transform.columns.1, z = transform.columns.2
+        patch = CalibrationPatch(anchorID: id, center: SIMD3(world.x, world.y, world.z),
             normal: simd_normalize(SIMD3(y.x,y.y,y.z)), tangent: simd_normalize(SIMD3(x.x,x.y,x.z)),
             bitangent: simd_normalize(SIMD3(z.x,z.y,z.z)), halfExtent: 0.18)
     }
@@ -262,7 +281,11 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
                 onError(epoch, RelightError(code: "RELOCALIZATION_TIMEOUT", message: "Relocalization timed out. Return to the reference viewpoint or create a new scene."))
             }
         }
-        if let id = selectedPlane, let plane = frame.anchors.first(where: { $0.identifier == id }) as? ARPlaneAnchor { updatePatch(plane) }
+        if let id = selectedPlane, let plane = frame.anchors.first(where: { $0.identifier == id }) as? ARPlaneAnchor {
+            updatePatch(plane)
+        } else if let id = calibrationAnchorID, let reference = frame.anchors.first(where: { $0.identifier == id }) {
+            updatePatch(id: id, transform: reference.transform)
+        }
         frameID += 1
         let geometry = FrameGeometry(id: frameID, timestamp: frame.timestamp, epoch: epoch,
             imageWidth: CVPixelBufferGetWidth(frame.capturedImage), imageHeight: CVPixelBufferGetHeight(frame.capturedImage),
@@ -295,7 +318,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     private func updateAnchors(_ anchors: [ARAnchor]) {
         guard !isPaused, !isClosed else { return }
         for anchor in anchors {
-            if anchor.name == expectedLampName { restoredLampFound = true; lampAnchor = anchor }
+            if let expectedLampName, anchor.name == expectedLampName { restoredLampFound = true; lampAnchor = anchor }
             guard anchor.name == exchange.read().light?.anchorName,
                   anchor.identifier == lampAnchor?.identifier || anchor.name == expectedLampName else { continue }
             let p = anchor.transform.columns.3
@@ -305,10 +328,12 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     }
     func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
         guard !isPaused, !isClosed else { return }
-        if anchors.contains(where: { $0.identifier == selectedPlane }) {
+        if anchors.contains(where: { $0.identifier == selectedPlane }) { selectedPlane = nil }
+        if anchors.contains(where: { $0.identifier == calibrationAnchorID }) { calibrationAnchorID = nil }
+        if patch != nil, selectedPlane == nil, calibrationAnchorID == nil {
             patch = nil; selectedPlane = nil
             exchange.update { $0.depth = nil; $0.depthRevision += 1 }
-            onMessage(epoch, "The calibration plane was removed. Select a plane again.")
+            onMessage(epoch, "校准位置已丢失。请斜拍并点击桌面重新校准，灯位已保留。")
         }
     }
     func sessionWasInterrupted(_ session: ARSession) {
