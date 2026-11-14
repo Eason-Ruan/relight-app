@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
-"""Fetch the pinned private-release model and verify every file before installing.
+"""Fetch both pinned depth models and verify every file before installing.
 
-Requires authenticated GitHub CLI access to Eason-Ruan/relight-app.
+DA3 requires authenticated GitHub CLI access to Eason-Ruan/relight-app.
+Apple V2 downloads its unmodified public package from a pinned Hugging Face revision.
 Python standard library only; model conversion dependencies are not required.
 """
 from __future__ import annotations
 
 import argparse
+import ctypes
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import zipfile
+import urllib.parse
 
 APP = Path(__file__).resolve().parents[1]
 MODEL_DIRECTORY = APP / "modules/spatial-relight/ios/Resources/Models"
@@ -124,7 +130,87 @@ def extract_package(archive: Path, destination: Path, expected: dict[str, str], 
     return package
 
 
-MODELS = {"da3": ("DA3Small", RELEASE_TAG, ASSET_NAME)}
+MODELS = {
+    "daV2Small": ("DepthAnythingV2SmallF16", None, None),
+    "da3": ("DA3Small", RELEASE_TAG, ASSET_NAME),
+}
+APPLE_REPOSITORY = "apple/coreml-depth-anything-v2-small"
+APPLE_REVISION = "cfef6f6f2a70783dedc0bfae40cecbc2052285d3"
+
+
+def download_apple_package(destination: Path, expected: dict[str, str]) -> None:
+    """Download only manifest-listed files; reject truncation, HTML, or changed bytes."""
+    package_name = MODELS["daV2Small"][0] + ".mlpackage"
+    total = 0
+    for name in sorted(expected):
+        safe_parts(name)
+        relative = urllib.parse.quote(package_name + "/" + name, safe="/")
+        url = f"https://huggingface.co/{APPLE_REPOSITORY}/resolve/{APPLE_REVISION}/{relative}"
+        target = destination.joinpath(*safe_parts(name))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # macOS system curl uses its trusted system certificate configuration; Python
+        # builds do not necessarily ship a CA bundle. Never disable TLS verification.
+        curl = "/usr/bin/curl" if Path("/usr/bin/curl").is_file() else shutil.which("curl")
+        if curl is None:
+            raise ValueError("curl is required to download the public Apple model with verified HTTPS.")
+        subprocess.run([curl, "--disable", "--fail", "--location", "--silent", "--show-error",
+                        "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "30",
+                        "--max-time", "120", "--max-filesize", str(MAX_UNCOMPRESSED_BYTES),
+                        "--output", str(target), url], check=True)
+        total += target.stat().st_size
+        if total > MAX_UNCOMPRESSED_BYTES:
+            raise ValueError("Apple model exceeds the model package size limit.")
+        if file_sha256(target) != expected[name]:
+            raise ValueError(f"SHA256 mismatch: {name}")
+    verify_package(destination, expected)
+
+
+def rename_exclusive(source: Path, destination: Path) -> None:
+    """Atomically publish a directory without replacing even an empty destination."""
+    if sys.platform == "win32":
+        os.rename(source, destination)  # Windows rename already refuses an existing target.
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        rename = libc.renamex_np
+        rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        rename.restype = ctypes.c_int
+        result = rename(os.fsencode(source), os.fsencode(destination), 0x00000004)  # RENAME_EXCL
+    elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        rename = libc.renameat2
+        rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        rename.restype = ctypes.c_int
+        result = rename(-100, os.fsencode(source), -100, os.fsencode(destination), 1)  # AT_FDCWD / RENAME_NOREPLACE
+    else:
+        raise OSError(errno.ENOTSUP, "Atomic model installation requires exclusive rename support.")
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(destination))
+
+
+def verify_existing(destination: Path, expected: dict[str, str]) -> None:
+    try:
+        verify_package(destination, expected)
+    except (ValueError, OSError) as error:
+        raise SystemExit(f"Existing model was preserved: {error}\nMove it aside yourself, then run fetch_model.py again.") from error
+
+
+def install_package(verified: Path, destination: Path, expected: dict[str, str]) -> None:
+    """Stage on the destination volume, verify, then publish with one exclusive rename."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f".{destination.name}.install-", dir=destination.parent) as temporary:
+        staged = Path(temporary) / "package"
+        shutil.copytree(verified, staged)
+        verify_package(staged, expected)
+        try:
+            rename_exclusive(staged, destination)
+        except OSError as error:
+            if error.errno not in {errno.EEXIST, errno.ENOTEMPTY}:
+                raise
+            # Another installer may have completed while this one was downloading.
+            # Accept its exact verified result; preserve every other existing object.
+            verify_existing(destination, expected)
+        verify_package(destination, expected)
 
 
 def fetch(name: str, destination: Path | None = None) -> None:
@@ -133,42 +219,42 @@ def fetch(name: str, destination: Path | None = None) -> None:
     expected = expected_files(MODEL_DIRECTORY / (resource + ".manifest.json"))
     destination = (destination or MODEL_DIRECTORY / package_name).absolute()
     if destination.exists() or destination.is_symlink():
-        try:
-            verify_package(destination, expected)
-        except ValueError as error:
-            raise SystemExit(f"Existing model was preserved: {error}\nMove it aside yourself, then run fetch_model.py again.") from error
+        verify_existing(destination, expected)
         print(f"Already verified: {destination}")
         return
-    if shutil.which("gh") is None:
+    if name == "da3" and shutil.which("gh") is None:
         raise SystemExit("GitHub CLI (gh) is required; sign in with access to the private repository.")
     with tempfile.TemporaryDirectory(prefix="relight-depth-fetch-") as temporary:
         temporary = Path(temporary)
-        command = ["gh", "release", "download", release_tag, "--repo", REPOSITORY,
-                   "--pattern", asset_name, "--dir", str(temporary)]
-        try:
-            subprocess.run(command, check=True)
-        except subprocess.CalledProcessError as error:
-            raise SystemExit(f"Could not download {REPOSITORY}@{release_tag}. Check private repository access.") from error
-        verify_archive_digest(temporary / asset_name)
-        verified = extract_package(temporary / asset_name, temporary / "extracted", expected, package_name)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            shutil.copytree(verified, destination)
-        except FileExistsError as error:
-            raise SystemExit(f"Destination appeared during download and was preserved: {destination}") from error
-        verify_package(destination, expected)
+        if name == "daV2Small":
+            verified = temporary / package_name
+            try:
+                download_apple_package(verified, expected)
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                raise SystemExit(f"Could not download verified Apple V2 model at {APPLE_REVISION}: {error}") from error
+        else:
+            command = ["gh", "release", "download", release_tag, "--repo", REPOSITORY,
+                       "--pattern", asset_name, "--dir", str(temporary)]
+            try:
+                subprocess.run(command, check=True)
+            except subprocess.CalledProcessError as error:
+                raise SystemExit(f"Could not download {REPOSITORY}@{release_tag}. Check private repository access.") from error
+            verify_archive_digest(temporary / asset_name)
+            verified = extract_package(temporary / asset_name, temporary / "extracted", expected, package_name)
+        install_package(verified, destination, expected)
     print(f"Installed and verified: {destination}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", choices=["all", *MODELS], default="da3")
-    parser.add_argument("--destination", type=Path, help="Requires one --model; otherwise installs in Resources/Models")
+    parser.add_argument("--model", choices=["all", *MODELS], help="Default: all, or da3 when --destination is supplied")
+    parser.add_argument("--destination", type=Path, help="Custom package path; defaults to da3 when --model is omitted")
     args = parser.parse_args()
-    if args.model == "all":
-        if args.destination: parser.error("--destination requires --model da3")
+    model = args.model or ("da3" if args.destination else "all")
+    if model == "all":
+        if args.destination: parser.error("--destination requires one explicit --model")
         for name in MODELS: fetch(name)
-    else: fetch(args.model, args.destination)
+    else: fetch(model, args.destination)
 
 
 if __name__ == "__main__":

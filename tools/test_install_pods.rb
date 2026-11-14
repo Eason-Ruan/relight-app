@@ -90,3 +90,18 @@ wrong = Marshal.load(Marshal.dump(cloud))
 wrong['PODS'].map! { |entry| entry.is_a?(Hash) && entry.keys.first.start_with?('ExpoSecureStore') ? {'ExpoSecureStore (99.0.0)' => ['ExpoModulesCore']} : entry }
 rejects.call('Unpinned credential storage rejected') { RelightPods.verify_storage_lock_change!(base, wrong, pins_file: 'cloud-pods.json') }
 puts "PASS #{checks} total Pods integrity checks, including cloud additions"
+
+directory_cloud = Marshal.load(Marshal.dump(cloud))
+pins = JSON.parse(File.read(File.join(__dir__, 'cloud-pods.json')))
+pins.each_key do |name|
+  file = directory_cloud.fetch('EXTERNAL SOURCES').fetch(name).fetch(:podspec)
+  dir = File.dirname(file)
+  directory_cloud.fetch('EXTERNAL SOURCES')[name] = { :path => dir }
+  directory_cloud.fetch('DEPENDENCIES').map! { |value| value.gsub(file, dir) }
+end
+RelightPods.verify_storage_lock_change!(base, directory_cloud, pins_file: 'cloud-pods.json')
+assert.call(true, 'Pinned cloud pods from local package directories accepted')
+wrong = Marshal.load(Marshal.dump(directory_cloud))
+wrong.fetch('EXTERNAL SOURCES').fetch('ExpoCrypto')[:path] = '../untrusted/ios'
+rejects.call('Unrelated local directory rejected') { RelightPods.verify_storage_lock_change!(base, wrong, pins_file: 'cloud-pods.json') }
+puts "PASS #{checks} total Pods integrity checks"

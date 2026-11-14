@@ -18,7 +18,7 @@ final class RelightResourcesTests: XCTestCase {
             let compiled = root.appendingPathComponent("Models/DA3Small.mlmodelc")
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: compiled, withIntermediateDirectories: true)
-            XCTAssertEqual(try RelightResources.modelURL(in: bundle), compiled)
+            XCTAssertEqual(try RelightResources.modelURL(in: bundle, model: .da3), compiled)
         }
     }
 
@@ -28,14 +28,26 @@ final class RelightResourcesTests: XCTestCase {
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
             let shader = root.appendingPathComponent("RelightShaders.metallib")
             try Data([0]).write(to: shader)
-            XCTAssertEqual(try RelightResources.modelURL(in: bundle), source)
+            XCTAssertEqual(try RelightResources.modelURL(in: bundle, model: .da3), source)
             XCTAssertEqual(try RelightResources.shaderLibraryURL(in: bundle), shader)
+        }
+    }
+
+    func testV2SelectionNeverFallsBackToDA3() throws {
+        try withBundle { bundle, root in
+            let da3 = root.appendingPathComponent("DA3Small.mlmodelc")
+            try FileManager.default.createDirectory(at: da3, withIntermediateDirectories: true)
+            XCTAssertThrowsError(try RelightResources.modelURL(in: bundle, model: .daV2Small))
+            let v2 = root.appendingPathComponent("Models/DepthAnythingV2SmallF16.mlpackage")
+            try FileManager.default.createDirectory(at: v2, withIntermediateDirectories: true)
+            XCTAssertEqual(try RelightResources.modelURL(in: bundle, model: .daV2Small), v2)
+            XCTAssertEqual(try RelightResources.modelURL(in: bundle, model: .da3), da3)
         }
     }
 
     func testMissingBundleResourcesAreExplicitErrors() throws {
         try withBundle { bundle, _ in
-            XCTAssertThrowsError(try RelightResources.modelURL(in: bundle)) { error in
+            XCTAssertThrowsError(try RelightResources.modelURL(in: bundle, model: .da3)) { error in
                 XCTAssertTrue(error.localizedDescription.contains("DA3Small"))
             }
             XCTAssertThrowsError(try RelightResources.shaderLibraryURL(in: bundle)) { error in

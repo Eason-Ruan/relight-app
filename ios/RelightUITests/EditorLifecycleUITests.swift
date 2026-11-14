@@ -31,6 +31,7 @@ final class EditorLifecycleUITests: XCTestCase {
             open.tap()
             XCTAssertTrue(app.staticTexts["空间补光"].waitForExistence(timeout: 15))
             XCTAssertTrue(app.staticTexts["深度模型：就绪"].waitForExistence(timeout: 60))
+            XCTAssertTrue(app.buttons["DA V2 Small"].isSelected, "Every reopened editor starts with native V2 default")
             waitForPreview(app, landscape: false)
             let unavailable = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "模拟器无法提供相机和空间追踪")).firstMatch
             XCTAssertTrue(unavailable.exists)
@@ -39,6 +40,21 @@ final class EditorLifecycleUITests: XCTestCase {
             app.buttons["原图"].tap() // An interaction also waits for rotation animations to settle.
             XCTAssertTrue(app.buttons["原图"].isSelected)
             assertControlsFitHorizontally(app)
+            if index == 0 {
+                for mode in ["原图", "补光", "深度", "法线"] {
+                    app.buttons[mode].tap()
+                    for model in ["DA3", "DA V2 Small"] {
+                        app.buttons[model].tap()
+                        let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                            app.buttons[model].isSelected && app.staticTexts["深度模型：就绪"].exists
+                        }, object: nil)
+                        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 60), .completed)
+                        XCTAssertTrue(app.buttons[mode].isSelected, "Switching models preserves preview mode")
+                        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "spatial-relight-preview").firstMatch.exists)
+                    }
+                }
+                app.buttons["原图"].tap()
+            }
             XCTAssertTrue(app.staticTexts["深度模型：就绪"].exists)
             let landscape = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             landscape.name = "editor-landscape-\(index)"; landscape.lifetime = .keepAlways; add(landscape)
@@ -52,6 +68,9 @@ final class EditorLifecycleUITests: XCTestCase {
                 let portrait = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
                 portrait.name = "editor-portrait"; portrait.lifetime = .keepAlways; add(portrait)
             }
+            // Leave DA3 selected so reopening must reset rather than reuse JS state.
+            app.buttons["DA3"].tap()
+            XCTAssertTrue(app.buttons["DA3"].isSelected)
             app.buttons["‹ 返回"].tap()
             XCTAssertTrue(open.waitForExistence(timeout: 15))
         }

@@ -40,13 +40,14 @@ struct CalibrationPatch: Sendable {
     let halfExtent: Float
 }
 
-/// The only production inference model. Geometry still supports affine disparity for archived math tests.
+/// Models share the scheduler and renderer; their output semantics remain distinct.
 enum DepthModelKind: String, CaseIterable, Identifiable, Sendable {
-    case da3
+    case daV2Small, da3
+    static let defaultModel: Self = .daV2Small
     var id: String { rawValue }
-    var title: String { "DA3-Small · 336×252" }
-    var resourceName: String { "DA3Small" }
-    var inputSize: SIMD2<Int> { SIMD2(336, 252) }
+    var title: String { self == .da3 ? "DA3-Small · 336×252" : "Depth Anything V2 Small · 518×392" }
+    var resourceName: String { self == .da3 ? "DA3Small" : "DepthAnythingV2SmallF16" }
+    var inputSize: SIMD2<Int> { self == .da3 ? SIMD2(336, 252) : SIMD2(518, 392) }
 }
 
 enum DepthSemantics: Sendable {
@@ -58,6 +59,8 @@ struct RawDepth: Sendable {
     let height: Int
     let values: [Float]
     let confidence: [Float]
+    /// V2 has no confidence head. Validity is separate from disparity, where zero is valid.
+    var validity: [Bool]? = nil
     /// Model pixel coordinates -> original capturedImage pixel coordinates.
     let modelToImage: simd_float3x3
     var semantics: DepthSemantics = .relativeDepth

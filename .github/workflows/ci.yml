@@ -41,7 +41,7 @@ jobs:
           bundler: 2.6.9
           bundler-cache: true
       - run: pnpm install --frozen-lockfile
-      - name: Fetch verified private model release
+      - name: Fetch and verify Apple DA V2 and the DA3 model release
         run: pnpm models:fetch
         env:
           GH_TOKEN: ${{ github.token }}

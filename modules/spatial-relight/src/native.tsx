@@ -38,6 +38,7 @@ export const spatialRelight: SpatialRelightAdapter = {
   openScene: async (options) => moduleOrThrow().openScene(options),
   startScene: async (ctx) => moduleOrThrow().startScene(ctx),
   getState: async (ctx) => moduleOrThrow().getState(ctx),
+  setDepthModel: async (ctx, model) => moduleOrThrow().setDepthModel(ctx, model),
   applyDraft: async (ctx, seq, lights) => moduleOrThrow().applyDraft(ctx, seq, lights),
   selectCalibration: async (ctx, point, revision) => moduleOrThrow().selectCalibration(ctx, point, revision),
   placeOrMoveLight: async (ctx, id, point, revision) => moduleOrThrow().placeOrMoveLight(ctx, id, point, revision),

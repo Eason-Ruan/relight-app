@@ -55,3 +55,26 @@ final class DepthWorkGate: @unchecked Sendable {
         generation &+= 1
     }
 }
+
+/// Model identity is independent of AR epochs and geometry revisions. Loading may
+/// finish while suspended, but an obsolete load can never publish or be installed.
+final class DepthModelSelection: @unchecked Sendable {
+    struct Token: Equatable, Sendable {
+        let model: DepthModelKind
+        let generation: UInt64
+    }
+    private let lock = NSLock()
+    private var token: Token
+    private var closed = false
+    init(model: DepthModelKind) { token = Token(model: model, generation: 0) }
+    var current: Token { lock.lock(); defer { lock.unlock() }; return token }
+    func select(_ model: DepthModelKind, generation: UInt64) {
+        lock.lock(); defer { lock.unlock() }
+        guard !closed, generation > token.generation else { return }
+        token = Token(model: model, generation: generation)
+    }
+    func accepts(_ candidate: Token) -> Bool {
+        lock.lock(); defer { lock.unlock() }; return !closed && candidate == token
+    }
+    func close() { lock.lock(); defer { lock.unlock() }; closed = true }
+}

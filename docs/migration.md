@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `apps/ios-relighting/Relight` 下的 AR 会话与平面能力 | `modules/spatial-relight/ios/AR` | 由 Runtime 管理，使用统一 session、viewport 和失效代际 |
 | 原生 Core / Geometry / 帧交换 | `modules/spatial-relight/ios/Core` | 保留世界坐标、平面校准、最新帧/深度交换边界 |
-| Core ML DA3 深度推理 | `modules/spatial-relight/ios/Inference` | 固定 DA3-Small；异步单任务在途，模型来自新仓库私有 Release |
+| Core ML DA3 深度推理 | `modules/spatial-relight/ios/Inference` | 迁入 DA3-Small；现可在同一会话切换至默认的 Apple DA V2 Small |
 | Metal 渲染与相机预处理 | `modules/spatial-relight/ios/Rendering` | 由 MTKView 显示回调驱动，方向、有效内容区域与世界重投影保持明确 |
 | ARWorldMap 与灯光保存 | `modules/spatial-relight/ios/Storage` | 原生不可变地图资产及最近演示索引；与业务项目 Repository 分开 |
 | 原有原生界面与控制逻辑 | `App.tsx`、`src/features/editor` | React Native View + 类型化 observable ViewModel；不依赖原来的 SwiftUI 页面 |
@@ -26,20 +26,21 @@ Expo 原生胶水位于 `SpatialRelightModule.swift`、`SpatialRelightView.swift
 | 项目入口 | 简单入口、ProjectList 展示壳 | 真实项目资料库与产品导航 |
 | 本地保存 | 原生演示 AR 地图、灯光、参考图、恢复最近存档 | 项目文档与 Assets 的完整存储关系 |
 | Project / Preset / Auth / Community / 光源转译 / Assets / Sync | v435 的不可变版本、工作区会话、LightTranslationService、资产与幂等同步 DTO/接口 | 真实提供者、业务流程、参考系转译、权限、网络/离线与冲突策略 |
-| 诊断、导出与模型选择 | 当前界面不提供 | 独立定义需求后实现与验证 |
+| 深度模型选择 | 共享 AR 编辑器提供 Apple DA V2 Small 与 DA3-Small 切换 | 真机对比两者的补光效果 |
+| 诊断、导出 | 技术演示尚未提供诊断面板或成片导出 | 定义接口并接入编辑器 |
 
 技术演示的 `projectId: 'demo'` 不对应持久项目；颜色预设按钮只提供本地 RGB 快捷输入，不构成 Preset Repository 的实现。原生返回不支持的模式时应展示错误，后续接入不得用假帧或固定成功响应替代。
 
 ## 模型供应与来源
 
-模型不提交 Git。应用依赖自己的私有发布 [Eason-Ruan/relight-app · models-da3-small-v1](https://github.com/Eason-Ruan/relight-app/releases/tag/models-da3-small-v1)，固定资产 `DA3Small-336x252.mlpackage.zip`。发布位置、ZIP 大小与 SHA256 由 `tools/model-release.json` 记录；当前 ZIP SHA256 为 `bc9129d00abfbca5a74695af5a2281c2bf4362b1a38f5a74e506c165a77b680b`。
+默认的 Apple DA V2 Small 使用 Apple 发布的固定 FP16 Core ML 包，版本及文件校验见[模型说明](../modules/spatial-relight/ios/Resources/Models/MODEL.md)。DA3 使用本仓库的私有发布 [Eason-Ruan/relight-app · models-da3-small-v1](https://github.com/Eason-Ruan/relight-app/releases/tag/models-da3-small-v1)，固定资产 `DA3Small-336x252.mlpackage.zip`。发布位置、ZIP 大小与 SHA256 由 `tools/model-release.json` 记录；当前 ZIP SHA256 为 `bc9129d00abfbca5a74695af5a2281c2bf4362b1a38f5a74e506c165a77b680b`。
 
 ```sh
 gh auth status
 pnpm models:fetch
 ```
 
-下载脚本使用 GitHub CLI 的已登录身份，在临时目录下载和解压，先检查固定 ZIP 哈希，再检查允许的目录/文件集合、无越界路径/符号链接及每个包内文件哈希。校验通过后才复制到 `modules/spatial-relight/ios/Resources/Models/DA3Small.mlpackage`。已有正确模型时直接完成校验；已有错误版本时保留原文件并退出，需开发者移走后重试。
+DA3 的下载流程使用 GitHub CLI 的已登录身份，在临时目录下载和解压，先检查固定 ZIP 哈希，再检查允许的目录/文件集合、无越界路径/符号链接及每个包内文件哈希。校验通过后才复制到 `modules/spatial-relight/ios/Resources/Models/DA3Small.mlpackage`。已有正确模型时直接完成校验；已有错误版本时保留原文件并退出，需开发者移走后重试。
 
 上游官方代码与 checkpoint revision、输入输出语义、精度和每个包内文件 SHA256 保存在 `DA3Small.manifest.json`；上游 Apache-2.0 许可保存在 `LICENSE-DA3.txt`。`DA3Small.host-validation.json` 为从源代码基线迁入的主机数值验证证据，不代表本次应用迁移已完成真机 ANE、FPS 或温控验证。重新转换模型会改变序列化文件哈希，应使用独立输出目录比较和审阅，不能直接替换固定发布清单。详细命令见[模型说明](../modules/spatial-relight/ios/Resources/Models/MODEL.md)。
 

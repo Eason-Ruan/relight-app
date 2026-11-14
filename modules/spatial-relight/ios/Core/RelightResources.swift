@@ -2,8 +2,8 @@ import Foundation
 
 /// Resources are supplied by the native module's resource bundle, never the host app bundle.
 enum RelightResources {
-    static func modelURL(in bundle: Bundle) throws -> URL {
-        try find(name: "DA3Small", extensions: ["mlmodelc", "mlpackage"], subdirectory: "Models", in: bundle)
+    static func modelURL(in bundle: Bundle, model: DepthModelKind) throws -> URL {
+        try find(name: model.resourceName, extensions: ["mlmodelc", "mlpackage"], subdirectory: "Models", in: bundle)
     }
 
     static func shaderLibraryURL(in bundle: Bundle) throws -> URL {

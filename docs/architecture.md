@@ -28,7 +28,7 @@ flowchart TD
   NativeView --> Registry
   Registry --> Runtime[RelightRuntime]
   Runtime --> AR[SessionCoordinator / ARKit]
-  Runtime --> ML[DA3Engine / Core ML]
+  Runtime --> ML[深度推理 / Core ML]
   Runtime --> Renderer[RelightRenderer / Metal]
   Runtime --> Store[SceneStore / ImmutableSceneArchives]
   AR --> Frames[最新相机帧 / FrameExchange]
@@ -61,7 +61,8 @@ flowchart TD
 | API | 契约与效果 |
 | --- | --- |
 | `getCapabilities()` | 报告实际 AR 支持、模式、光源/颜色限制与计算策略 |
-| `openScene({projectId, mode, sourceAssetId?, mapId?})` | 创建新 session；当前仅支持 `mode: 'ar'`，恢复时传原生存档 `mapId` |
+| `openScene({projectId, mode, sourceAssetId?, mapId?, depthModel?})` | 创建新 session；当前仅支持 `mode: 'ar'`，恢复时传原生存档 `mapId` |
+| `setDepthModel(ctx, model)` | 同一会话切换 `daV2Small` / `da3`；从完整状态读取 `depthModel` 和 `modelState` |
 | `startScene(ctx)` / `getState(ctx)` | 启动场景 / 读取权威完整状态；读取用于恢复调用方的状态认知 |
 | `applyDraft(ctx, draftSeq, lights)` | 返回 `applied` 或 `superseded` 及完整状态；顺序号阻止旧草稿覆盖新草稿 |
 | `selectCalibration(ctx, point, viewportRevision)` | 使用指定预览版本中的归一化点选择校准平面 |
@@ -76,6 +77,8 @@ flowchart TD
 模块事件 `onStateChanged`、`onLightChanged`、`onGeometryState` 均携带完整 `SessionState`；`onError` 携带结构化 `code/message/recoverable` 及可选 session/epoch/request 标识。View 另有 `onPreviewReady({sessionId,viewportRevision})` 与 `onViewError`。预览就绪不代表模型、追踪、几何或保存就绪。
 
 状态包括 session/epoch、`eventSeq`、`stateRevision`、`appliedDraftSeq`、生命周期、预览与 viewport 版本、模型状态、AR tracking/mapping、校准选择、几何状态、光源与 `canSave`。JS 丢弃其他 session、旧 epoch、旧 revision 或旧事件；内部原生 `processingEpoch` 还会使暂停/关闭前排队的帧、推理和渲染完成回调失效。
+
+与飞书 435 版对照，Expo 适配层、Swift Runtime、按 `sessionId` 绑定的原生视图、单一 AR 会话、异步深度推理、Metal 渲染、状态回传与地图快照均已接入。原生渲染目前支持单盏 RGB 点光源的 AR 场景。图片场景、多灯、方向性照明、色温与 RN 指标事件尚待接入。`RuntimeVersions.commit()` 同步递增 `stateRevision` 和 `eventSeq`，两者尚未按文档定义独立计数。
 
 ## 光源、草稿与颜色
 
@@ -93,9 +96,9 @@ ViewModel 即时发布滑动草稿并合并短时更新，串行提交最新草�
 
 相机预处理使用 Metal，把带色彩元数据的相机图像转换到模型 RGB 输入，保持完整视野和方向关系。`CameraModelMapping` 记录 model→image 变换与有效内容区域，补边不参与几何。相机空间、模型空间、预览方向与世界重投影使用各自明确的变换。
 
-DA3Engine 异步执行，至多一个推理在途，使用最新帧策略而不积压整段视频。输入 GPU 写入完成后开始 Core ML；后续显示不等待本次推理，直接使用最新完成且仍有效的几何。默认 `.cpuAndNeuralEngine` 为计算策略，不构成全网实际运行在 ANE 或达到某帧率的证明。
+深度引擎异步执行，至多一个推理在途，使用最新帧策略而不积压整段视频。输入 GPU 写入完成后开始 Core ML；后续显示不等待本次推理，直接使用最新完成且仍有效的几何。默认 `.cpuAndNeuralEngine` 为计算策略，不构成全网实际运行在 ANE 或达到某帧率的证明。
 
-DA3 depth 是相对直接深度，confidence 是 `exp(logit)+1`。几何层利用选中 AR 平面的对应点进行米制深度校准，发布有效表面。Metal 用当前相机姿态重投影世界表面，再合成补光或显示深度/法线；追踪、校准或深度失效时不能继续使用过期几何冒充有效补光。
+原生 `openScene` 的默认模型是 Apple DA V2 Small。V2 从单通道 FP16 图像读取相对逆深度，在有效图像范围内逐帧用 AR 平面拟合 `1/Z = a·d + b`。DA3 depth 是相对直接深度，confidence 是 `exp(logit)+1`。切换模型保留选中的平面和灯锚点，清除上一模型的几何，等待当前模型的结果重新校准。几何层利用选中 AR 平面的对应点进行米制深度校准，发布有效表面。Metal 用当前相机姿态重投影世界表面，再合成补光或显示深度/法线；追踪、校准或深度失效时不能继续使用过期几何冒充有效补光。
 
 ## 保存、恢复与生命周期
 

@@ -11,7 +11,7 @@ enum DA3ModelStatus: Equatable, Sendable {
 }
 
 /// One active request plus one replaceable latest frame, including during GPU preprocessing.
-/// This engine only loads DA3-Small and never competes with rendering for Core ML GPU placement.
+/// Exactly one selected model is retained; both models use CPU + ANE, preserving the render GPU.
 final class DA3Engine: @unchecked Sendable {
     private let control = DispatchQueue(label: "relight.depth.control", qos: .userInitiated)
     private let worker = DispatchQueue(label: "relight.depth.prediction", qos: .userInitiated)
@@ -19,7 +19,10 @@ final class DA3Engine: @unchecked Sendable {
     private let preprocessor: CameraPreprocessing
     private let resourceBundle: Bundle
     private let onRawDepth: (FramePacket, RawDepth, String, Double, UInt64) -> Void
-    private let onStatus: (DA3ModelStatus) -> Void
+    private let onStatus: (DepthModelSelection.Token, DA3ModelStatus) -> Void
+    private let selection: DepthModelSelection
+    private var loadedSelection: DepthModelSelection.Token?
+    private var attemptedSelection: DepthModelSelection.Token?
     private let gate = DepthWorkGate()
     private var model: MLModel?
     private var modelVersion = "DA3-Small 336x252"
@@ -31,15 +34,16 @@ final class DA3Engine: @unchecked Sendable {
     private var lastStart: CFTimeInterval = -.infinity
     private var wakeup: DispatchWorkItem?
 
-    init(preprocessor: CameraPreprocessing, resourceBundle: Bundle, profiler: PipelineProfiler? = nil,
+    init(model: DepthModelKind = .defaultModel, preprocessor: CameraPreprocessing, resourceBundle: Bundle, profiler: PipelineProfiler? = nil,
          onRawDepth: @escaping (FramePacket, RawDepth, String, Double, UInt64) -> Void,
-         onStatus: @escaping (DA3ModelStatus) -> Void) {
+         onStatus: @escaping (DepthModelSelection.Token, DA3ModelStatus) -> Void) {
+        self.selection = DepthModelSelection(model: model)
         self.profiler = profiler
         self.preprocessor = preprocessor
         self.resourceBundle = resourceBundle
         self.onRawDepth = onRawDepth
         self.onStatus = onStatus
-        control.async { self.loadModel() }
+        control.async { self.pump() }
     }
 
     func submit(_ frame: FramePacket) {
@@ -79,6 +83,7 @@ final class DA3Engine: @unchecked Sendable {
     }
 
     func close() {
+        selection.close()
         gate.close()
         clearMailbox()
         control.async { [self] in
@@ -121,44 +126,69 @@ final class DA3Engine: @unchecked Sendable {
         wakeup = nil
     }
 
-    private func emit(_ status: DA3ModelStatus) {
-        guard !gate.isClosed else { return }
-        onStatus(status)
+    /// Invalidate predictions immediately, before the control queue can observe this switch.
+    func setModel(_ kind: DepthModelKind, generation: UInt64, consumerRevision: UInt64) {
+        selection.select(kind, generation: generation)
+        gate.setRevision(consumerRevision)
+        invalidatePending()
+        control.async { [self] in pump() }
     }
 
-    private func loadModel() {
-        guard !loading, !gate.isClosed else { return }
-        loading = true
-        emit(.loading)
+    private func emit(_ status: DA3ModelStatus, selection token: DepthModelSelection.Token) {
+        guard !gate.isClosed, selection.accepts(token) else { return }
+        onStatus(token, status)
+    }
+
+    private func loadModel(_ token: DepthModelSelection.Token) {
+        guard !loading, !inFlight, !gate.isClosed, selection.accepts(token) else { return }
+        // Release the old model before loading its replacement. The serial worker also
+        // ensures uncancellable prediction/preprocessing work has completely returned.
+        model = nil; loadedSelection = nil
+        attemptedSelection = token; loading = true
+        emit(.loading, selection: token)
         worker.async { [self] in
             let result: Result<MLModel, Error> = Result {
-                let source = try RelightResources.modelURL(in: resourceBundle)
+                let source = try RelightResources.modelURL(in: resourceBundle, model: token.model)
                 let compiled = source.pathExtension == "mlpackage" ? try MLModel.compileModel(at: source) : source
                 let configuration = MLModelConfiguration()
                 configuration.computeUnits = .cpuAndNeuralEngine
                 let model = try MLModel(contentsOf: compiled, configuration: configuration)
-                let size = DepthModelKind.da3.inputSize
+                let size = token.model.inputSize
                 guard let image = model.modelDescription.inputDescriptionsByName["image"]?.imageConstraint,
-                      image.pixelsWide == size.x, image.pixelsHigh == size.y,
-                      model.modelDescription.outputDescriptionsByName["depth"] != nil,
-                      model.modelDescription.outputDescriptionsByName["confidence"] != nil else {
+                      image.pixelsWide == size.x, image.pixelsHigh == size.y else {
                     throw EngineError.incompatibleModel
+                }
+                if token.model == .da3 {
+                    guard model.modelDescription.outputDescriptionsByName["depth"]?.type == .multiArray,
+                          model.modelDescription.outputDescriptionsByName["confidence"]?.type == .multiArray else {
+                        throw EngineError.incompatibleModel
+                    }
+                } else {
+                    guard let output = model.modelDescription.outputDescriptionsByName["depth"]?.imageConstraint,
+                          output.pixelsWide == size.x, output.pixelsHigh == size.y,
+                          output.pixelFormatType == kCVPixelFormatType_OneComponent16Half else {
+                        throw EngineError.incompatibleModel
+                    }
                 }
                 return model
             }
             control.async { [self] in
                 loading = false
-                guard !gate.isClosed else { finishDrainingIfPossible(); return }
+                guard !gate.isClosed, selection.accepts(token) else {
+                    // Do not retain a stale MLModel result while another model loads.
+                    worker.async { [self] in control.async { self.pump(); self.finishDrainingIfPossible() } }
+                    finishDrainingIfPossible(); return
+                }
                 switch result {
                 case .success(let loaded):
-                    model = loaded
+                    model = loaded; loadedSelection = token
                     let metadata = loaded.modelDescription.metadata[.creatorDefinedKey] as? [String: String]
-                    modelVersion = metadata?["relight.model_version"] ?? metadata?["da3.model_version"] ?? "DA3-Small 336x252"
-                    emit(.ready)
+                    modelVersion = metadata?["relight.model_version"] ?? metadata?["da3.model_version"] ?? token.model.title
+                    emit(.ready, selection: token)
                     pump()
                 case .failure(let error):
                     clearMailbox()
-                    emit(.failed(error.localizedDescription))
+                    emit(.failed(error.localizedDescription), selection: token)
                 }
                 finishDrainingIfPossible()
             }
@@ -166,6 +196,12 @@ final class DA3Engine: @unchecked Sendable {
     }
 
     private func pump() {
+        guard !gate.isClosed else { return }
+        let selected = selection.current
+        if loadedSelection != selected {
+            if !loading, !inFlight, attemptedSelection != selected { loadModel(selected) }
+            return
+        }
         guard gate.isActive, thermalState != .critical else { clearMailbox(); return }
         guard !inFlight, !loading, let model else { return }
         guard mailbox.hasPending else { return }
@@ -188,10 +224,11 @@ final class DA3Engine: @unchecked Sendable {
         inFlight = true
         lastStart = CACurrentMediaTime()
         let version = modelVersion
+        let modelToken = selected
         profiler?.latency(.depthInputAge, frame: frame.geometry)
         let pipeline = profiler?.begin(.depthPipeline, frame: frame.geometry)
         let preprocessing = profiler?.begin(.preprocessWall, frame: frame.geometry)
-        preprocessor.prepareInput(frame, modelSize: DepthModelKind.da3.inputSize) { [self] result in
+        preprocessor.prepareInput(frame, modelSize: modelToken.model.inputSize) { [self] result in
             if let preprocessing { profiler?.end(preprocessing, succeeded: (try? result.get()) != nil) }
             worker.async { [self] in
                 var pipelineSuccess = false
@@ -202,7 +239,7 @@ final class DA3Engine: @unchecked Sendable {
                 }
                 do {
                     let prepared = try result.get()
-                    guard gate.accepts(token), control.sync(execute: { thermalState != .critical }) else { return }
+                    guard selection.accepts(modelToken), gate.accepts(token), control.sync(execute: { thermalState != .critical }) else { return }
                     // Keep the prepared CVPixelBuffer and source camera alive for the entire
                     // synchronous ML call, including feature-provider/internal lazy reads.
                     let output: MLFeatureProvider
@@ -221,27 +258,35 @@ final class DA3Engine: @unchecked Sendable {
                         throw error
                     }
                     let milliseconds = (CACurrentMediaTime() - start) * 1000
-                    guard gate.accepts(token) else { return }
+                    guard selection.accepts(modelToken), gate.accepts(token) else { return }
                     let reading = profiler?.begin(.outputRead, frame: frame.geometry)
                     var readSuccess = false
                     defer { if let reading { profiler?.end(reading, succeeded: readSuccess) } }
-                    guard let depth = output.featureValue(for: "depth")?.multiArrayValue,
-                          let confidence = output.featureValue(for: "confidence")?.multiArrayValue else {
-                        throw EngineError.missingOutput
-                    }
-                    var values = try Self.readImage(depth)
-                    var confidences = try Self.readImage(confidence)
-                    guard values.width == confidences.width, values.height == confidences.height else {
-                        throw EngineError.invalidOutput
-                    }
-                    try Self.maskPadding(depth: &values.data, confidence: &confidences.data,
-                                         width: values.width, height: values.height,
-                                         validRect: prepared.validModelRect)
-                    let raw = RawDepth(width: values.width, height: values.height,
+                    let raw: RawDepth
+                    if modelToken.model == .da3 {
+                        guard let depth = output.featureValue(for: "depth")?.multiArrayValue,
+                              let confidence = output.featureValue(for: "confidence")?.multiArrayValue else {
+                            throw EngineError.missingOutput
+                        }
+                        var values = try Self.readImage(depth)
+                        var confidences = try Self.readImage(confidence)
+                        try Self.maskPadding(depth: &values.data, confidence: &confidences.data,
+                                             width: values.width, height: values.height,
+                                             validRect: prepared.validModelRect)
+                        raw = RawDepth(width: values.width, height: values.height,
                                        values: values.data, confidence: confidences.data,
                                        modelToImage: prepared.modelToImage, semantics: .relativeDepth)
+                    } else {
+                        guard let image = output.featureValue(for: "depth")?.imageBufferValue else {
+                            throw EngineError.missingOutput
+                        }
+                        let values = try Self.readDisparity(image, validRect: prepared.validModelRect)
+                        raw = RawDepth(width: values.width, height: values.height, values: values.data,
+                                       confidence: [], validity: values.validity,
+                                       modelToImage: prepared.modelToImage, semantics: .affineDisparity)
+                    }
                     readSuccess = true
-                    guard gate.accepts(token), control.sync(execute: { thermalState != .critical }) else { return }
+                    guard selection.accepts(modelToken), gate.accepts(token), control.sync(execute: { thermalState != .critical }) else { return }
                     // The consumer also checks epoch/revision after its geometry work. It runs
                     // here so expensive reconstruction never blocks the control queue.
                     onRawDepth(frame, raw, version, milliseconds, token.revision)
@@ -294,6 +339,39 @@ final class DA3Engine: @unchecked Sendable {
         }
     }
 
+    /// Official Apple V2 emits a grayscale Float16 image. Rows may be padded.
+    /// Zero disparity remains a valid sample; validity carries letterbox/nonfinite masks.
+    static func readDisparity(_ image: CVPixelBuffer, validRect: CGRect,
+                              expectedSize: SIMD2<Int> = SIMD2(518, 392)) throws
+        -> (width: Int, height: Int, data: [Float], validity: [Bool]) {
+        let width = CVPixelBufferGetWidth(image), height = CVPixelBufferGetHeight(image)
+        guard width == expectedSize.x, height == expectedSize.y,
+              CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_OneComponent16Half,
+              CVPixelBufferGetPlaneCount(image) == 0,
+              validRect.minX.isFinite, validRect.minY.isFinite,
+              validRect.maxX.isFinite, validRect.maxY.isFinite,
+              CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else {
+            throw EngineError.invalidOutput
+        }
+        defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+        let rowBytes = CVPixelBufferGetBytesPerRow(image)
+        guard rowBytes >= width * MemoryLayout<Float16>.stride,
+              let base = CVPixelBufferGetBaseAddress(image) else { throw EngineError.invalidOutput }
+        var data = [Float](repeating: 0, count: width * height)
+        var validity = [Bool](repeating: false, count: data.count)
+        for y in 0..<height {
+            let row = base.advanced(by: y * rowBytes).assumingMemoryBound(to: Float16.self)
+            for x in 0..<width {
+                let value = Float(row[x]), index = y * width + x
+                guard value.isFinite, value >= 0,
+                      CGFloat(x) >= validRect.minX, CGFloat(x) < validRect.maxX,
+                      CGFloat(y) >= validRect.minY, CGFloat(y) < validRect.maxY else { continue }
+                data[index] = value; validity[index] = true
+            }
+        }
+        return (width, height, data, validity)
+    }
+
     /// MLMultiArray may have padded rows or non-contiguous batch dimensions.
     /// Only singleton leading axes are accepted; H/W and their actual strides are honored.
     static func readImage(_ array: MLMultiArray, expectedSize: SIMD2<Int> = SIMD2(336, 252)) throws -> (width: Int, height: Int, data: [Float]) {
@@ -329,9 +407,9 @@ final class DA3Engine: @unchecked Sendable {
         case incompatibleModel, missingOutput, invalidOutput
         var errorDescription: String? {
             switch self {
-            case .incompatibleModel: return "DA3 model input dimensions or outputs do not match the native pipeline."
-            case .missingOutput: return "DA3 model output is missing."
-            case .invalidOutput: return "DA3 output dimensions, type, or valid image region are invalid."
+            case .incompatibleModel: return "Depth model input dimensions or outputs do not match the native pipeline."
+            case .missingOutput: return "Depth model output is missing."
+            case .invalidOutput: return "Depth output dimensions, type, or valid image region are invalid."
             }
         }
     }

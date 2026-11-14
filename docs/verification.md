@@ -1,5 +1,20 @@
 # 验证记录
 
+## 2026-11-14 · Spatial Relight 双模型
+
+本轮使用根目录 `Relight` 技术 Demo。产品 `LightStudioRN` 复用相同编辑器，完成接入检查、类型检查和 ESLint。
+
+| 验收项 | 结果 |
+| --- | --- |
+| 模型来源与处理 | 从空目录下载 Apple 官方 V2 FP16 和项目私有发布 DA3，两份模型通过逐文件 SHA-256 校验。Mac Core ML 实际运行 V2 和 DA3，V2 输出 518×392、每行 1088 字节。 |
+| 契约与几何 | 196 项 Vitest、45 项 Swift 核心测试通过，覆盖旧调用默认值、后台切换、FP16 行跨度、有效零值、补边、两种校准及旧结果失效。架构检查通过。 |
+| 原生宿主 | iOS 26.2 模拟器上 10 项测试通过，实际从资源 bundle 加载模型。省略 `depthModel` 使用 V2，显式 `da3` 选择 DA3，关闭重开回到 V2。 |
+| Release 编辑器 | iPhone 17 Pro 模拟器上 1 项 UI 测试通过。三轮进入退出，四种显示模式中点击 DA3 和 V2 并等待就绪，切换后保留显示模式。 |
+| iPhone Release 包 | `iphoneos` arm64 未签名构建成功。直接取 `.app` 内的两份 `.mlmodelc`，在 Mac 上分别用 `.cpuOnly` 和 `.cpuAndNeuralEngine` 加载并执行预测。V2 输出逆深度图，DA3 输出深度和置信度。 |
+| iPhone 实际补光 | 已配对的 iPhone 在验收期间离线。待在同一桌面、同一盏灯下比较 V2 → DA3 → V2，观察灯位、桌沿漏光、椅腿轮廓、横移闪烁，并测量真机延迟与帧率。 |
+
+## 迁移基线与历史验收
+
 > 第四批补充（2026-11-05，Windows）：类型/架构检查、独立服务器编译与真实进程健康检查、156 项测试、12 项数据库设计检查通过；iOS JS/Hermes 导出通过（744 模块）。
 > 账号、文件和同步使用真实 HTTP/SQLite/磁盘测试；Apple 交互仅在测试中注入，签名验证另用真实 RSA 密钥执行。
 > 当前未外部部署，未运行新增 Pods/Swift/iPhone/Keychain/Docker 验收，AR 地图跨设备原生导入仍待接入。详见[第四批交接](business/milestone-iv.md)。

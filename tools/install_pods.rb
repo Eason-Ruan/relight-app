@@ -7,7 +7,7 @@ require 'pathname'
 # source and extraction command. CocoaPods hashes that generated JSON literally.
 # Verify every portable byte instead of weakening checksum checks for other pods.
 module RelightPods
-  EXPO_CORE_PORTABLE_SHA256 = '4a86328be1c98efb2198d1df0d764c68794ba3343e0f098eb3d1510fe0c0ecd8'.freeze
+  EXPO_CORE_PORTABLE_SHA256 = '5ded3065f88ff68e47fc6c42fdd70dba6600bfa64b8fdb6a7f0173d31e31f114'.freeze
 
   def self.portable_expo_json(raw, root)
     roots = [File.expand_path(root), File.realpath(root)].uniq
@@ -37,6 +37,22 @@ module RelightPods
     raise "Unexpected Podfile.lock changes (#{changed.join(', ')}). Review dependency updates separately."
   end
 
+  # CocoaPods records a local Expo source either as a podspec file or as its directory.
+  # Keep the original source string for matching DEPENDENCIES; resolve only the spec itself.
+  def self.local_spec_source!(sources, name)
+    descriptor = sources.fetch(name)
+    case descriptor.keys
+    when [:podspec]
+      spec = descriptor.fetch(:podspec)
+      [spec, spec]
+    when [:path]
+      directory = descriptor.fetch(:path)
+      [directory, File.join(directory, "#{name}.podspec")]
+    else
+      raise "Unexpected #{name} local source descriptor."
+    end
+  end
+
   # Explicit Milestone II dependency update, not a blanket lockfile-update option.
   # All pre-existing pods still pass the original full comparison.
   def self.verify_storage_lock_change!(before, after, pins_file: 'local-storage-pods.json')
@@ -47,9 +63,9 @@ module RelightPods
       entry = { "#{name} (#{pin.fetch('version')})" => ['ExpoModulesCore'] }
       raise "Missing or unexpected #{name} dependency/version." unless normalized.fetch('PODS').include?(entry)
       normalized['PODS'].delete(entry)
-      source = normalized.fetch('EXTERNAL SOURCES').fetch(name).fetch(:podspec)
+      source, spec = local_spec_source!(normalized.fetch('EXTERNAL SOURCES'), name)
       expected_suffix = "/node_modules/#{pin.fetch('package')}/ios/#{name}.podspec"
-      raise "Unexpected #{name} pod source." unless source.end_with?(expected_suffix)
+      raise "Unexpected #{name} pod source." unless spec.end_with?(expected_suffix)
       dependency = "#{name} (from `#{source}`)"
       raise "Unexpected #{name} dependency entry." unless normalized.fetch('DEPENDENCIES').delete(dependency)
       normalized['EXTERNAL SOURCES'].delete(name)
@@ -63,7 +79,7 @@ module RelightPods
     pins = JSON.parse(File.read(File.join(__dir__, pins_file)))
     pins.each do |name, pin|
       expected = root.join('node_modules', pin.fetch('package'), 'ios', "#{name}.podspec").realpath
-      source = after.fetch('EXTERNAL SOURCES').fetch(name).fetch(:podspec)
+      _, source = local_spec_source!(after.fetch('EXTERNAL SOURCES'), name)
       actual = root.join('ios', source).realpath
       raise "Unexpected #{name} installed source." unless expected == actual
       raise "#{name} source integrity changed." unless Digest::SHA256.file(expected).hexdigest == pin.fetch('sha256')

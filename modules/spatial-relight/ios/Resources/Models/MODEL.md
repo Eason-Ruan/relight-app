@@ -1,8 +1,35 @@
-# DA3-Small 模型来源与构建
+# 双深度模型来源与构建
 
-当前应用只接入 DA3-Small 的单帧 depth/confidence 子图。输入为 RGB 336×252，Core ML ImageType 先除以 255，再在模型图内执行一次 ImageNet 标准化；输出 depth 是相对直接深度，既不是逆深度，也不是米。confidence 为 `exp(logit)+1`，不是归一化概率。米制几何由应用中的 AR 平面校准产生。
+应用默认使用 Apple 官方 **Depth Anything V2 Small Float16**，保留 DA3-Small 对照。两个模型使用同一条有界推理调度链路：一个在途请求、一个可替换最新帧；切换时先失效旧预测/几何并释放旧模型，再加载新模型，始终请求 `.cpuAndNeuralEngine`。
 
-## 固定私有发布
+| 原生 ID | 包 | 输入 | 输出 | 米制校准 |
+| --- | --- | --- | --- | --- |
+| `daV2Small`（默认） | `DepthAnythingV2SmallF16.mlpackage` | RGB 518×392 | `depth`：GRAYSCALE_FLOAT16 图像，仿射 disparity，无 confidence head | 每帧拟合 `1/Z = a*d + b` |
+| `da3` | `DA3Small.mlpackage` | RGB 336×252 | depth/confidence MLMultiArray，相对直接深度 | 原有稳健尺度拟合 |
+
+V2 包来自 [Apple 官方 Hugging Face 仓库](https://huggingface.co/apple/coreml-depth-anything-v2-small/tree/cfef6f6f2a70783dedc0bfae40cecbc2052285d3)，固定 revision `cfef6f6f2a70783dedc0bfae40cecbc2052285d3`，不重新转换、不修改包。实际模型输入和输出约束为 518×392；上游 model card 的评估段落写有不同尺寸，运行时以包内约束和本地 manifest 为准。下载脚本逐文件读取固定 revision 的 `resolve` URL，完整文件集合及 SHA256 固定于 `DepthAnythingV2SmallF16.manifest.json`。上游该 revision 没有单独 LICENSE 文件，model card 声明 `apache-2.0`；归属、声明来源及 Apache-2.0 全文保留在 `LICENSE-DA-V2.txt`。
+
+V2 原生读取按 CVPixelBuffer `bytesPerRow` 逐行解码 Float16，不假定连续行，不做可视化量化；合法零 disparity 保留，非有限值/负值和 letterbox 通过独立 validity mask 排除。V2 不使用 DA3 confidence 分位数。AR 平面校准在每帧重估尺度和偏移，无跨帧缓存；正对平面缺乏距离变化时明确拒绝不可辨识的拟合，需斜拍选中的平面。DA3 的 confidence 保留原有正分数门控，不能解读为概率。
+
+从仓库根目录准备**两个**模型：
+
+```sh
+gh auth status
+pnpm models:fetch
+# 或从 LightStudioRN 目录运行
+npm run models:fetch
+# 单独准备一个模型；可指定独立安装路径
+python3 tools/fetch_model.py --model daV2Small
+python3 tools/fetch_model.py --model da3 --destination /tmp/DA3Small.mlpackage
+```
+
+默认无参命令等价于 `--model all`；兼容旧 CLI：仅提供 `--destination /path/model.mlpackage` 而省略 `--model` 时仍下载 DA3。显式 `--model all` 不能和 `--destination` 混用。V2 公开下载使用 Python 3 标准库和系统 `curl`（验证 HTTPS 与重定向，使用系统信任证书，不关闭 TLS 校验）；DA3 私有发布需要已登录并有仓库读取权限的 GitHub CLI。两者均在临时目录验证全部 SHA256，再在目标同卷的私有临时目录复制和复验，最后用 exclusive rename 原子发布；失败不会留下目标半成品，并发安装若已发布相同校验包则接受，错误包（含空目录）始终保留并报错。已有正确包只校验，已有错误包保留并报错，网络失败不会使用占位模型。权重由 Git 忽略，podspec 同时打包两个模型、清单和许可；安装后重新执行对应宿主的 Pods 安装再构建。
+
+原生 `openScene` 省略 `depthModel` 时每次默认 `daV2Small`，显式 `da3` 保持对照。`setDepthModel(ctx, model)` 通过完整 native state 发布 `depthModel`、`modelState` 及 `modelMessage`，不重新运行 ARSession，不修改校准平面、灯光、预览模式或 scene identity。新场景重新默认 V2，不持久化上个编辑器的选择。加载失败保留选择并报告真实错误，不自动回退。
+
+## DA3 固定私有发布
+
+DA3 输入 Core ML ImageType 先除以 255，再在模型图内执行一次 ImageNet 标准化；depth 既不是逆深度，也不是米。confidence 为 `exp(logit)+1`，不是归一化概率。
 
 模型包不提交 Git。当前下载位置属于应用自己的私有仓库，与来源仓库独立：
 
@@ -66,6 +93,6 @@ python3.12 -m venv .venv
 
 迁入的 `DA3Small.host-validation.json` 是来源基线在 Mac 上使用 `.cpuAndNeuralEngine` 对两张官方示例图片的数值报告。报告中相对 depth 平均误差约 0.196–0.209%，p95 约 0.587–0.700%，无 NaN/Inf；通过阈值为平均误差 ≤2%、p95 ≤5%，未通过额外尺度对齐隐藏转换误差。原 manifest 记录官方 PyTorch、固定尺寸子图及 trace 在这些样本上的最大绝对误差为 0。
 
-该历史报告没有验证本应用迁移后的相机全链路，也不证明 iPhone 的实际 ANE 分配、实时帧率或持续温控。应用默认请求 `.cpuAndNeuralEngine`；真实运行仍需在支持 ARKit 的 iOS 26+ iPhone 上验证，并结合 Instruments 观察。当前应用界面不包含模型选择或 benchmark 面板。
+该历史报告没有验证本应用迁移后的相机全链路，也不证明 iPhone 的实际 ANE 分配、实时帧率或持续温控。应用默认请求 `.cpuAndNeuralEngine`；真实运行仍需在支持 ARKit 的 iOS 26+ iPhone 上验证，并结合 Instruments 观察。共享编辑器可在原图、补光、深度和法线四种预览下切换 V2/DA3；状态以原生回执/事件为准。界面没有 benchmark 面板。
 
 模型转换的 Core ML 最低系统能力为 iOS 18；本应用自己的部署目标仍为 iOS 26.0。

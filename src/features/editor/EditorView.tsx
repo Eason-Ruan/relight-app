@@ -3,10 +3,12 @@ import { AppState, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, us
 import Slider from '@react-native-community/slider';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SpatialRelightView } from '../../../modules/spatial-relight';
-import type { RenderMode } from '../../../modules/spatial-relight/src/types';
+import type { DepthModel, RenderMode } from '../../../modules/spatial-relight/src/types';
 import type { EditorViewModel } from './EditorViewModel';
 
 const modes: readonly [RenderMode, string][] = [['camera', '原图'], ['relight', '补光'], ['depth', '深度'], ['normals', '法线']];
+const depthModels: readonly [DepthModel, string][] = [['daV2Small', 'DA V2 Small'], ['da3', 'DA3']];
+const depthModelLabels: Record<DepthModel, string> = { daV2Small: 'DA V2 Small · 518×392', da3: 'DA3 · 336×252' };
 const trackingLabels = { initializing: '初始化', normal: '正常', limited: '受限', relocalizing: '重定位中', unavailable: '不可用' };
 const geometryLabels = { waitingCalibration: '等待校准', valid: '可用', stale: '等待刷新', failed: '失败' };
 const modelLabels = { ready: '就绪', loading: '加载中', failed: '失败' };
@@ -43,7 +45,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showBac
   return <View style={styles.root}>
     <View style={styles.header}>
       {showBackButton && <Button label="‹ 返回" onPress={onBack} />}
-      <View style={styles.heading}><Text style={styles.title}>空间补光</Text><Text style={styles.subtitle}>本机编辑 · DA3</Text></View>
+      <View style={styles.heading}><Text style={styles.title}>空间补光</Text><Text style={styles.subtitle}>本机编辑</Text></View>
     </View>
     <ScrollView testID="editor-scroll" onLayout={(event) => setMeasuredWidth(event.nativeEvent.layout.width)} contentContainerStyle={[styles.content, { width: viewportWidth }, landscape && styles.landscape]} keyboardShouldPersistTaps="handled">
       <View style={[styles.previewColumn, { width: previewWidth }]}>
@@ -58,8 +60,14 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showBac
         </View>
         <View style={styles.row}>{modes.map(([mode, label]) => <Button key={mode} label={label} selected={mode === state.renderMode} onPress={() => viewModel.setRenderMode(mode)} disabled={!session} />)}</View>
         {session && <Text style={styles.status}>追踪：{trackingLabels[session.tracking]}　几何：{geometryLabels[session.geometryStatus]}{state.applying ? '　应用参数中' : ''}</Text>}
+        <View testID="depth-model-selector" style={styles.row}>{depthModels.filter(([model]) => state.capabilities?.models.includes(model)).map(([model, label]) =>
+          <Button key={model} label={label} selected={session?.depthModel === model}
+            onPress={() => { void viewModel.setDepthModel(model); }}
+            disabled={!session || state.busy || session.lifecycle === 'closed' || session.lifecycle === 'failed'} />)}</View>
+        {session && <Text testID="selected-depth-model" style={styles.status}>当前模型：{depthModelLabels[session.depthModel]}</Text>}
         {session && <Text style={styles.status}>深度模型：{modelLabels[session.modelState]}</Text>}
         {session?.modelMessage && <Text style={styles.status}>{session.modelMessage}</Text>}
+        {session?.geometryMessage && <Text style={styles.status}>{session.geometryMessage}</Text>}
         {session?.message && <Text style={styles.status}>{session.message}</Text>}
       </View>
       <View testID="editor-controls" collapsable={false} style={[styles.controls, { width: controlsWidth }]}>

@@ -15,7 +15,7 @@ enum GeometryError: Error, LocalizedError {
         case .calibrationUnavailable: return "请先在稳定跟踪的平面上选择校准区域。"
         case .insufficientCalibration: return "校准区域的可靠深度不足，请靠近并完整拍摄所选平面。"
         case .inconsistentCalibration: return "深度与所选平面不一致，请避开遮挡后重新校准。"
-        case .insufficientDepthVariation: return "DepthART 校准需要不同距离：请斜拍无遮挡桌面或地面，不要正对平面。"
+        case .insufficientDepthVariation: return "深度校准需要不同距离：请斜拍无遮挡桌面或地面，不要正对平面。"
         case .emptySurface: return "当前深度没有可用于补光的连续表面。"
         }
     }
@@ -71,33 +71,43 @@ enum Geometry {
         defer { if let active { profiler?.end(active, succeeded: succeeded) } }
         guard raw.width >= 3, raw.height >= 3, raw.width <= 4096, raw.height <= 4096,
               raw.values.count == raw.width * raw.height,
-              raw.confidence.count == raw.values.count,
+              (raw.semantics == .affineDisparity ? (raw.validity?.count ?? raw.confidence.count) == raw.values.count : raw.confidence.count == raw.values.count),
               finite(raw.modelToImage), abs(simd_determinant(raw.modelToImage)) > 0.000001,
               let camera = Camera(geometry) else { throw GeometryError.invalidInput }
         guard trackingNormal, let patch = calibration, valid(patch) else {
             throw GeometryError.calibrationUnavailable
         }
 
-        // DA3 confidence is a positive score, not a calibrated probability in [0, 1].
-        let scores = raw.confidence.indices.compactMap { index -> Float? in
-            let depth = raw.values[index], score = raw.confidence[index]
-            guard let pixel = imagePixel(x: index % raw.width, y: index / raw.width, transform: raw.modelToImage),
-                  camera.contains(pixel: pixel) else { return nil }
-            return depth.isFinite && depth > 0 && score.isFinite && score > 0 ? score : nil
-        }.sorted()
-        guard scores.count >= minimumSamples else { throw GeometryError.insufficientCalibration }
-        let threshold = percentile(scores, 0.20)
-        let highScore = percentile(scores, 0.90)
-        let scoreRange = highScore - threshold
         var support = [Float](repeating: 0, count: raw.values.count)
-        for index in support.indices {
-            let score = raw.confidence[index], depth = raw.values[index]
-            guard score.isFinite, score > 0, score >= threshold,
-                  depth.isFinite, depth > 0,
-                  let pixel = imagePixel(x: index % raw.width, y: index / raw.width, transform: raw.modelToImage),
-                  camera.contains(pixel: pixel) else { continue }
-            support[index] = scoreRange > 0.000001
-                ? 0.25 + 0.75 * min(1, max(0, (score - threshold) / scoreRange)) : 1
+        if raw.semantics == .affineDisparity {
+            for index in support.indices {
+                guard (raw.validity?[index] ?? (raw.confidence[index] > 0)), raw.values[index].isFinite, raw.values[index] >= 0,
+                      let pixel = imagePixel(x: index % raw.width, y: index / raw.width, transform: raw.modelToImage),
+                      camera.contains(pixel: pixel) else { continue }
+                // Binary geometric support, never a fabricated model confidence score.
+                support[index] = 1
+            }
+        } else {
+            // DA3 confidence is a positive score, not a calibrated probability in [0, 1].
+            let scores = raw.confidence.indices.compactMap { index -> Float? in
+                let depth = raw.values[index], score = raw.confidence[index]
+                guard let pixel = imagePixel(x: index % raw.width, y: index / raw.width, transform: raw.modelToImage),
+                      camera.contains(pixel: pixel) else { return nil }
+                return depth.isFinite && depth > 0 && score.isFinite && score > 0 ? score : nil
+            }.sorted()
+            guard scores.count >= minimumSamples else { throw GeometryError.insufficientCalibration }
+            let threshold = percentile(scores, 0.20)
+            let highScore = percentile(scores, 0.90)
+            let scoreRange = highScore - threshold
+            for index in support.indices {
+                let score = raw.confidence[index], depth = raw.values[index]
+                guard score.isFinite, score > 0, score >= threshold,
+                      depth.isFinite, depth > 0,
+                      let pixel = imagePixel(x: index % raw.width, y: index / raw.width, transform: raw.modelToImage),
+                      camera.contains(pixel: pixel) else { continue }
+                support[index] = scoreRange > 0.000001
+                    ? 0.25 + 0.75 * min(1, max(0, (score - threshold) / scoreRange)) : 1
+            }
         }
 
         struct Sample {
@@ -105,6 +115,14 @@ enum Geometry {
             let relativeDepth: Float
             let target: Float
             let bin: Int
+        }
+        var disparityRange: Float = 0
+        if raw.semantics == .affineDisparity {
+            // Bound range estimation independently of image resolution. DA3 never pays
+            // for disparity statistics or changes its existing continuity criterion.
+            let disparities = stride(from: 0, to: raw.values.count, by: max(1, raw.values.count / 2048))
+                .filter { support[$0] > 0 }.map { raw.values[$0] }.sorted()
+            if !disparities.isEmpty { disparityRange = percentile(disparities, 0.95) - percentile(disparities, 0.05) }
         }
         var samples: [Sample] = []
         var projectedSamples = 0
@@ -114,8 +132,8 @@ enum Geometry {
                       let plane = planeSample(pixel: pixel, camera: camera, patch: patch) else { continue }
                 projectedSamples += 1
                 let index = y * raw.width + x
-                guard support[index] > 0, locallyContinuous(x: x, y: y, raw: raw) else { continue }
-                let ratio = plane.depth / raw.values[index]
+                guard support[index] > 0, locallyContinuous(x: x, y: y, raw: raw, support: support, disparityRange: disparityRange) else { continue }
+                let ratio = raw.semantics == .affineDisparity ? 1 : plane.depth / raw.values[index]
                 guard ratio.isFinite, ratio > 0 else { continue }
                 samples.append(Sample(ratio: ratio, relativeDepth: raw.values[index],
                                       target: plane.depth, bin: plane.bin))
@@ -272,12 +290,17 @@ enum Geometry {
         return (depth, by * 3 + bx)
     }
 
-    private static func locallyContinuous(x: Int, y: Int, raw: RawDepth) -> Bool {
+    private static func locallyContinuous(x: Int, y: Int, raw: RawDepth, support: [Float], disparityRange: Float) -> Bool {
         let center = raw.values[y * raw.width + x]
         for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             let neighbor = raw.values[(y + dy) * raw.width + x + dx]
-            guard neighbor.isFinite, neighbor > 0,
-                  abs(neighbor - center) <= 0.15 * min(center, neighbor) else { return false }
+            if raw.semantics == .affineDisparity {
+                guard support[(y + dy) * raw.width + x + dx] > 0,
+                      abs(neighbor - center) <= max(0.00001, 0.15 * disparityRange) else { return false }
+            } else {
+                guard neighbor.isFinite, neighbor > 0,
+                      abs(neighbor - center) <= 0.15 * min(center, neighbor) else { return false }
+            }
         }
         return true
     }

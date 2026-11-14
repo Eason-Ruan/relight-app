@@ -3,7 +3,7 @@ import MetalKit
 @testable internal import SpatialRelight
 
 /// Host tests use the installed Pod resource bundle, real Metal pipeline creation and
-/// real DA3 loading. They do not synthesize production camera frames or AR tracking.
+/// real dual-model loading. They do not synthesize production camera frames or AR tracking.
 @MainActor
 final class RuntimeIntegrationTests: XCTestCase {
     func testArchiveFileDescriptorsHashOnlyNativeOwnedFiles() async throws {
@@ -46,12 +46,15 @@ final class RuntimeIntegrationTests: XCTestCase {
             "orientationQuat": orientation], "colorMode": "rgb", "colorInputRGB": color, "intensityScale": 1]
     }
 
-    func testInstalledBundleInitializesMetalLoadsDA3AndReadiesPreviewWithoutCamera() async throws {
+    func testInstalledBundleInitializesMetalLoadsDefaultV2AndReadiesPreviewWithoutCamera() async throws {
         let bundle = try resources()
         XCTAssertEqual(try RelightResources.shaderLibraryURL(in: bundle).pathExtension, "metallib")
-        XCTAssertTrue(["mlmodelc", "mlpackage"].contains(try RelightResources.modelURL(in: bundle).pathExtension))
+        XCTAssertTrue(["mlmodelc", "mlpackage"].contains(try RelightResources.modelURL(in: bundle, model: .da3).pathExtension))
+        XCTAssertTrue(["mlmodelc", "mlpackage"].contains(try RelightResources.modelURL(in: bundle, model: .daV2Small).pathExtension))
         let registry = RelightRegistry(resourceBundle: bundle, eventSink: { _, _ in })
+        XCTAssertEqual(registry.capabilities["models"] as? [String], ["daV2Small", "da3"])
         let state = try await registry.openScene(["projectId": "integration-resources", "mode": "ar"])
+        XCTAssertEqual(state["depthModel"] as? String, "daV2Small")
         let runtime = try registry.runtime(sessionId: XCTUnwrap(state["sessionId"] as? String))
         let view = MTKView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
         try runtime.attach(view)
@@ -64,12 +67,66 @@ final class RuntimeIntegrationTests: XCTestCase {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         let final = runtime.currentState()
-        XCTAssertEqual(final["modelState"] as? String, "ready", final["modelMessage"] as? String ?? "DA3 model load timed out")
+        XCTAssertEqual(final["modelState"] as? String, "ready", final["modelMessage"] as? String ?? "Depth model load timed out")
         XCTAssertEqual(final["tracking"] as? String, "initializing")
         runtime.detach(view)
         XCTAssertEqual(runtime.currentState()["previewReady"] as? Bool, false)
         await registry.closeAll()
         XCTAssertEqual(runtime.currentState()["lifecycle"] as? String, "closed")
+    }
+
+    func testExplicitDA3RapidSwitchCloseAndReopenRestoreNativeDefault() async throws {
+        var states: [[String: Any]] = []
+        let registry = RelightRegistry(resourceBundle: try resources(), eventSink: { _, value in states.append(value) })
+        let opened = try await registry.openScene(["projectId": "switch-models", "mode": "ar", "depthModel": "da3"])
+        XCTAssertEqual(opened["depthModel"] as? String, "da3")
+        let runtime = try registry.runtime(sessionId: XCTUnwrap(opened["sessionId"] as? String))
+        let view = MTKView(frame: CGRect(x: 0,y: 0,width: 320,height: 480))
+        try runtime.attach(view)
+        _ = try await runtime.setViewport(size: view.bounds.size, orientation: .portrait)
+        try runtime.setRenderMode("normals")
+        let context = runtime.currentContext(), viewport = runtime.currentState()["viewportRevision"] as? UInt64
+        _ = try runtime.setDepthModel(context, model: "daV2Small")
+        _ = try runtime.setDepthModel(context, model: "da3")
+        let selected = try runtime.setDepthModel(context, model: "daV2Small")
+        XCTAssertEqual(selected["depthModel"] as? String, "daV2Small")
+        XCTAssertEqual(selected["modelState"] as? String, "loading")
+        XCTAssertEqual(selected["sessionId"] as? String, opened["sessionId"] as? String)
+        XCTAssertEqual(selected["viewportRevision"] as? UInt64, viewport)
+        XCTAssertTrue(selected["previewReady"] as? Bool == true)
+        let deadline = Date().addingTimeInterval(60)
+        while runtime.currentState()["modelState"] as? String == "loading", Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertEqual(runtime.currentState()["depthModel"] as? String, "daV2Small")
+        XCTAssertEqual(runtime.currentState()["modelState"] as? String, "ready", runtime.currentState()["modelMessage"] as? String ?? "Timed out")
+        XCTAssertFalse(states.contains { $0["modelState"] as? String == "failed" })
+        _ = try runtime.setDepthModel(context, model: "da3")
+        await registry.closeScene(try XCTUnwrap(opened["sessionId"] as? String))
+        let closedEvents = states.count
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(states.count, closedEvents, "Late model callbacks must not publish after close")
+        XCTAssertThrowsError(try runtime.setDepthModel(context, model: "daV2Small"))
+        let next = try await registry.openScene(["projectId": "fresh-default", "mode": "ar"])
+        XCTAssertEqual(next["depthModel"] as? String, "daV2Small")
+        await registry.closeAll()
+    }
+
+    func testUnknownDepthModelsAndStaleSwitchContextAreExplicitErrors() async throws {
+        let registry = RelightRegistry(resourceBundle: try resources(), eventSink: { _, _ in })
+        await expectError("UNSUPPORTED_DEPTH_MODEL") {
+            _ = try await registry.openScene(["projectId": "invalid", "mode": "ar", "depthModel": "unknown"])
+        }
+        await expectError("UNSUPPORTED_DEPTH_MODEL") {
+            _ = try await registry.openScene(["projectId": "invalid", "mode": "ar", "depthModel": NSNull()])
+        }
+        let opened = try await registry.openScene(["projectId": "valid", "mode": "ar"])
+        let runtime = try registry.runtime(sessionId: XCTUnwrap(opened["sessionId"] as? String))
+        await expectError("UNSUPPORTED_DEPTH_MODEL") { _ = try runtime.setDepthModel(runtime.currentContext(), model: "unknown") }
+        var stale = runtime.currentContext(); stale["sceneEpoch"] = 0
+        await expectError("STALE_SESSION") { _ = try runtime.setDepthModel(stale, model: "da3") }
+        XCTAssertEqual(runtime.currentState()["depthModel"] as? String, "daV2Small")
+        await registry.closeAll()
     }
 
     func testRegistryReplacementClosesPriorRuntimeAndCloseIsIdempotent() async throws {

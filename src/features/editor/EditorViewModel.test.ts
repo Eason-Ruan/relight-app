@@ -3,9 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CapturedSnapshot, Capabilities, LightDraft, NativeError, SceneContext, SessionState, SpatialRelightAdapter } from '../../../modules/spatial-relight/src/types';
 import { EditorViewModel } from './EditorViewModel';
 
-const capabilities: Capabilities = { arSupported: true, imageSupported: false, maxLights: 1, supportedSpaces: ['arWorld'], supportedColorModes: ['rgb'], orientationSupported: false, models: ['da3'], renderModes: ['camera', 'relight', 'depth', 'normals'], computePolicy: 'cpuAndNeuralEngine' };
+const capabilities: Capabilities = { arSupported: true, imageSupported: false, maxLights: 1, supportedSpaces: ['arWorld'], supportedColorModes: ['rgb'], orientationSupported: false, models: ['daV2Small', 'da3'], renderModes: ['camera', 'relight', 'depth', 'normals'], computePolicy: 'cpuAndNeuralEngine' };
 function state(overrides: Partial<SessionState> = {}): SessionState {
-  return { sessionId: 'session-1', sceneEpoch: 1, eventSeq: 1, stateRevision: 1, appliedDraftSeq: 0, lifecycle: 'running', previewReady: true, viewportRevision: 1, modelState: 'ready', tracking: 'normal', mapping: 'mapped', calibrationSelected: true, geometryStatus: 'valid', canSave: true,
+  return { sessionId: 'session-1', sceneEpoch: 1, eventSeq: 1, stateRevision: 1, appliedDraftSeq: 0, lifecycle: 'running', previewReady: true, viewportRevision: 1, depthModel: 'daV2Small', modelState: 'ready', tracking: 'normal', mapping: 'mapped', calibrationSelected: true, geometryStatus: 'valid', canSave: true,
     lights: [{ lightId: 'lamp', space: 'arWorld', pose: { positionM: { x: 2, y: 1.6, z: -3 }, orientationQuat: [0, 0, 0, 1] }, colorMode: 'rgb', colorInputRGB: [1, 1, 1], colorLinearRGB: [1, 1, 1], colorTransformVersion: 'linear-srgb-v1', basePositionM: { x: 2, y: 1, z: -3 }, heightM: 0.6, intensityScale: 1 }], ...overrides };
 }
 const archived: CapturedSnapshot = { schemaVersion: 1, mapId: 'map-1', lights: state().lights, appliedDraftSeq: 0, stateRevision: 1, createdAt: '2026-11-03T10:00:00Z', referenceImageUri: 'file:///map.jpg', mapAssetRefs: { worldMapAssetId: 'world-map' } };
@@ -26,6 +26,10 @@ function harness() {
     openScene: vi.fn(async () => current),
     startScene: vi.fn(async () => { current = state({ ...current, lifecycle: 'running', previewReady: true }); return current; }),
     getState: vi.fn(async () => current),
+    setDepthModel: vi.fn(async (_context, depthModel) => {
+      current = state({ ...current, depthModel, modelState: 'loading', modelMessage: undefined, geometryStatus: 'stale', eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1 });
+      return current;
+    }),
     applyDraft: vi.fn(async (_context: SceneContext, seq: number, lights: LightDraft[]) => {
       current = state({ ...current, eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1, appliedDraftSeq: seq, lights: lights.map((light) => ({ ...light, colorLinearRGB: light.colorInputRGB!, colorTransformVersion: 'linear-srgb-v1', basePositionM: current.lights[0].basePositionM, heightM: light.pose.positionM.y - current.lights[0].basePositionM.y })) });
       return { status: 'applied' as const, state: current };
@@ -122,8 +126,8 @@ describe('EditorViewModel native lifecycle', () => {
     const h = await connected();
     h.emitError({ code: 'OLD', message: 'old error', recoverable: false, sessionId: 'other' });
     expect(h.vm.getSnapshot().error).toBeNull();
-    h.emitError({ code: 'MODEL_FAILED', message: '模型加载失败', recoverable: false, sessionId: 'session-1', sceneEpoch: 1 });
-    expect(h.vm.getSnapshot().error).toBe('模型加载失败');
+    h.emitError({ code: 'CAMERA_FAILED', message: '相机失败', recoverable: false, sessionId: 'session-1', sceneEpoch: 1 });
+    expect(h.vm.getSnapshot().error).toBe('相机失败');
   });
   it('serializes suspend/resume and accepts the resumed epoch', async () => {
     const h = await connected(); const pause = deferred<SessionState>();
@@ -358,5 +362,88 @@ describe('EditorViewModel personal template handoff (scripted owner port)',()=>{
     expect(port.saveAsPreset).toHaveBeenCalledWith(null,undefined);
     expect(h.engine.captureSnapshot).not.toHaveBeenCalled();expect(port.save).not.toHaveBeenCalled();
     expect(vm.getSnapshot().error).toContain('主体');
+  });
+});
+
+describe('EditorViewModel depth model selection', () => {
+  it('uses native defaults, then switches in every preview mode while preserving lights and calibration', async () => {
+    const h = await connected();
+    expect(h.engine.openScene).toHaveBeenCalledWith({ projectId: 'demo', mode: 'ar' });
+    expect(h.vm.getSnapshot().session?.depthModel).toBe('daV2Small');
+    const lights = h.vm.getSnapshot().drafts;
+    for (const mode of ['camera', 'relight', 'depth', 'normals'] as const) {
+      h.vm.setRenderMode(mode);
+      await h.vm.setDepthModel('da3');
+      expect(h.vm.getSnapshot().session?.depthModel).toBe('da3');
+      expect(h.vm.getSnapshot().session?.modelState).toBe('loading');
+      expect(h.vm.getSnapshot().renderMode).toBe(mode);
+      expect(h.vm.getSnapshot().drafts).toEqual(lights);
+      expect(h.vm.getSnapshot().session?.calibrationSelected).toBe(true);
+      await h.vm.setDepthModel('daV2Small');
+    }
+    expect(h.engine.startScene).toHaveBeenCalledOnce();
+    expect(h.engine.closeScene).not.toHaveBeenCalled();
+  });
+
+  it('waits for native selection, rejects older responses, and displays native model errors', async () => {
+    const h = await connected();
+    const pending = deferred<SessionState>();
+    vi.mocked(h.engine.setDepthModel).mockReturnValueOnce(pending.promise);
+    const changing = h.vm.setDepthModel('da3');
+    expect(h.vm.getSnapshot().session?.depthModel).toBe('daV2Small');
+    h.emit(state({ depthModel: 'da3', modelState: 'failed', modelMessage: 'Core ML load failed', eventSeq: 10, stateRevision: 10 }));
+    pending.resolve(state({ depthModel: 'da3', modelState: 'loading', eventSeq: 2, stateRevision: 2 }));
+    await changing;
+    expect(h.vm.getSnapshot().session?.modelState).toBe('failed');
+    expect(h.vm.getSnapshot().session?.modelMessage).toBe('Core ML load failed');
+    h.emitError({ code: 'MODEL_FAILED', message: 'Unversioned duplicate', recoverable: true, sessionId: 'session-1', sceneEpoch: 1 });
+    expect(h.vm.getSnapshot().error).toBeNull();
+    await h.vm.setDepthModel('daV2Small');
+    expect(h.vm.getSnapshot().session?.depthModel).toBe('daV2Small');
+    expect(h.vm.getSnapshot().session?.modelState).toBe('loading');
+    expect(h.vm.getSnapshot().session?.modelMessage).toBeUndefined();
+    h.emitError({ code: 'MODEL_FAILED', message: 'Late obsolete failure', recoverable: true, sessionId: 'session-1', sceneEpoch: 1 });
+    expect(h.vm.getSnapshot().error).toBeNull();
+  });
+
+  it('allows rapid A to B to A and ignores an obsolete request error', async () => {
+    const h = await connected();
+    const first = deferred<SessionState>(), second = deferred<SessionState>();
+    vi.mocked(h.engine.setDepthModel).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const b = h.vm.setDepthModel('da3'), a = h.vm.setDepthModel('daV2Small');
+    expect(h.engine.setDepthModel).toHaveBeenCalledTimes(2);
+    second.resolve(state({ depthModel: 'daV2Small', eventSeq: 4, stateRevision: 4 }));
+    await a;
+    first.reject(new Error('obsolete switch failure')); await b;
+    expect(h.vm.getSnapshot().session?.depthModel).toBe('daV2Small');
+    expect(h.vm.getSnapshot().error).toBeNull();
+  });
+
+  it('drops delayed selection results after disconnect and starts a fresh editor with native V2 default', async () => {
+    const h = await connected();
+    const pending = deferred<SessionState>();
+    vi.mocked(h.engine.setDepthModel).mockReturnValueOnce(pending.promise);
+    const changing = h.vm.setDepthModel('da3');
+    cleanups.pop()!();
+    vi.mocked(h.engine.openScene).mockResolvedValueOnce(state({ sessionId: 'session-2', lifecycle: 'created', previewReady: false }));
+    cleanups.push(h.vm.connect()); await settle();
+    pending.resolve(state({ depthModel: 'da3', eventSeq: 8, stateRevision: 8 })); await changing;
+    expect(h.vm.getSnapshot().session?.sessionId).toBe('session-2');
+    expect(h.vm.getSnapshot().session?.depthModel).toBe('daV2Small');
+    expect(h.engine.openScene).toHaveBeenLastCalledWith({ projectId: 'demo', mode: 'ar' });
+  });
+
+  it('keeps suspension authoritative while a model switch finishes', async () => {
+    const h = await connected();
+    const pending = deferred<SessionState>();
+    vi.mocked(h.engine.setDepthModel).mockReturnValueOnce(pending.promise);
+    const changing = h.vm.setDepthModel('da3');
+    h.vm.setAppActive(false); await settle();
+    expect(h.vm.getSnapshot().session?.lifecycle).toBe('suspended');
+    pending.resolve(state({ depthModel: 'da3', lifecycle: 'suspended', modelState: 'loading', eventSeq: 8, stateRevision: 8 }));
+    await changing;
+    expect(h.vm.getSnapshot().session?.lifecycle).toBe('suspended');
+    expect(h.vm.getSnapshot().session?.depthModel).toBe('da3');
+    expect(h.engine.resumeScene).not.toHaveBeenCalled();
   });
 });

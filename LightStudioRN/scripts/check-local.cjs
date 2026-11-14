@@ -35,7 +35,8 @@ assert.deepEqual(metro.resolver.nodeModulesPaths, [path.join(frontend, 'node_mod
 const source = fs.readFileSync(path.join(backend, 'src/integration/mobile.ts'), 'utf8');
 assert(!/applicationServices|AccountService|from.*server/.test(source));
 console.log('接入检查通过，TypeScript、Metro 与原生模块指向同一后端。');
-const model = path.join(backend, 'modules/spatial-relight/ios/Resources/Models/DA3Small.mlpackage');
-console.log(fs.existsSync(model)
-  ? '模型目录已存在，完整性通过后端 pnpm models:fetch 校验。'
-  : 'Mac 联调需在后端运行 pnpm models:fetch 准备模型。');
+const models = ['DepthAnythingV2SmallF16', 'DA3Small'].map(name =>
+  path.join(backend, 'modules/spatial-relight/ios/Resources/Models', name + '.mlpackage'));
+console.log(models.every(model => fs.existsSync(model))
+  ? '两个模型目录已存在，完整性通过 npm run models:fetch 校验。'
+  : 'Mac 联调需运行 npm run models:fetch 准备两个深度模型。');

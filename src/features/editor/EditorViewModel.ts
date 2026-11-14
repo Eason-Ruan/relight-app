@@ -2,7 +2,7 @@ import type {SceneReferenceDTO,TranslationResultDTO} from '../../core/models/lig
 import type {SavePresetOptionsDTO} from '../preset/models/contracts';
 import {validateSceneReference} from '../../core/models/validation';
 import type { ProjectEditorPort } from './ProjectEditorPort';
-import type { CapturedSnapshot, Capabilities, InteractionMode, LightDraft, NativeError, RenderMode, SceneContext, SessionState, SpatialRelightAdapter } from '../../../modules/spatial-relight/src/types';
+import type { CapturedSnapshot, Capabilities, DepthModel, InteractionMode, LightDraft, NativeError, RenderMode, SceneContext, SessionState, SpatialRelightAdapter } from '../../../modules/spatial-relight/src/types';
 import { ObservableViewModel } from '../../shared/ObservableViewModel';
 import { hexToLinearRGB, linearRGBToHex } from '../../shared/color';
 
@@ -52,6 +52,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
   private generation = 0;
   private sceneGeneration = 0;
   private requestSequence = 0;
+  private modelRequestSequence = 0;
   private unsubscribe: (() => void)[] = [];
   private draftTimer: ReturnType<typeof setTimeout> | null = null;
   private draining: Promise<void> | null = null;
@@ -245,6 +246,8 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
   }
   private onNativeError(error: NativeError): boolean {
     const session = this.snapshot.session;
+    // Model failures are displayed from versioned native modelMessage state.
+    if (error.code === 'MODEL_FAILED') return false;
     if (error.sessionId && error.sessionId !== session?.sessionId) return false;
     if (error.sceneEpoch !== undefined && session && error.sceneEpoch < session.sceneEpoch) return false;
     this.patch({ error: error.message });
@@ -285,6 +288,21 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       if (generation === this.generation && sceneGeneration === this.sceneGeneration) this.startingSessionId = null;
     }
   }
+  readonly setDepthModel = async (model: DepthModel): Promise<void> => {
+    const session = this.snapshot.session;
+    if (!session || this.snapshot.busy || session.lifecycle === 'closed' || session.lifecycle === 'failed' ||
+      !this.snapshot.capabilities?.models.includes(model)) return;
+    const context = this.context(), generation = this.generation, sceneGeneration = this.sceneGeneration;
+    const request = ++this.modelRequestSequence;
+    this.patch({ error: null });
+    try {
+      const state = await this.engine.setDepthModel(context, model);
+      if (generation === this.generation && sceneGeneration === this.sceneGeneration && this.matches(context)) this.receive(state);
+    } catch (error) {
+      if (request === this.modelRequestSequence && generation === this.generation &&
+        sceneGeneration === this.sceneGeneration && this.matches(context)) this.patch({ error: errorMessage(error) });
+    }
+  };
   readonly setRenderMode = (renderMode: RenderMode): void => this.patch({ renderMode });
   readonly setInteractionMode = (interactionMode: InteractionMode): void => this.patch({ interactionMode });
 

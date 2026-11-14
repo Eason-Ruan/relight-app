@@ -15,6 +15,9 @@ Pod::Spec.new do |s|
   s.source_files = '**/*.{h,m,mm,swift}'
   s.resource_bundles = {
     'SpatialRelightResources' => [
+      'Resources/Models/DepthAnythingV2SmallF16.mlpackage',
+      'Resources/Models/DepthAnythingV2SmallF16.manifest.json',
+      'Resources/Models/LICENSE-DA-V2.txt',
       'Resources/Models/DA3Small.mlpackage',
       'Resources/Models/DA3Small.manifest.json',
       'Resources/Models/LICENSE-DA3.txt'

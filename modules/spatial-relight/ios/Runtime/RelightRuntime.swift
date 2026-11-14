@@ -22,11 +22,14 @@ final class RelightRuntime {
     private weak var attachedView: MTKView?
     private var lifecycle = "created"
     private var previewReady = false
+    private var depthModel: DepthModelKind
+    private var modelGeneration: UInt64 = 0
     private var modelState = "loading"
     private var modelMessage: String?
     private var message: String?
     private var status = SessionStatus()
     private var geometryStatus = "waitingCalibration"
+    private var geometryMessage: String?
     private var lightId: String?
     private var publishedLight: LightState?
     private var viewportRevision: UInt64 = 0
@@ -43,7 +46,8 @@ final class RelightRuntime {
     var onPreviewReady: (([String: Any]) -> Void)?
 
     init(sessionId: String, sceneEpoch: UInt64, projectId: String, resourceBundle: Bundle,
-         store: SceneStore, restored: LoadedScene?, eventSink: @escaping EventSink) throws {
+         store: SceneStore, restored: LoadedScene?, depthModel: DepthModelKind = .defaultModel, eventSink: @escaping EventSink) throws {
+        self.depthModel = depthModel
         self.sessionId = sessionId; self.projectId = projectId
         versions = RuntimeVersions(sessionId: sessionId, sceneEpoch: sceneEpoch)
         self.store = store; self.restore = restored; self.eventSink = eventSink
@@ -51,7 +55,7 @@ final class RelightRuntime {
         let exchange = self.exchange, profiler = self.profiler
         renderer = try RelightRenderer(exchange: exchange, resourceBundle: resourceBundle, profiler: profiler,
             onMetrics: { _ in })
-        engine = DA3Engine(preprocessor: renderer, resourceBundle: resourceBundle, profiler: profiler,
+        engine = DA3Engine(model: depthModel, preprocessor: renderer, resourceBundle: resourceBundle, profiler: profiler,
             onRawDepth: { [weak self] frame, raw, version, milliseconds, revision in
                 let state = exchange.read()
                 guard state.epoch == frame.geometry.epoch, state.depthRevision == revision, state.lightingEnabled else { return }
@@ -71,7 +75,7 @@ final class RelightRuntime {
                         self?.geometryFailed(epoch: frame.geometry.epoch, revision: revision, error: error)
                     }
                 }
-            }, onStatus: { [weak self] status in Task { @MainActor [weak self] in self?.modelChanged(status) } })
+            }, onStatus: { [weak self] token, status in Task { @MainActor [weak self] in self?.modelChanged(status, selection: token) } })
         let engine = self.engine
         coordinator = SessionCoordinator(exchange: exchange, profiler: profiler, onFrame: { engine?.submit($0) },
             onStatus: { [weak self] status in Task { @MainActor [weak self] in self?.sessionChanged(status) } },
@@ -125,11 +129,12 @@ final class RelightRuntime {
         var value: [String: Any] = ["sessionId": sessionId, "sceneEpoch": versions.sceneEpoch,
             "eventSeq": versions.eventSeq, "stateRevision": versions.stateRevision, "appliedDraftSeq": versions.appliedDraftSeq,
             "lifecycle": lifecycle, "previewReady": previewReady, "viewportRevision": viewportRevision,
-            "modelState": modelState, "tracking": status.tracking, "mapping": status.mapping,
+            "depthModel": depthModel.rawValue, "modelState": modelState, "tracking": status.tracking, "mapping": status.mapping,
             "calibrationSelected": status.calibrationSelected, "geometryStatus": geometryStatus,
             "lights": lights, "canSave": lifecycle == "running" && status.canSave && publishedLight != nil && !closing]
         if let message { value["message"] = message }
         if let modelMessage { value["modelMessage"] = modelMessage }
+        if let geometryMessage { value["geometryMessage"] = geometryMessage }
         return value
     }
     func getState(_ context: [String: Any]) throws -> [String: Any] { _ = try validate(context); return currentState() }
@@ -187,6 +192,22 @@ final class RelightRuntime {
         }
         exchange.update { $0.mode = selected }
     }
+    func setDepthModel(_ context: [String: Any], model value: String) throws -> [String: Any] {
+        let command = try validate(context)
+        guard let selected = DepthModelKind(rawValue: value) else {
+            throw RelightError(code: "UNSUPPORTED_DEPTH_MODEL", message: "Unknown depth model: \(value)")
+        }
+        if selected == depthModel, modelState != "failed" { return currentState() }
+        depthModel = selected; modelGeneration += 1
+        modelState = "loading"; modelMessage = nil; geometryMessage = nil
+        geometryStatus = status.calibrationSelected ? "stale" : "waitingCalibration"
+        var revision: UInt64 = 0
+        exchange.update { $0.depth = nil; $0.depthRevision += 1; revision = $0.depthRevision }
+        engine.setModel(selected, generation: modelGeneration, consumerRevision: revision)
+        event(source: "command", requestId: command.requestId)
+        return currentState()
+    }
+
     func startScene(_ context: [String: Any]) async throws -> [String: Any] {
         let command = try validate(context)
         await acquireMutation(); defer { releaseMutation() }
@@ -235,7 +256,7 @@ final class RelightRuntime {
         try versions.validate(command); try requireRunning()
         let point = try normalizedPoint(point, revision: viewportRevision), epoch = versions.processingEpoch
         try await coordinator.calibrate(at: point, epoch: epoch); try ensureEpoch(epoch)
-        status.calibrationSelected = true; geometryStatus = "waitingCalibration"
+        status.calibrationSelected = true; geometryStatus = "waitingCalibration"; geometryMessage = nil
         engine.setConsumerRevision(exchange.read().depthRevision)
         event("onGeometryState", source: source, requestId: command.requestId)
         return currentState()
@@ -357,8 +378,8 @@ final class RelightRuntime {
         let waiting = closeWaiters; closeWaiters.removeAll(); waiting.forEach { $0.resume() }
     }
 
-    private func modelChanged(_ value: DA3ModelStatus) {
-        guard !versions.closed else { return }
+    private func modelChanged(_ value: DA3ModelStatus, selection: DepthModelSelection.Token) {
+        guard !versions.closed, selection.model == depthModel, selection.generation == modelGeneration else { return }
         switch value {
         case .loading: modelState = "loading"; modelMessage = nil
         case .ready: modelState = "ready"; modelMessage = nil
@@ -371,7 +392,7 @@ final class RelightRuntime {
         guard versions.accepts(newStatus.epoch), lifecycle == "running", newStatus != status else { return }
         let lostCalibration = status.calibrationSelected && !newStatus.calibrationSelected
         status = newStatus
-        if lostCalibration { geometryStatus = "waitingCalibration"; engine.setConsumerRevision(exchange.read().depthRevision) }
+        if lostCalibration { geometryStatus = "waitingCalibration"; geometryMessage = nil; engine.setConsumerRevision(exchange.read().depthRevision) }
         if status.tracking != "normal", geometryStatus == "valid" { geometryStatus = "stale" }
         event()
     }
@@ -394,12 +415,16 @@ final class RelightRuntime {
     }
     private func geometryReady(epoch: UInt64, revision: UInt64) {
         guard versions.accepts(epoch), lifecycle == "running", exchange.read().depthRevision == revision else { return }
-        if geometryStatus != "valid" { geometryStatus = "valid"; event("onGeometryState") }
+        if geometryStatus != "valid" || geometryMessage != nil {
+            geometryStatus = "valid"; geometryMessage = nil; event("onGeometryState")
+        }
     }
     private func geometryFailed(epoch: UInt64, revision: UInt64, error: Error) {
         guard versions.accepts(epoch), lifecycle == "running", exchange.read().depthRevision == revision else { return }
         let status = self.status.calibrationSelected ? "failed" : "waitingCalibration"
-        if geometryStatus != status { geometryStatus = status; message = error.localizedDescription; event("onGeometryState") }
+        if geometryStatus != status || geometryMessage != error.localizedDescription {
+            geometryStatus = status; geometryMessage = error.localizedDescription; event("onGeometryState")
+        }
     }
     private func refreshFreshness() {
         guard lifecycle == "running", geometryStatus == "valid" else { return }

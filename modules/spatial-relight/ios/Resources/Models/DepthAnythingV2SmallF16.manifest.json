@@ -1,0 +1,26 @@
+{
+  "model_id": "apple/coreml-depth-anything-v2-small",
+  "source_revision": "cfef6f6f2a70783dedc0bfae40cecbc2052285d3",
+  "source_url": "https://huggingface.co/apple/coreml-depth-anything-v2-small",
+  "package_name": "DepthAnythingV2SmallF16.mlpackage",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/apple/coreml-depth-anything-v2-small/blob/cfef6f6f2a70783dedc0bfae40cecbc2052285d3/README.md",
+  "input": {
+    "name": "image",
+    "width": 518,
+    "height": 392,
+    "color": "RGB",
+    "normalization": "Official Apple ImageType and in-graph preprocessing, unmodified package"
+  },
+  "output": {
+    "depth": "ImageType GRAYSCALE_FLOAT16 518x392 relative affine disparity, not meters",
+    "confidence": null
+  },
+  "precision": "fp16",
+  "package_files": {
+    "Data/com.apple.CoreML/model.mlmodel": "44ac97a3efcfd52113183fb2862ff59cd0368e9ec2e30a90a54980dd11407042",
+    "Data/com.apple.CoreML/weights/weight.bin": "fa60d9b6a155734f59029ebb882fd54e549bfaee3539c1a9cbd2cbbab64a0fed",
+    "Manifest.json": "2883ae290c48fe916dc5ececac03a7d847fa277165a49ef5652fa1d2b9cb55f7"
+  },
+  "device_validation": "CPU + ANE requested; actual ANE placement, iPhone FPS and thermal behavior require device validation."
+}

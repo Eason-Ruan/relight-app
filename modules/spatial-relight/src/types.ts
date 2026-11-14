@@ -1,3 +1,4 @@
+export type DepthModel = 'daV2Small' | 'da3';
 export type RenderMode = 'camera' | 'relight' | 'depth' | 'normals';
 export type InteractionMode = 'calibrate' | 'light';
 export type Vec3 = Readonly<{ x: number; y: number; z: number }>;
@@ -31,6 +32,7 @@ export interface SessionState {
   lifecycle: 'created' | 'running' | 'suspended' | 'closed' | 'failed';
   previewReady: boolean;
   viewportRevision: number;
+  depthModel: DepthModel;
   modelState: 'loading' | 'ready' | 'failed';
   tracking: 'initializing' | 'normal' | 'limited' | 'relocalizing' | 'unavailable';
   mapping: 'notAvailable' | 'limited' | 'extending' | 'mapped';
@@ -40,6 +42,7 @@ export interface SessionState {
   canSave: boolean;
   message?: string;
   modelMessage?: string;
+  geometryMessage?: string;
   source?: string;
   requestId?: string;
 }
@@ -50,7 +53,7 @@ export interface Capabilities {
   supportedSpaces: LightDraft['space'][];
   supportedColorModes: LightDraft['colorMode'][];
   orientationSupported: boolean;
-  models: string[];
+  models: DepthModel[];
   renderModes: RenderMode[];
   computePolicy: string;
 }
@@ -59,6 +62,8 @@ export interface OpenSceneRequest {
   mode: 'ar' | 'image';
   sourceAssetId?: string;
   mapId?: string;
+  /** Omitted: native defaults to daV2Small for every new scene. */
+  depthModel?: DepthModel;
 }
 export interface CapturedSnapshot {
   schemaVersion: 1;
@@ -84,6 +89,7 @@ export interface SpatialRelightAdapter {
   openScene(options: OpenSceneRequest): Promise<SessionState>;
   startScene(context: SceneContext): Promise<SessionState>;
   getState(context: SceneContext): Promise<SessionState>;
+  setDepthModel(context: SceneContext, model: DepthModel): Promise<SessionState>;
   applyDraft(context: SceneContext, draftSeq: number, lights: LightDraft[]): Promise<{ status: 'applied' | 'superseded'; state: SessionState }>;
   selectCalibration(context: SceneContext, point: ViewportPoint, viewportRevision: number): Promise<SessionState>;
   placeOrMoveLight(context: SceneContext, lightId: string, point: ViewportPoint, viewportRevision: number): Promise<SessionState>;

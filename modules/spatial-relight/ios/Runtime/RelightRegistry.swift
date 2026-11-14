@@ -17,7 +17,7 @@ final class RelightRegistry {
     var capabilities: [String: Any] {
         ["arSupported": RelightRuntime.arSupported, "imageSupported": false, "maxLights": 1,
          "supportedSpaces": ["arWorld"], "supportedColorModes": ["rgb"], "orientationSupported": false,
-         "models": ["da3"], "renderModes": ["camera", "relight", "depth", "normals"],
+         "models": DepthModelKind.allCases.map(\.rawValue), "renderModes": ["camera", "relight", "depth", "normals"],
          "computePolicy": "cpuAndNeuralEngine"]
     }
     func getCapabilities() -> [String: Any] { capabilities }
@@ -31,6 +31,13 @@ final class RelightRegistry {
         guard mode == "ar", options["sourceAssetId"] == nil else {
             throw RelightError(code: "UNSUPPORTED_MODE", message: "This version supports live AR camera scenes only.")
         }
+        let depthModel: DepthModelKind
+        if let supplied = options["depthModel"] {
+            guard let value = supplied as? String, let parsed = DepthModelKind(rawValue: value) else {
+                throw RelightError(code: "UNSUPPORTED_DEPTH_MODEL", message: "depthModel must be daV2Small or da3.")
+            }
+            depthModel = parsed
+        } else { depthModel = .defaultModel }
         opening = true; defer { opening = false }
         let restored: LoadedScene?
         if let mapId = options["mapId"] as? String { restored = try await store.load(mapId: mapId) }
@@ -44,7 +51,7 @@ final class RelightRegistry {
         nextEpoch += 1
         let id = UUID().uuidString.lowercased()
         let runtime = try RelightRuntime(sessionId: id, sceneEpoch: nextEpoch, projectId: project,
-            resourceBundle: resourceBundle, store: store, restored: restored, eventSink: eventSink)
+            resourceBundle: resourceBundle, store: store, restored: restored, depthModel: depthModel, eventSink: eventSink)
         runtimes[id] = runtime
         return runtime.currentState()
     }

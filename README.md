@@ -16,7 +16,7 @@ pnpm ios
 ```
 
 需要固定 Node/pnpm、Xcode、MetalToolchain 和 CocoaPods；联网安装使用本机代理。
-模型不在 Git 中，models:fetch 校验并下载固定 Release。
+运行 `pnpm models:fetch` 获取并校验两个固定版本的深度模型。
 产品 App 首次原生生成、Pods 和配置见 [产品 README](LightStudioRN/README.md)。
 
 ```sh
@@ -44,14 +44,14 @@ pnpm app:export         # 产品 iOS JS/Hermes 导出，不是原生构建
 手机 SQLite v4，云 SQLite v2；云端已部署，真实 Apple 登录暂未启用。下文分批说明保留开发过程，最新状态以本次提交及交接说明为准。
 
 
-面向 iPhone、iOS 26+ 的 Expo / React Native 空间补光应用。React Native 负责界面与 MVVM 状态；本地 Expo 模块 `SpatialRelight` 负责 ARKit、DA3-Small Core ML 推理和 Metal 实时渲染。
+面向 iPhone、iOS 26+ 的 Expo / React Native 空间补光应用。React Native 负责界面与 MVVM 状态；本地 Expo 模块 `SpatialRelight` 负责 ARKit、Apple DA V2 Small / DA3-Small 的 Core ML 推理和 Metal 实时渲染。
 
 需求基线为飞书[《系统架构设计与开发节奏》](https://d5abb0zl2u.feishu.cn/wiki/VefNw02BgiwX7JkUr7kcaKwKn6f)的 **435 版**。原生能力迁移自 [Eason-Ruan/TypeGPU-relighting · e8ccdaa7](https://github.com/Eason-Ruan/TypeGPU-relighting/tree/e8ccdaa7)。本仓库独立安装、构建，不需要原仓库或其本地路径。
 
 ## 当前可用范围
 
 - 真机 AR 相机预览，竖屏 3:4、横屏 4:3；点击校准平面，再放置或移动一盏点光源。
-- DA3-Small 336×252 相对深度，经 AR 平面校准后重建世界空间表面；相机、补光、深度、法线四种预览。
+- 新场景默认 Apple DA V2 Small（518×392），可在同一场景切换 DA3-Small（336×252）。用选中的 AR 平面重建米制表面，在相机、补光、深度或法线视图中对比。
 - 灯高 0–3 m、强度 0–4 倍、任意六位 RGB 颜色及颜色预设。界面 sRGB 输入转换为线性 sRGB 后提交原生层。
 - 新建演示场景、保存本机 AR 地图/灯光/参考图、恢复最近存档；恢复需要在原场景重定位并重新校准。
 - 追踪、模型、几何、异步错误和不支持 AR 的设备状态展示；前后台暂停/恢复与退出资源清理。
@@ -71,7 +71,7 @@ pnpm app:export         # 产品 iOS JS/Hermes 导出，不是原生构建
 | Bundler | 2.6.9，见 `Gemfile.lock` |
 | CocoaPods / xcodeproj | 1.17.0 / 1.28.1，由 Bundler 管理 |
 | Apple 工具链 | macOS、支持 iOS 26 SDK 的 Xcode、已选择的 Xcode Command Line Tools、MetalToolchain |
-| 模型下载 | Python 3 标准库、GitHub CLI；账号须能访问本仓库的私有 Release |
+| 模型下载 | Python 3、curl、GitHub CLI；账号须能访问本仓库的私有 Release |
 
 首次配置 Xcode 时安装 Metal 编译组件；Pods 中的原生模块会编译 `.metal` 着色器：
 
@@ -87,14 +87,14 @@ gh auth status
 pnpm models:fetch
 rbenv exec gem install bundler -v 2.6.9
 rbenv exec bundle install
-rbenv exec bundle exec ruby tools/install_pods.rb --allow-cloud-additions
+pnpm pods
 ```
 
-`pnpm pods` 等价于 `rbenv exec bundle exec ruby tools/install_pods.rb`。`ios/Podfile` 默认从 Google 提供的 Maven Central 镜像获取固定版本的 React Native / Hermes 预编译包；内容与上游发布哈希一致。镜像 URL 参与 Podspec 校验值，因此 `Podfile.lock` 与默认镜像一同固定，CI 与本地均使用 `tools/install_pods.rb` 校验固定依赖。更换 `ENTERPRISE_REPOSITORY` 时需重新安装并审阅锁文件；日常安装无需设置环境变量。当前分支首次安装新增存储与身份 Pods 使用 `pnpm pods:cloud`，并审阅 Podfile.lock。
+`pnpm pods` 等价于 `rbenv exec bundle exec ruby tools/install_pods.rb`。`ios/Podfile` 默认从 Google 提供的 Maven Central 镜像获取固定版本的 React Native / Hermes 预编译包；内容与上游发布哈希一致。镜像 URL 参与 Podspec 校验值，因此 `Podfile.lock` 与默认镜像一同固定，CI 与本地均使用 `tools/install_pods.rb` 校验固定依赖。更换 `ENTERPRISE_REPOSITORY` 时需重新安装并审阅锁文件；日常安装无需设置环境变量。该分支的锁文件已包含存储与身份 Pods。
 
 Expo 58 的 `ExpoModulesCore` 预编译 Podspec 在两处嵌入当前仓库绝对路径，因此换目录后其普通 Podspec 校验值会变化。安装脚本仅允许这一项校验值随路径更新，并以去除当前根路径后的完整 JSON SHA256 核验该 Podspec；其余依赖图、版本、源和校验值必须与锁文件一致。脚本同时检查生成的锁文件和 `Pods/Manifest.lock` 一致，不恢复旧校验值来掩盖已安装状态。
 
-模型发布固定为本仓库 `Eason-Ruan/relight-app` 的 `models-da3-small-v1` / `DA3Small-336x252.mlpackage.zip`。`tools/model-release.json` 固定 ZIP 哈希，模型 manifest 固定包内全部文件哈希；模型权重不进入 Git。已有正确模型时下载脚本仅校验，已有不匹配模型时保留文件并报错。完整流程见[模型说明](modules/spatial-relight/ios/Resources/Models/MODEL.md)。
+Apple DA V2 Small 来自 Apple 在 Hugging Face 发布的 FP16 Core ML 包。DA3 的模型发布固定为本仓库 `Eason-Ruan/relight-app` 的 `models-da3-small-v1` / `DA3Small-336x252.mlpackage.zip`。`tools/model-release.json` 固定 ZIP 哈希，模型 manifest 固定包内全部文件哈希；模型权重不进入 Git。已有正确模型时下载脚本仅校验，已有不匹配模型时保留文件并报错。完整流程见[模型说明](modules/spatial-relight/ios/Resources/Models/MODEL.md)。
 
 ## 运行与构建
 
@@ -105,6 +105,8 @@ pnpm start
 ```
 
 另一个终端运行 `pnpm ios` 构建并打开 iOS 应用，或在 Xcode 打开 `ios/Relight.xcworkspace`，选择 `Relight` scheme 与目标设备。真机构建还需要配置 Apple 开发签名。
+
+在手机上比较补光时，打开根目录 `ios/Relight.xcworkspace`，用 `Relight` scheme 选择已连接的 iPhone 运行技术 Demo。进入「打开演示」，斜拍桌面或地面，使同一校准区域内的点有远近变化。选平面、放置一盏灯，在补光视图中切换 DA V2 → DA3 → DA V2；待新模型完成校准后比较同一物体的边缘。模型选择只对这次会话生效。
 
 仓库已包含 iOS 工程及受版本管理的原生测试宿主。修改 `app.config.ts` 或原生插件配置并重新生成时，需恢复测试 target/scheme，再安装 Pods；审阅生成的原生差异：
 
