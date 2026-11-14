@@ -125,7 +125,8 @@ export class PhotoPreviewSession {
       this.assertLive();
       if (result.status !== 'applied') throw new Error('照片灯光更新已过期，请重试');
       this.acknowledge(result.state, sentSeq);
-      this.appliedVersion = target; this.listeners.error('');
+      this.appliedVersion = target;
+      if (this.state?.modelState !== 'failed') this.listeners.error('');
       // A native gesture can update this.lights while the command is in flight.
       // It is retained and reapplied by the next iteration.
     }

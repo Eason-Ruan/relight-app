@@ -357,7 +357,7 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
 }
 
 function Control({ label, value, min, max, display, onChange }: { label: string; value: number; min: number; max: number; display: string; onChange(value: number): void }) {
-  return <View style={{ marginBottom: 14 }}><View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }}><Text style={{ color: ink, fontSize: 12 }}>{label}</Text><Text style={{ color: ink, fontSize: 15 }}>{display}</Text></View><Slider minimumValue={min} maximumValue={max} value={value} onValueChange={onChange} minimumTrackTintColor={lime} maximumTrackTintColor="#D8DED4" thumbTintColor={ink} /></View>;
+  return <View style={{ marginBottom: 14 }}><View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }}><Text style={{ color: ink, fontSize: 12 }}>{label}</Text><Text style={{ color: ink, fontSize: 15 }}>{display}</Text></View><Slider accessible accessibilityRole="adjustable" accessibilityValue={{min, max, now: value, text: display}} accessibilityLabel={label} minimumValue={min} maximumValue={max} value={value} onValueChange={onChange} onSlidingComplete={onChange} minimumTrackTintColor={lime} maximumTrackTintColor="#D8DED4" thumbTintColor={ink} /></View>;
 }
 
 function SheetButton({ title, onPress, secondary = false }: { title: string; onPress(): void; secondary?: boolean }) {

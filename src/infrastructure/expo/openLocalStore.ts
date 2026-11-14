@@ -36,12 +36,12 @@ export class ExpoFileStore implements FileStore {
   async importFile(uri: string,assetId: string) {
     validateId(assetId);
     if(!uri.startsWith('file://'))throw new BusinessError('INVALID_INPUT','Import requires a local picker file URI.');
-    const temporary=this.relative(assetId+'.pending'), final=this.relative(assetId+'.bin');
+    const temporary=this.relative(assetId+'.'+Crypto.randomUUID()+'.pending'), final=this.relative(assetId+'.bin');
+    if(final.exists)throw new BusinessError('INVALID_INPUT','Asset ID is already in use.');
     try {
-      if(final.exists||temporary.exists)throw new BusinessError('INVALID_INPUT','Asset ID is already in use.');
-      new File(uri).copy(temporary);
+      await new File(uri).copy(temporary);
       const info=await this.inspectFile(temporary);
-      temporary.move(final);
+      await temporary.move(final);
       return { locator: {kind:'relativePath' as const,relativePath:assetId+'.bin'},info:{...info,uri:final.uri} };
     } catch(error) {if(temporary.exists)temporary.delete();throw error;}
   }
@@ -51,15 +51,15 @@ export class ExpoFileStore implements FileStore {
   }
   async writeDownloaded(bytes:Uint8Array,assetId:string){
     validateId(assetId);if(bytes.byteLength>64*1024*1024)throw new BusinessError('INVALID_INPUT','当前云文件上限为 64 MiB。');
-    const temporary=this.relative(assetId+'.pending'),final=this.relative(assetId+'.bin');
+    const temporary=this.relative(assetId+'.'+Crypto.randomUUID()+'.pending'),final=this.relative(assetId+'.bin');
     if(final.exists){
       const previous=await this.inspectFile(final),hash=await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256,new Uint8Array(bytes));
       const digest=Array.from(new Uint8Array(hash)).map(x=>x.toString(16).padStart(2,'0')).join('');
       if(previous.byteSize!==bytes.byteLength||previous.sha256!==digest)throw new BusinessError('ASSET_UNAVAILABLE','Immutable file differs.');
       return {locator:{kind:'relativePath' as const,relativePath:assetId+'.bin'},info:previous};
     }
-    try{temporary.create({overwrite:false,intermediates:true});temporary.write(bytes);const info=await this.inspectFile(temporary);
-      temporary.move(final);return {locator:{kind:'relativePath' as const,relativePath:assetId+'.bin'},info:{...info,uri:final.uri}};
+    try{temporary.create({overwrite:false,intermediates:true});await temporary.write(bytes);const info=await this.inspectFile(temporary);
+      await temporary.move(final);return {locator:{kind:'relativePath' as const,relativePath:assetId+'.bin'},info:{...info,uri:final.uri}};
     }catch(error){if(temporary.exists)temporary.delete();throw error;}
   }
   async discard(locator: AssetLocatorDTO): Promise<void> {

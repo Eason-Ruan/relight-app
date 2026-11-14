@@ -2,6 +2,74 @@ import XCTest
 
 /// Release app acceptance: real Expo module/View and offline resources, no Metro or fake AR.
 final class EditorLifecycleUITests: XCTestCase {
+    /// Seed an image with tools/prepare_photo_ui_fixture.py before running this case.
+    func testPhotoProjectImportMultiLightSaveAndReopen() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["RELIGHT_PHOTO_UI_FIXTURE"] == "1" || environment["TEST_RUNNER_RELIGHT_PHOTO_UI_FIXTURE"] == "1" else {
+            throw XCTSkip("Seed tools/prepare_photo_ui_fixture.py and run with TEST_RUNNER_RELIGHT_PHOTO_UI_FIXTURE=1 to validate the real photo import flow.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launch()
+        let entry = app.buttons["选择照片并打开补光"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 30))
+        if !entry.isHittable {app.swipeDown()}
+        entry.tap()
+        let fixture = app.cells.matching(NSPredicate(format: "label CONTAINS %@", "relight-photo-ui-fixture")).firstMatch
+        if !fixture.waitForExistence(timeout: 4) {
+            let browse = app.buttons.matching(NSPredicate(format: "label IN %@", ["Browse", "浏览"])).firstMatch
+            if browse.exists {browse.tap()}
+            let local = app.cells.matching(NSPredicate(format: "label CONTAINS %@", "iPhone")).firstMatch
+            if local.waitForExistence(timeout: 5) {local.tap()}
+            let downloads = app.cells.matching(NSPredicate(format: "identifier IN %@", ["Downloads", "下载"])).firstMatch
+            if downloads.waitForExistence(timeout: 5) {downloads.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()}
+        }
+        XCTAssertTrue(fixture.waitForExistence(timeout: 10), app.debugDescription)
+        fixture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+        let preview = app.descendants(matching: .any).matching(identifier: "photo-relight-preview").firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 30), app.debugDescription)
+        func scrollControls(up: Bool) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: up ? 0.88 : 0.64))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: up ? 0.64 : 0.88))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<7 where !element.isHittable {scrollControls(up: true)}
+            XCTAssertTrue(element.isHittable, element.debugDescription)
+        }
+        for name in ["＋矩形面光", "＋点光", "＋聚光"] {app.buttons[name].tap()}
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "3 / 8 启用")).firstMatch.exists)
+        app.buttons["1 · 矩形面光"].tap()
+        let initialShot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); initialShot.name = "photo-demo-three-lights"; initialShot.lifetime = .keepAlways; add(initialShot)
+        let aim = app.buttons["选点瞄准"]
+        reveal(aim); aim.tap()
+        let angle = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "水平角度 °")).firstMatch
+        reveal(angle)
+        let angleLabel = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "水平角度 ° ·")).firstMatch
+        let before = angleLabel.label
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.45)).tap()
+        let aimed = XCTNSPredicateExpectation(predicate: NSPredicate {_,_ in angleLabel.label != before}, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [aimed], timeout: 15), .completed)
+        let distance = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "前后距离 / 原图短边")).firstMatch
+        for _ in 0..<7 where !distance.isHittable {scrollControls(up: false)}
+        reveal(distance)
+        distance.coordinate(withNormalizedOffset: CGVector(dx: 0.444, dy: 0.5)).press(forDuration: 0.05, thenDragTo: distance.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)))
+        let save = app.buttons["保存"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate {_,_ in save.isEnabled}, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 120), .completed)
+        save.tap()
+        XCTAssertTrue(app.staticTexts["已保存照片布光"].waitForExistence(timeout: 20))
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "photo-demo-multilight"; shot.lifetime = .keepAlways; add(shot)
+        app.buttons["返回"].tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 15))
+        let project = app.buttons["打开"].firstMatch
+        for _ in 0..<6 where !project.isHittable {app.swipeUp()}
+        XCTAssertTrue(project.exists, app.debugDescription)
+        project.tap()
+        XCTAssertTrue(preview.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "3 / 8 启用")).firstMatch.waitForExistence(timeout: 20))
+    }
     private func waitForPreview(_ app: XCUIApplication, landscape: Bool) {
         let preview = app.descendants(matching: .any).matching(identifier: "spatial-relight-preview").firstMatch
         let laidOut = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

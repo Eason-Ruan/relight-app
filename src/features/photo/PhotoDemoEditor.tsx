@@ -1,5 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, Alert, Pressable, ScrollView, Text, View} from 'react-native';
+import {ActivityIndicator, Alert, Pressable, ScrollView, Text, View, useWindowDimensions} from 'react-native';
 import type {LocalStore} from '../../infrastructure/storage/LocalStore';
 import {photoLightsFromSnapshot, type PhotoLight} from '../../integration/PhotoLighting';
 import {PhotoRelightPreview, type PhotoRelightPreviewHandle} from './PhotoRelightPreview';
@@ -11,6 +11,8 @@ export function PhotoDemoEditor({store, projectId, sourceAssetId, sourceUri, rev
   store: LocalStore; projectId: string; sourceAssetId: string; sourceUri: string; revisionId?: string; onBack(): void;
 }) {
   const preview = useRef<PhotoRelightPreviewHandle>(null);
+  const {height} = useWindowDimensions();
+  const previewHeight = Math.min(360, Math.max(160, height * 0.4));
   const [lights, setLights] = useState<PhotoLight[]>([]), [selectedId, setSelectedId] = useState<string | null>(null);
   const [head, setHead] = useState<string | null>(null), [ready, setReady] = useState(false), [loading, setLoading] = useState(true);
   const [dirty, setDirty] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
@@ -59,8 +61,8 @@ export function PhotoDemoEditor({store, projectId, sourceAssetId, sourceUri, rev
   if (loading) return <ActivityIndicator style={{flex: 1}} />;
   return <View style={{flex: 1, backgroundColor: '#F4F5EF'}}>
     <View style={{flexDirection: 'row', justifyContent: 'space-between', padding: 12, alignItems: 'center'}}><Button text="返回" onPress={back} /><Text style={{fontWeight: '700'}}>照片补光 · {dirty ? '未保存' : '已保存'}</Text><Button text={busy ? '保存中…' : '保存'} disabled={!ready || busy || enabled > 8} onPress={() => {void save();}} /></View>
-    <View style={{flex: 1, minHeight: 240}}><PhotoRelightPreview ref={preview} workspaceId={store.workspace.workspaceId} projectId={projectId} sourceAssetId={sourceAssetId} sourceUri={sourceUri} lights={lights} activeLightId={selectedId} interactionMode={busy ? 'none' : aim ? 'aim' : 'light'} renderMode={mode} onReadyChange={setReady} onLightsChange={value => {setLights(value); setDirty(true);}} /></View>
-    <ScrollView style={{flex: 1}} contentContainerStyle={{padding: 14, gap: 10}}>
+    <View style={{height: previewHeight, flexShrink: 0}}><PhotoRelightPreview ref={preview} workspaceId={store.workspace.workspaceId} projectId={projectId} sourceAssetId={sourceAssetId} sourceUri={sourceUri} lights={lights} activeLightId={selectedId} interactionMode={busy ? 'none' : aim ? 'aim' : 'light'} renderMode={mode} onReadyChange={setReady} onLightsChange={value => {setLights(value); setDirty(true);}} /></View>
+    <ScrollView testID="photo-editor-controls" style={{flex: 1}} contentContainerStyle={{padding: 14, gap: 10}}>
       <View style={{flexDirection: 'row', gap: 5}}>{(['camera', 'relight', 'depth', 'normals'] as const).map(value => <Button key={value} text={{camera: '原图', relight: '补光', depth: '深度', normals: '法线'}[value]} onPress={() => setMode(value)} active={mode === value} />)}</View>
       <Text style={{color: '#202A24'}}>{mode === 'camera' ? '原片 · 切换补光后调整灯位' : aim ? '点击照片上的目标调整朝向' : '点击或拖动预览可移动当前灯光'} · {enabled} / 8 启用</Text>
       {enabled > 8 ? <Text accessibilityRole="alert" style={{color: '#A24030'}}>旧方案超过 8 盏启用灯光，请关闭部分灯光后预览和保存。所有灯光均会保留。</Text> : null}
@@ -77,5 +79,5 @@ export function PhotoDemoEditor({store, projectId, sourceAssetId, sourceUri, rev
   </View>;
 }
 function Button({text, onPress, disabled = false, active = false}: {text: string; onPress(): void; disabled?: boolean; active?: boolean}) {
-  return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={{backgroundColor: active ? '#DDFB73' : '#E5EADF', padding: 10, borderRadius: 10, opacity: disabled ? 0.4 : 1}}><Text style={{color: '#202A24', fontSize: 12}}>{text}</Text></Pressable>;
+  return <Pressable accessibilityRole="button" accessibilityState={{disabled, selected: active}} disabled={disabled} onPress={onPress} style={{backgroundColor: active ? '#DDFB73' : '#E5EADF', padding: 10, borderRadius: 10, opacity: disabled ? 0.4 : 1}}><Text style={{color: '#202A24', fontSize: 12}}>{text}</Text></Pressable>;
 }
