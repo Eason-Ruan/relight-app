@@ -108,6 +108,8 @@ pnpm start
 
 在手机上比较补光时，打开根目录 `ios/Relight.xcworkspace`，用 `Relight` scheme 选择已连接的 iPhone 运行技术 Demo。进入「打开演示」，斜拍桌面或地面，使同一校准区域内的点有远近变化。选平面、放置一盏灯，在补光视图中切换 DA V2 → DA3 → DA V2；待新模型完成校准后比较同一物体的边缘。模型选择只对这次会话生效。
 
+根目录技术 Demo 默认使用本机模式，可在 `Signing & Capabilities` 选择自己的 Personal Team 签名。要在该 Demo 联调云端 Apple 登录，先设置 `EXPO_PUBLIC_API_URL`，再按下方流程重新生成技术 Demo 的 iOS 工程，并选择支持 Sign in with Apple 的开发团队。产品 `LightStudioRN` 单独配置 Apple 登录。
+
 仓库已包含 iOS 工程及受版本管理的原生测试宿主。修改 `app.config.ts` 或原生插件配置并重新生成时，需恢复测试 target/scheme，再安装 Pods；审阅生成的原生差异：
 
 ```sh

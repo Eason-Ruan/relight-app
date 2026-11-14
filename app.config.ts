@@ -10,7 +10,7 @@ const config: ExpoConfig = {
   ios: {
     bundleIdentifier: 'com.easonruan.relightapp',
     supportsTablet: false,
-    usesAppleSignIn: true,
+    usesAppleSignIn: Boolean(process.env.EXPO_PUBLIC_API_URL?.trim()),
     infoPlist: {
       NSCameraUsageDescription: '用于空间定位、深度推理与实时虚拟补光。',
       UIRequiresFullScreen: true
@@ -18,6 +18,7 @@ const config: ExpoConfig = {
   },
   plugins: [
     'expo-dev-client',
+    './tools/withDemoSigning.cjs',
     'expo-apple-authentication',
     'expo-secure-store',
     ['expo-build-properties', { ios: { deploymentTarget: '26.0' } }]
