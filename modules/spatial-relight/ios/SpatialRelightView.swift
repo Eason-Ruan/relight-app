@@ -1,3 +1,4 @@
+import ARKit
 import ExpoModulesCore
 import MetalKit
 import UIKit
@@ -7,6 +8,7 @@ public final class SpatialRelightView: ExpoView {
     let onPreviewReady = EventDispatcher()
     let onViewError = EventDispatcher()
     private let metalView = MTKView(frame: .zero)
+    private var planeCoaching: ARCoachingOverlayView?
     private var runtime: RelightRuntime?
     private var renderMode = "relight"
     var interactionMode = "calibrate"
@@ -25,17 +27,43 @@ public final class SpatialRelightView: ExpoView {
     func bind(_ next: RelightRuntime) throws {
         if runtime !== next {
             runtime?.detach(metalView)
+            removePlaneCoaching()
             runtime = next
             lastReadyRevision = 0
         }
         if window != nil { try next.attach(metalView) }
         try next.setRenderMode(renderMode)
+        updatePlaneCoaching()
         setNeedsLayout()
     }
 
     func setRenderMode(_ mode: String) {
         renderMode = mode
         do { try runtime?.setRenderMode(mode) } catch { report(error) }
+        updatePlaneCoaching()
+    }
+
+    private func updatePlaneCoaching() {
+        guard renderMode == "calibration", let runtime, window != nil,
+              ARWorldTrackingConfiguration.isSupported else {
+            removePlaneCoaching()
+            return
+        }
+        guard planeCoaching == nil else { return }
+        let overlay = ARCoachingOverlayView(frame: bounds)
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        overlay.isUserInteractionEnabled = false
+        overlay.goal = .anyPlane
+        overlay.activatesAutomatically = true
+        runtime.connectPlaneCoaching(overlay)
+        addSubview(overlay)
+        planeCoaching = overlay
+    }
+
+    private func removePlaneCoaching() {
+        planeCoaching?.session = nil
+        planeCoaching?.removeFromSuperview()
+        planeCoaching = nil
     }
 
     public override func didMoveToWindow() {
@@ -47,6 +75,7 @@ public final class SpatialRelightView: ExpoView {
         } else {
             do { try runtime?.attach(metalView); setNeedsLayout() } catch { report(error) }
         }
+        updatePlaneCoaching()
     }
 
     public override func layoutSubviews() {

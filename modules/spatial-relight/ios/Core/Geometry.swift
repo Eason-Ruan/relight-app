@@ -389,3 +389,70 @@ enum Geometry {
         sorted[min(sorted.count - 1, max(0, Int(Float(sorted.count - 1) * fraction)))]
     }
 }
+
+/// ARKit supplies a convex boundary in plane-local X/Z coordinates.
+enum CalibrationFootprint {
+    static let halfExtent: Float = 0.18
+    static let tapTolerance: Float = 0.08
+
+    /// Intersect the inward half-planes where an axis-aligned square fits.
+    static func selectableCenters(in boundary: [SIMD2<Float>]) -> [SIMD2<Float>] {
+        guard boundary.count >= 3 else { return [] }
+        var signedArea: Float = 0
+        var previous = boundary.last!
+        for point in boundary {
+            signedArea += previous.x * point.y - previous.y * point.x
+            previous = point
+        }
+        guard abs(signedArea) > 0.000001 else { return [] }
+        let winding: Float = signedArea > 0 ? 1 : -1
+        var result = boundary
+        var start = boundary.last!
+        for end in boundary {
+            let edge = end - start
+            let inward = SIMD2(-edge.y, edge.x) * winding
+            let offset = halfExtent * (abs(inward.x) + abs(inward.y))
+            defer { start = end }
+            guard let last = result.last else { return [] }
+            var clipped = [SIMD2<Float>]()
+            var a = last
+            var da = simd_dot(inward, a - start) - offset
+            for b in result {
+                let db = simd_dot(inward, b - start) - offset
+                if (da < 0) != (db < 0) {
+                    clipped.append(a + (b - a) * (da / (da - db)))
+                }
+                if db >= 0 { clipped.append(b) }
+                a = b
+                da = db
+            }
+            result = clipped
+        }
+        return result
+    }
+
+    static func center(near tap: SIMD2<Float>, in region: [SIMD2<Float>]) -> SIMD2<Float>? {
+        guard var a = region.last else { return nil }
+        var twiceArea: Float = 0
+        var positive = false
+        var negative = false
+        var closest = a
+        var best = Float.infinity
+        for b in region {
+            twiceArea += a.x * b.y - a.y * b.x
+            let edge = b - a
+            let delta = tap - a
+            let side = edge.x * delta.y - edge.y * delta.x
+            positive = positive || side > 0
+            negative = negative || side < 0
+            let lengthSquared = simd_length_squared(edge)
+            let t = lengthSquared > 0 ? min(1, max(0, simd_dot(delta, edge) / lengthSquared)) : 0
+            let point = a + t * edge
+            let distance = simd_distance_squared(tap, point)
+            if distance < best { closest = point; best = distance }
+            a = b
+        }
+        if abs(twiceArea) > 0.0000001 && !(positive && negative) { return tap }
+        return best <= tapTolerance * tapTolerance ? closest : nil
+    }
+}

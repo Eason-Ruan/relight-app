@@ -139,6 +139,10 @@ final class RelightRuntime {
     }
     func getState(_ context: [String: Any]) throws -> [String: Any] { _ = try validate(context); return currentState() }
 
+    func connectPlaneCoaching(_ overlay: ARCoachingOverlayView) {
+        coordinator.connectCoaching(overlay)
+    }
+
     func attach(_ view: MTKView) throws {
         guard !versions.closed else { throw RelightError(code: "SESSION_CLOSED", message: "This scene is closed.") }
         if attachedView === view { return }

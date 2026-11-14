@@ -32,6 +32,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
     private var indexCount = 0
     private var meshKey: MeshKey?
     private var previousDisplayTime: TimeInterval?
+    private let selectableLayer = CAShapeLayer()
     private let planesLayer = CAShapeLayer()
     private let patchLayer = CAShapeLayer()
     private let lampMarker = CAShapeLayer()
@@ -148,10 +149,11 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         lampMarker.removeFromSuperlayer()
         lampMarker.contentsScale = view.contentScaleFactor
         lampMarker.isHidden = true
-        for (layer, color) in [(planesLayer, UIColor.systemCyan), (patchLayer, UIColor.systemYellow)] {
-            layer.fillColor = color.withAlphaComponent(0.13).cgColor
+        for (layer, color) in [(planesLayer, UIColor.systemCyan), (selectableLayer, UIColor.systemGreen), (patchLayer, UIColor.systemYellow)] {
+            layer.fillColor = color.withAlphaComponent(layer === selectableLayer ? 0.32 : 0.13).cgColor
             layer.strokeColor = color.cgColor
-            layer.lineWidth = 2
+            layer.lineWidth = layer === planesLayer ? 2 : 3
+            layer.lineDashPattern = layer === planesLayer ? [6, 3] : nil
             view.layer.addSublayer(layer)
         }
         view.layer.addSublayer(lampMarker)
@@ -165,7 +167,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         view.isPaused = true
         lampMarker.removeFromSuperlayer()
         lampMarker.isHidden = true
-        planesLayer.removeFromSuperlayer(); patchLayer.removeFromSuperlayer()
+        for layer in [planesLayer, selectableLayer, patchLayer] { layer.removeFromSuperlayer() }
         attachedView = nil
         lifecycleLock.lock()
         lifecycleGeneration &+= 1
@@ -177,7 +179,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         suspended = true
         lifecycleGeneration &+= 1
         lifecycleLock.unlock()
-        planesLayer.path = nil; patchLayer.path = nil
+        clearCalibration()
         attachedView?.isPaused = true
         lampMarker.isHidden = true
     }
@@ -236,13 +238,13 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         previousDisplayTime = now
         let state = exchange.read()
         guard let frame = state.frame else {
-            planesLayer.path = nil; patchLayer.path = nil; lampMarker.isHidden = true
+            clearCalibration(); lampMarker.isHidden = true
             return
         }
         if state.mode == .calibration && frame.trackingNormal && frame.geometry.epoch == state.epoch {
             showCalibration(frame, in: view.bounds)
         } else if planesLayer.path != nil || patchLayer.path != nil {
-            planesLayer.path = nil; patchLayer.path = nil
+            clearCalibration()
         }
         let cpu = profiler.begin(.renderCPU, frame: frame.geometry)
         defer { profiler.end(cpu) }
@@ -469,6 +471,10 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         } catch { delivery.callback(.failure(error)) }
     }
 
+    @MainActor private func clearCalibration() {
+        for layer in [planesLayer, selectableLayer, patchLayer] { layer.path = nil }
+    }
+
     @MainActor private func showCalibration(_ frame: FramePacket, in bounds: CGRect) {
         let matrix = frame.projection * simd_inverse(frame.geometry.cameraToWorld)
         func outline(_ polygons: [[SIMD3<Float>]]) -> CGPath {
@@ -497,7 +503,8 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        planesLayer.frame = bounds; patchLayer.frame = bounds
+        for layer in [planesLayer, selectableLayer, patchLayer] { layer.frame = bounds }
+        selectableLayer.path = outline(frame.selectableOutlines)
         planesLayer.path = outline(frame.planeOutlines)
         if let patch = frame.calibration {
             let u = patch.tangent * patch.halfExtent, v = patch.bitangent * patch.halfExtent

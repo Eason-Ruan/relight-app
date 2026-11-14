@@ -69,7 +69,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
         {session?.message && <Text style={styles.status}>{session.message}</Text>}
         {panel === '校准' && <View style={styles.card}>
           <Text style={styles.sectionTitle}>校准可视化</Text>
-          <Text style={styles.helper}>蓝色轮廓是已识别的平面。斜拍并点击平面内部，黄色方框标出用于校准的 36 × 36 厘米区域。</Text>
+          <Text style={styles.helper}>斜拍桌边或地面的纹理，缓慢左右移动手机。青色虚线是已识别的边界；绿色区域内可以点选，选中后会出现黄色校准框。</Text>
           <Text style={styles.label}>{!session?.calibrationSelected ? '等待选择平面' : session.geometryStatus === 'valid' ? '当前深度已校准，可用于补光' : '已选择区域，等待有效深度'}</Text>
         </View>}
         {panel === '对比' && <View style={styles.card}>
@@ -87,7 +87,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
             <Button label="① 校准平面" selected={state.interactionMode === 'calibrate'} onPress={() => viewModel.setInteractionMode('calibrate')} disabled={session?.lifecycle !== 'running' || state.busy} />
             <Button label="② 放置 / 移动灯" selected={state.interactionMode === 'light'} onPress={() => viewModel.setInteractionMode('light')} disabled={session?.lifecycle !== 'running' || !session.calibrationSelected || state.busy} />
           </View>
-          <Text testID="editor-placement-help" style={styles.helper}>先选择可识别的平面，再点击放灯。再次点击可移动现有灯光。</Text>
+          <Text testID="editor-placement-help" style={styles.helper}>{showCalibrationPanel ? '打开底部「校准」查看可点选的绿色区域。选好后，回到这里点「放置 / 移动灯」。' : '先选择可识别的平面，再点击放灯。再次点击可移动现有灯光。'}</Text>
         </View>}
         {panel === '灯光' && <View style={styles.card}>
           <Text style={styles.sectionTitle}>灯光</Text>

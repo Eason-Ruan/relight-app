@@ -29,6 +29,7 @@ struct FramePacket: @unchecked Sendable {
     let projection: simd_float4x4
     let trackingNormal: Bool
     let calibration: CalibrationPatch?
+    var selectableOutlines: [[SIMD3<Float>]] = []
     var planeOutlines: [[SIMD3<Float>]] = []
 }
 

@@ -33,6 +33,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     private var minimumFrameTime: TimeInterval = 0
     private var stableSince: TimeInterval?
     private var selectedPlane: UUID?
+    private var footprintCache: [UUID: (boundary: [SIMD2<Float>], centers: [SIMD2<Float>])] = [:]
     private var calibrationAnchorID: UUID?
     private var selectedLocalPoint = SIMD3<Float>.zero
     private var patch: CalibrationPatch?
@@ -50,6 +51,10 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         self.profiler = profiler; self.exchange = exchange; self.onFrame = onFrame
         self.onStatus = onStatus; self.onMessage = onMessage; self.onLight = onLight; self.onError = onError
         super.init(); session.delegate = self; session.delegateQueue = queue
+    }
+
+    @MainActor func connectCoaching(_ overlay: ARCoachingOverlayView) {
+        overlay.session = session
     }
 
     private func perform<T>(_ body: @escaping () throws -> T) async throws -> T {
@@ -75,6 +80,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         try await perform {
             guard !self.isClosed else { throw RelightError(code: "SESSION_CLOSED", message: "This scene is closed.") }
             self.epoch = epoch; self.isPaused = false; self.patch = nil; self.selectedPlane = nil
+            self.footprintCache.removeAll()
             self.calibrationAnchorID = nil; self.lampAnchor = nil; self.stableSince = nil; self.lastStatusTime = 0
             self.minimumFrameTime = ProcessInfo.processInfo.systemUptime
             self.restoreStart = map == nil ? nil : self.minimumFrameTime
@@ -128,19 +134,19 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             guard self.restoreStart == nil, !self.restoreTimedOut, let frame = self.session.currentFrame,
                   case .normal = frame.camera.trackingState, let stable = self.stableSince,
                   frame.timestamp - stable >= 0.5 else {
-                throw RelightError(code: "TRACKING_NOT_READY", message: "Scan slowly and wait for stable tracking before calibration.")
+                throw RelightError(code: "TRACKING_NOT_READY", message: "请缓慢横移手机，等追踪稳定后再点击。")
             }
             guard let hit = self.raycast(point), let plane = hit.anchor as? ARPlaneAnchor else {
-                throw RelightError(code: "NO_PLANE", message: "Select the center of a recognized, unobstructed plane.")
+                throw RelightError(code: "NO_PLANE", message: "没有点到已识别的平面。请对准桌边或地面纹理，缓慢左右移动手机。")
             }
             let local = simd_inverse(plane.transform) * hit.worldTransform.columns.3
-            let radius: Float = 0.18
-            let corners = [SIMD2(local.x-radius, local.z-radius), SIMD2(local.x+radius, local.z-radius),
-                           SIMD2(local.x-radius, local.z+radius), SIMD2(local.x+radius, local.z+radius)]
-            guard !plane.geometry.vertices.isEmpty, corners.allSatisfy({ self.contains($0, geometry: plane.geometry) }) else {
-                throw RelightError(code: "CALIBRATION_PATCH_TOO_SMALL", message: "Choose an unobstructed area at least 36 cm wide inside a recognized plane.")
+            let footprint = self.footprint(for: plane)
+            let tap = SIMD2(local.x, local.z)
+            guard let center = CalibrationFootprint.center(near: tap, in: footprint.centers) else {
+                throw RelightError(code: "CALIBRATION_PATCH_TOO_SMALL", message: "请点平面靠内的位置；如果可见范围较小，请沿平面缓慢横移，扫出能放下 36 厘米方框的区域。")
             }
-            self.selectedPlane = plane.identifier; self.selectedLocalPoint = SIMD3(local.x, local.y, local.z)
+            self.selectedPlane = plane.identifier
+            self.selectedLocalPoint = SIMD3(center.x, local.y, center.y)
             self.updatePatch(plane)
             // ARKit may merge/remove a detected plane while its physical surface is still present.
             // Track the validated patch in its own anchor at the tapped point.
@@ -231,16 +237,12 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             allowing: .existingPlaneGeometry, alignment: .any)
         return session.raycast(query).first
     }
-    private func contains(_ point: SIMD2<Float>, geometry: ARPlaneGeometry) -> Bool {
-        let boundary = geometry.boundaryVertices
-        guard boundary.count >= 3 else { return false }
-        var inside = false, j = boundary.count - 1
-        for i in 0..<boundary.count {
-            let a = boundary[i], b = boundary[j]
-            if (a.z > point.y) != (b.z > point.y), point.x < (b.x-a.x) * (point.y-a.z) / (b.z-a.z) + a.x { inside.toggle() }
-            j = i
-        }
-        return inside
+    private func footprint(for plane: ARPlaneAnchor) -> (boundary: [SIMD2<Float>], centers: [SIMD2<Float>]) {
+        let boundary = plane.geometry.boundaryVertices.map { SIMD2($0.x, $0.z) }
+        if let cached = footprintCache[plane.identifier], cached.boundary == boundary { return cached }
+        let footprint = (boundary, CalibrationFootprint.selectableCenters(in: boundary))
+        footprintCache[plane.identifier] = footprint
+        return footprint
     }
     private func updatePatch(_ plane: ARPlaneAnchor) {
         var transform = plane.transform
@@ -252,7 +254,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         let x = transform.columns.0, y = transform.columns.1, z = transform.columns.2
         patch = CalibrationPatch(anchorID: id, center: SIMD3(world.x, world.y, world.z),
             normal: simd_normalize(SIMD3(y.x,y.y,y.z)), tangent: simd_normalize(SIMD3(x.x,x.y,x.z)),
-            bitangent: simd_normalize(SIMD3(z.x,z.y,z.z)), halfExtent: 0.18)
+            bitangent: simd_normalize(SIMD3(z.x,z.y,z.z)), halfExtent: CalibrationFootprint.halfExtent)
     }
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         guard !isPaused, !isClosed, frame.timestamp >= minimumFrameTime else { return }
@@ -298,11 +300,15 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             displayTransform: frame.displayTransform(for: orientation, viewportSize: viewport), projection: projection,
             trackingNormal: normal && restoreStart == nil && !restoreTimedOut, calibration: patch)
         if exchange.read().mode == .calibration {
-            packet.planeOutlines = frame.anchors.compactMap { anchor in
-                guard let plane = anchor as? ARPlaneAnchor else { return nil }
-                return plane.geometry.boundaryVertices.map { vertex in
-                    let world = plane.transform * SIMD4(vertex, 1)
-                    return SIMD3(world.x, world.y, world.z)
+            for case let plane as ARPlaneAnchor in frame.anchors {
+                let footprint = footprint(for: plane)
+                func worldPoint(_ local: SIMD2<Float>) -> SIMD3<Float> {
+                    let p = plane.transform * SIMD4(local.x, 0, local.y, 1)
+                    return SIMD3(p.x, p.y, p.z)
+                }
+                packet.planeOutlines.append(footprint.boundary.map(worldPoint))
+                if !footprint.centers.isEmpty {
+                    packet.selectableOutlines.append(footprint.centers.map(worldPoint))
                 }
             }
         }
@@ -337,6 +343,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     }
     func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
         guard !isPaused, !isClosed else { return }
+        for anchor in anchors { footprintCache.removeValue(forKey: anchor.identifier) }
         if anchors.contains(where: { $0.identifier == selectedPlane }) { selectedPlane = nil }
         if anchors.contains(where: { $0.identifier == calibrationAnchorID }) { calibrationAnchorID = nil }
         if patch != nil, selectedPlane == nil, calibrationAnchorID == nil {
