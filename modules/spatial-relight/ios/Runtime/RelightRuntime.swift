@@ -1,6 +1,8 @@
 import ARKit
 import AVFoundation
 import Foundation
+import ImageIO
+import CryptoKit
 import MetalKit
 import UIKit
 
@@ -10,6 +12,15 @@ final class RelightRuntime {
     typealias EventSink = (String, [String: Any]) -> Void
     let sessionId: String
     let projectId: String
+    let sceneMode: String
+    let sourceAssetId: String?
+    private var sourceImage: CVPixelBuffer?
+    private let imageDepthCache: ImageDepthCache
+    private var imageCacheKeys: [DepthModelKind:ImageDepthCache.Key] = [:]
+    private var imageFrame: FramePacket?
+    private var lastMetricTime: TimeInterval = 0
+    private var metricMinimumTimestamp = ProcessInfo.processInfo.systemUptime
+    private var metricIntervals: [Double] = []
     private(set) var versions: RuntimeVersions
     private let exchange = FrameExchange()
     private let profiler = PipelineProfiler()
@@ -30,8 +41,7 @@ final class RelightRuntime {
     private var status = SessionStatus()
     private var geometryStatus = "waitingCalibration"
     private var geometryMessage: String?
-    private var lightId: String?
-    private var publishedLight: LightState?
+    private var publishedLights: [LightState] = []
     private var viewportRevision: UInt64 = 0
     private var viewport = CGSize.zero
     private var viewportOrientation: UIInterfaceOrientation = .unknown
@@ -46,22 +56,38 @@ final class RelightRuntime {
     var onPreviewReady: (([String: Any]) -> Void)?
 
     init(sessionId: String, sceneEpoch: UInt64, projectId: String, resourceBundle: Bundle,
-         store: SceneStore, restored: LoadedScene?, depthModel: DepthModelKind = .defaultModel, eventSink: @escaping EventSink) throws {
+         store: SceneStore, restored: LoadedScene?, mode: String = "ar", sourceAssetId: String? = nil, image: CVPixelBuffer? = nil, imageIdentity: String? = nil, imageDepthCache: ImageDepthCache = ImageDepthCache(), depthModel: DepthModelKind = .defaultModel, eventSink: @escaping EventSink) throws {
+        if mode == "image", image == nil || sourceAssetId?.isEmpty != false {throw RelightError(code:"INVALID_SOURCE",message:"Image scenes require decoded pixels and a sourceAssetId.")}
+        self.imageDepthCache=imageDepthCache
+        self.sceneMode = mode; self.sourceAssetId = sourceAssetId; self.sourceImage = image
         self.depthModel = depthModel
         self.sessionId = sessionId; self.projectId = projectId
         versions = RuntimeVersions(sessionId: sessionId, sceneEpoch: sceneEpoch)
         self.store = store; self.restore = restored; self.eventSink = eventSink
-        if let restored { lightId = restored.lightId; publishedLight = restored.light; exchange.update { $0.light = restored.light } }
+        if mode == "image" {geometryStatus="stale"}
+        publishedLights = restored?.lights ?? []
+        exchange.update { $0.lights = publishedLights; $0.imageMode = mode == "image" }
+        if mode == "image",let sourceAssetId,let imageIdentity,let root=resourceBundle.resourceURL {
+            for model in DepthModelKind.allCases {
+                let names=[root.appendingPathComponent(model.resourceName+".manifest.json"),root.appendingPathComponent("Models/"+model.resourceName+".manifest.json")]
+                if let data=names.compactMap({try? Data(contentsOf:$0)}).first {
+                    let fingerprint=SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()
+                    imageCacheKeys[model]=ImageDepthCache.Key(sourceAssetId:sourceAssetId,sourceIdentity:imageIdentity,modelFingerprint:fingerprint)
+                }
+            }
+        }
         let exchange = self.exchange, profiler = self.profiler
         renderer = try RelightRenderer(exchange: exchange, resourceBundle: resourceBundle, profiler: profiler,
-            onMetrics: { _ in })
+            onMetrics: { [weak self] value in Task { @MainActor [weak self] in self?.metricsChanged(value) } })
+        let isImage = mode == "image"
         engine = DA3Engine(model: depthModel, preprocessor: renderer, resourceBundle: resourceBundle, profiler: profiler,
             onRawDepth: { [weak self] frame, raw, version, milliseconds, revision in
                 let state = exchange.read()
                 guard state.epoch == frame.geometry.epoch, state.depthRevision == revision, state.lightingEnabled else { return }
                 do {
-                    let snapshot = try Geometry.makeSnapshot(frame: frame, raw: raw, modelVersion: version,
-                        inferenceMilliseconds: milliseconds, profiler: profiler)
+                    let snapshot = try isImage
+                        ? ImageGeometry.makeSnapshot(frame: frame, raw: raw, modelVersion: version, inferenceMilliseconds: milliseconds)
+                        : Geometry.makeSnapshot(frame: frame, raw: raw, modelVersion: version, inferenceMilliseconds: milliseconds, profiler: profiler)
                     var accepted = false
                     exchange.update {
                         guard $0.epoch == snapshot.source.epoch, $0.depthRevision == revision, $0.lightingEnabled else { return }
@@ -77,11 +103,11 @@ final class RelightRuntime {
                 }
             }, onStatus: { [weak self] token, status in Task { @MainActor [weak self] in self?.modelChanged(status, selection: token) } })
         let engine = self.engine
-        coordinator = SessionCoordinator(exchange: exchange, profiler: profiler, onFrame: { engine?.submit($0) },
+        if mode == "ar" { coordinator = SessionCoordinator(exchange: exchange, profiler: profiler, onFrame: { engine?.submit($0) },
             onStatus: { [weak self] status in Task { @MainActor [weak self] in self?.sessionChanged(status) } },
             onMessage: { [weak self] epoch, text in Task { @MainActor [weak self] in self?.sessionMessage(epoch: epoch, text: text) } },
             onLight: { [weak self] epoch, light in Task { @MainActor [weak self] in self?.anchorChanged(epoch: epoch, light: light) } },
-            onError: { [weak self] epoch, error in Task { @MainActor [weak self] in self?.sessionError(epoch: epoch, error: error) } })
+            onError: { [weak self] epoch, error in Task { @MainActor [weak self] in self?.sessionError(epoch: epoch, error: error) } }) }
         thermalObserver = NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification,
             object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in self?.engine?.setThermalState(ProcessInfo.processInfo.thermalState) }
@@ -109,15 +135,18 @@ final class RelightRuntime {
     private func ensureEpoch(_ epoch: UInt64) throws {
         guard versions.accepts(epoch) else { throw RelightError(code: "STALE_OPERATION", message: "The scene changed while this operation was running.") }
     }
-    private func event(_ name: String = "onStateChanged", source: String = "system", requestId: String? = nil) {
-        versions.commit()
+    private func event(_ name: String = "onStateChanged", source: String = "system", requestId: String? = nil, documentChanged: Bool = false) {
+        versions.commit(documentChanged: documentChanged)
         var value = currentState(); value["source"] = source
         if let requestId { value["requestId"] = requestId }
         eventSink(name, value)
     }
     func emitError(_ error: Error, context: [String: Any]? = nil) {
+        guard !versions.closed else { return }
+        versions.commit(documentChanged: false)
         let native = error as? RelightError ?? RelightError(code: "NATIVE_ERROR", message: error.localizedDescription)
         var payload = native.dictionary; payload["sessionId"] = sessionId; payload["sceneEpoch"] = versions.sceneEpoch
+        payload["eventSeq"] = versions.eventSeq; payload["stateRevision"] = versions.stateRevision; payload["appliedDraftSeq"] = versions.appliedDraftSeq
         if let request = context?["requestId"] as? String { payload["requestId"] = request }
         eventSink("onError", payload)
     }
@@ -125,22 +154,25 @@ final class RelightRuntime {
         ["sessionId": sessionId, "sceneEpoch": versions.sceneEpoch, "requestId": UUID().uuidString]
     }
     func currentState() -> [String: Any] {
-        let lights = publishedLight.flatMap { light in lightId.map { light.snapshot(lightId: $0).dictionary } }.map { [$0] } ?? []
+        let lights = publishedLights.map { $0.snapshot(lightId: $0.lightId).dictionary }
         var value: [String: Any] = ["sessionId": sessionId, "sceneEpoch": versions.sceneEpoch,
-            "eventSeq": versions.eventSeq, "stateRevision": versions.stateRevision, "appliedDraftSeq": versions.appliedDraftSeq,
+            "mode": sceneMode, "eventSeq": versions.eventSeq, "stateRevision": versions.stateRevision, "appliedDraftSeq": versions.appliedDraftSeq,
             "lifecycle": lifecycle, "previewReady": previewReady, "viewportRevision": viewportRevision,
-            "depthModel": depthModel.rawValue, "modelState": modelState, "tracking": status.tracking, "mapping": status.mapping,
+            "depthModel": depthModel.rawValue, "modelState": modelState, "tracking": sceneMode == "image" ? "notApplicable" : status.tracking, "mapping": sceneMode == "image" ? "notApplicable" : status.mapping,
             "calibrationSelected": status.calibrationSelected, "geometryStatus": geometryStatus,
-            "lights": lights, "canSave": lifecycle == "running" && status.canSave && publishedLight != nil && !closing]
+            "lights": lights, "canSave": lifecycle == "running" && (sceneMode == "image" || status.canSave) && !closing]
+        if let sourceAssetId { value["sourceAssetId"] = sourceAssetId }
         if let message { value["message"] = message }
         if let modelMessage { value["modelMessage"] = modelMessage }
         if let geometryMessage { value["geometryMessage"] = geometryMessage }
         return value
     }
+    func pipelineSamples() -> [PipelineSample] { profiler.snapshot() }
+
     func getState(_ context: [String: Any]) throws -> [String: Any] { _ = try validate(context); return currentState() }
 
     func connectPlaneCoaching(_ overlay: ARCoachingOverlayView) {
-        coordinator.connectCoaching(overlay)
+        coordinator?.connectCoaching(overlay)
     }
 
     func attach(_ view: MTKView) throws {
@@ -173,11 +205,12 @@ final class RelightRuntime {
         }
         if viewport != size || viewportOrientation != orientation {
             let epoch = versions.processingEpoch
-            try await coordinator.setViewport(size, orientation: orientation); try ensureEpoch(epoch)
+            if sceneMode == "ar" { try await coordinator.setViewport(size, orientation: orientation); try ensureEpoch(epoch) }
             if let owner, attachedView !== owner {
                 throw RelightError(code: "STALE_VIEWPORT", message: "This view no longer owns the native preview.")
             }
             viewport = size; viewportOrientation = orientation; viewportRevision += 1
+            if sceneMode == "image" { updateImageFrame(epoch: epoch) }
             previewReady = attachedView != nil
             event()
             if previewReady { onPreviewReady?(currentState()) }
@@ -205,7 +238,7 @@ final class RelightRuntime {
         if selected == depthModel, modelState != "failed" { return currentState() }
         depthModel = selected; modelGeneration += 1
         modelState = "loading"; modelMessage = nil; geometryMessage = nil
-        geometryStatus = status.calibrationSelected ? "stale" : "waitingCalibration"
+        geometryStatus = sceneMode == "image" || status.calibrationSelected ? "stale" : "waitingCalibration"
         var revision: UInt64 = 0
         exchange.update { $0.depth = nil; $0.depthRevision += 1; revision = $0.depthRevision }
         engine.setModel(selected, generation: modelGeneration, consumerRevision: revision)
@@ -219,6 +252,15 @@ final class RelightRuntime {
         try versions.validate(command)
         if lifecycle == "running" { return currentState() }
         guard lifecycle == "created" else { throw RelightError(code: "INVALID_LIFECYCLE", message: "Use resumeScene for a suspended scene.") }
+        if sceneMode == "image" {
+            lifecycle = "running"; status = SessionStatus(epoch: versions.processingEpoch)
+            exchange.update { $0.epoch = versions.processingEpoch; $0.imageMode = true; $0.lightingEnabled = true }
+            updateImageFrame(epoch: versions.processingEpoch)
+            renderer.resume(); engine.resume(epoch: versions.processingEpoch)
+            submitImageIfNeeded()
+            event(source: "command", requestId: command.requestId)
+            return currentState()
+        }
         guard Self.arSupported else {
             lifecycle = "failed"; message = "AR world tracking requires a supported physical iPhone or iPad."
             event(source: "command", requestId: command.requestId)
@@ -229,7 +271,7 @@ final class RelightRuntime {
         try ensureEpoch(epoch)
         guard authorized else { throw RelightError(code: "CAMERA_PERMISSION_DENIED", message: "Allow camera access in Settings to start the AR scene.") }
         let saved = restore
-        try await coordinator.run(epoch: epoch, map: saved?.map, light: saved?.light); try ensureEpoch(epoch)
+        try await coordinator.run(epoch: epoch, map: saved?.map, lights: saved?.lights ?? []); try ensureEpoch(epoch)
         restore = nil; lifecycle = "running"; status = SessionStatus(epoch: epoch)
         if saved != nil { status.tracking = "relocalizing"; status.restoring = true }
         geometryStatus = "waitingCalibration"; renderer.resume(); engine.resume(epoch: epoch)
@@ -259,6 +301,7 @@ final class RelightRuntime {
         let command = try validate(context)
         await acquireMutation(); defer { releaseMutation() }
         try versions.validate(command); try requireRunning()
+        guard sceneMode == "ar" else { throw RelightError(code: "UNSUPPORTED_MODE", message: "Still images do not require plane calibration.") }
         let point = try normalizedPoint(point, revision: viewportRevision), epoch = versions.processingEpoch
         try await coordinator.calibrate(at: point, epoch: epoch); try ensureEpoch(epoch)
         status.calibrationSelected = true; geometryStatus = "waitingCalibration"; geometryMessage = nil
@@ -266,48 +309,113 @@ final class RelightRuntime {
         event("onGeometryState", source: source, requestId: command.requestId)
         return currentState()
     }
+    func setActiveLight(_ lightId: String?) {
+        guard !versions.closed else { return }
+        exchange.update { $0.activeLightId = lightId }
+    }
     func placeOrMoveLight(_ context: [String: Any], lightId proposedId: String, point: [String: Any],
-                          viewportRevision: UInt64, source: String = "command") async throws -> [String: Any] {
+                          viewportRevision: UInt64, kind: String = "point", source: String = "command") async throws -> [String: Any] {
         let command = try validate(context)
         await acquireMutation(); defer { releaseMutation() }
         try versions.validate(command); try requireRunning()
-        guard !proposedId.isEmpty, proposedId.count <= 128 else { throw RelightError(code: "INVALID_LIGHT", message: "A stable lightId is required.") }
-        guard lightId == nil || lightId == proposedId else { throw RelightError(code: "MAX_LIGHTS_EXCEEDED", message: "This version supports one point light per scene.") }
+        guard !proposedId.isEmpty, proposedId.count <= 128, ["point","spot","area"].contains(kind) else {
+            throw RelightError(code: "INVALID_LIGHT", message: "A stable ID and supported light kind are required.")
+        }
+        let existing = publishedLights.first { $0.lightId == proposedId }
+        if sceneMode == "image",source == "gesture",existing == nil {throw RelightError(code:"LIGHT_NOT_PLACED",message:"The selected image light was deleted.")}
+        guard existing != nil || publishedLights.filter(\.enabled).count < 8 else {
+            throw RelightError(code: "MAX_LIGHTS_EXCEEDED", message: "A scene supports eight enabled lights.")
+        }
         let point = try normalizedPoint(point, revision: viewportRevision), epoch = versions.processingEpoch
-        _ = try await coordinator.placeLight(at: point, epoch: epoch); try ensureEpoch(epoch)
-        lightId = proposedId; publishedLight = exchange.read().light
-        event("onLightChanged", source: source, requestId: command.requestId)
+        if sceneMode == "image" {
+            let uv = try imagePoint(point)
+            var light = existing ?? LightState(basePosition: .zero)
+            light.lightId = proposedId; light.space = "imageUV"; light.u = Float(uv.x); light.v = Float(uv.y)
+            if existing == nil { light.kind = kind; light.areaWidth = 0.3; light.areaHeight = 0.2 }
+            var next = publishedLights
+            if let index = next.firstIndex(where: { $0.lightId == proposedId }) { next[index] = light } else { next.append(light) }
+            exchange.update { $0.lights = next; $0.activeLightId = proposedId }
+        } else {
+            _ = try await coordinator.placeLight(at: point, epoch: epoch, lightId: proposedId, kind: kind)
+            try ensureEpoch(epoch)
+        }
+        let latest=exchange.read().lights
+        let changed=latest.map({$0.snapshot(lightId:$0.lightId)}) != publishedLights.map({$0.snapshot(lightId:$0.lightId)})
+        publishedLights = latest
+        event("onLightChanged", source: source, requestId: command.requestId, documentChanged: changed)
+        return currentState()
+    }
+    func aimLight(_ context: [String: Any], lightId: String, point: [String: Any], viewportRevision: UInt64,
+                  source: String = "command") async throws -> [String: Any] {
+        let command = try validate(context)
+        await acquireMutation(); defer { releaseMutation() }
+        try versions.validate(command); try requireRunning()
+        let point = try normalizedPoint(point, revision: viewportRevision), epoch = versions.processingEpoch
+        if sceneMode == "image" {
+            let uv = try imagePoint(point)
+            var next = exchange.read().lights
+            guard let index = next.firstIndex(where: { $0.lightId == lightId }), let frame = imageFrame else {
+                throw RelightError(code: "LIGHT_NOT_PLACED", message: "Select an existing light before aiming.")
+            }
+            let aspect = Float(frame.geometry.imageWidth)/Float(frame.geometry.imageHeight), light = next[index]
+            let origin = SIMD3((light.u-0.5)*max(1,aspect),(0.5-light.v)*max(1,1/aspect),-1+light.zPreview)
+            guard let snapshot=exchange.read().depth,let targetDepth=ImageGeometry.surfaceDepth(snapshot,
+                imageSize:SIMD2(frame.geometry.imageWidth,frame.geometry.imageHeight),uv:SIMD2(Float(uv.x),Float(uv.y))) else {
+                throw RelightError(code:"NO_SURFACE",message:"Wait for image depth before choosing a light target.")
+            }
+            let target = SIMD3((Float(uv.x)-0.5)*max(1,aspect),(0.5-Float(uv.y))*max(1,1/aspect),-targetDepth)
+            let direction = target-origin
+            guard simd_length_squared(direction)>1e-10 else { throw RelightError(code:"INVALID_AIM",message:"Choose a target away from the emitter.") }
+            let q = simd_quatf(from:SIMD3(0,0,-1),to:simd_normalize(direction)).vector
+            next[index].orientationQuat = [q.x,q.y,q.z,q.w]
+            exchange.update { $0.lights = next }
+        } else { _ = try await coordinator.aimLight(at:point,epoch:epoch,lightId:lightId); try ensureEpoch(epoch) }
+        let latest=exchange.read().lights
+        let changed=latest.map({$0.snapshot(lightId:$0.lightId)}) != publishedLights.map({$0.snapshot(lightId:$0.lightId)})
+        publishedLights = latest
+        event("onLightChanged",source:source,requestId:command.requestId,documentChanged:changed)
         return currentState()
     }
     func applyDraft(_ context: [String: Any], draftSeq: UInt64, lights: [[String: Any]]) async throws -> [String: Any] {
         let command = try validate(context)
-        guard lights.count <= 1 else { throw RelightError(code: "MAX_LIGHTS_EXCEEDED", message: "This version supports one point light per scene.") }
+        try LightDraft.validateBridgeFields(lights)
         let drafts = try JSONDecoder().decode([LightDraft].self, from: JSONSerialization.data(withJSONObject: lights))
-        for draft in drafts { try draft.validate() }
-        guard versions.requestDraft(draftSeq) else { return ["status": "superseded", "state": currentState()] }
+        try LightDraft.validateCollection(drafts,space:sceneMode == "image" ? "imageUV" : "arWorld")
+        guard versions.requestDraft(draftSeq) else { return ["status":"superseded","state":currentState()] }
         await acquireMutation(); defer { releaseMutation() }
         try versions.validate(command); try requireRunning()
-        guard draftSeq == versions.latestDraftSeq else { return ["status": "superseded", "state": currentState()] }
-        var next: LightState?
-        if let draft = drafts.first {
-            guard draft.lightId == lightId, var light = exchange.read().light else {
-                throw RelightError(code: "LIGHT_NOT_PLACED", message: "Place the light on a recognized plane before applying a world-space draft.")
+        guard draftSeq == versions.latestDraftSeq else { return ["status":"superseded","state":currentState()] }
+        var next: [LightState] = []
+        for draft in drafts {
+            var light: LightState
+            if sceneMode == "ar" {
+                guard let placed = publishedLights.first(where: { $0.lightId == draft.lightId }), let p = draft.pose.positionM else {
+                    throw RelightError(code:"LIGHT_NOT_PLACED",message:"Place each AR light before applying its draft.")
+                }
+                light = placed
+                let height=p.y-light.basePosition.y
+                guard (0...10).contains(height) else { throw RelightError(code:"INVALID_HEIGHT",message:"Light height must be 0...10 metres.") }
+                light.basePosition.x=p.x;light.basePosition.z=p.z;light.height=height
+            } else {
+                light = publishedLights.first(where: { $0.lightId == draft.lightId }) ?? LightState(basePosition:.zero)
+                light.u=draft.pose.u!;light.v=draft.pose.v!;light.zPreview=draft.pose.zPreview!
             }
-            let p = draft.pose.positionM, height = p.y-light.basePosition.y
-            guard (0...10).contains(height) else { throw RelightError(code: "INVALID_HEIGHT", message: "The light emitter must be from 0 to 10 metres above its base.") }
-            // Preserve base Y: the bridge position is always the emitter's world position.
-            light.basePosition.x = p.x; light.basePosition.z = p.z; light.height = height
-            let color = draft.colorInputRGB!
-            light.color = SIMD3(color[0], color[1], color[2]); light.intensity = draft.intensityScale
-            next = light
+            light.lightId=draft.lightId;light.space=draft.space;light.kind=draft.kind;light.enabled=draft.enabled
+            light.orientationQuat=draft.pose.orientationQuat;light.areaWidth=draft.areaWidth;light.areaHeight=draft.areaHeight
+            light.softness=draft.softness;light.coneAngleDeg=draft.coneAngleDeg
+            light.colorMode=draft.colorMode;light.colorTemperatureK=draft.colorTemperatureK
+            let rgb=draft.linearRGB;light.color=SIMD3(rgb[0],rgb[1],rgb[2]);light.intensity=draft.intensityScale
+            next.append(light)
         }
-        let epoch = versions.processingEpoch
-        try await coordinator.applyLight(next, epoch: epoch); try ensureEpoch(epoch)
-        publishedLight = exchange.read().light
-        if next == nil { lightId = nil; status.canSave = false }
+        let epoch=versions.processingEpoch
+        if sceneMode == "ar" { try await coordinator.applyLights(next,epoch:epoch);try ensureEpoch(epoch) }
+        else { exchange.update { $0.lights=next } }
+        let latest=exchange.read().lights
+        let changed=latest.map({$0.snapshot(lightId:$0.lightId)}) != publishedLights.map({$0.snapshot(lightId:$0.lightId)})
+        publishedLights=latest
         versions.applyDraft(draftSeq)
-        event("onLightChanged", source: "command", requestId: command.requestId)
-        return ["status": "applied", "state": currentState()]
+        event("onLightChanged",source:"command",requestId:command.requestId,documentChanged:changed)
+        return ["status":"applied","state":currentState()]
     }
     func captureSnapshot(_ context: [String: Any], expectedDraftSeq: UInt64, expectedStateRevision: UInt64) async throws -> [String: Any] {
         let command = try validate(context)
@@ -317,21 +425,21 @@ final class RelightRuntime {
               expectedStateRevision == versions.stateRevision else {
             throw RelightError(code: "STALE_CAPTURE", message: "Scene state or draft changed. Read the latest state before saving.")
         }
-        guard let light = publishedLight, let lightId else { throw RelightError(code: "LIGHT_NOT_PLACED", message: "Place a light before saving.") }
         let epoch = versions.processingEpoch, revision = versions.stateRevision
         let frame = exchange.read().frame
-        let map = try await coordinator.captureMap(epoch: epoch); try ensureEpoch(epoch)
-        // Status/anchor events may have advanced while ARKit was producing the map.
-        guard revision == versions.stateRevision else { throw RelightError(code: "STALE_CAPTURE", message: "The scene changed while ARKit captured the map. Try saving again.") }
-        if let current = exchange.read().light,
-           current.id != light.id || current.basePosition != light.basePosition || current.height != light.height ||
-           current.color != light.color || current.intensity != light.intensity {
-            publishedLight = current; event("onLightChanged", source: "anchor")
-            throw RelightError(code: "STALE_CAPTURE", message: "The native anchor changed during capture. Read the latest state and try saving again.")
+        let map: ARWorldMap?
+        if sceneMode == "ar" { map = try await coordinator.captureMap(epoch: epoch); try ensureEpoch(epoch) }
+        else { map = nil }
+        guard revision == versions.stateRevision else { throw RelightError(code:"STALE_CAPTURE",message:"Lights changed while capturing the scene.") }
+        let current = exchange.read().lights
+        let published = publishedLights.map { $0.snapshot(lightId:$0.lightId) }
+        if current.map({ $0.snapshot(lightId:$0.lightId) }) != published {
+            publishedLights=current;event("onLightChanged",source:"anchor",documentChanged:true)
+            throw RelightError(code:"STALE_CAPTURE",message:"Native anchors changed during capture. Read the latest state before saving.")
         }
         let permit = ArchiveCommitPermit(); activeCapturePermit = permit
         defer { permit.invalidate(); activeCapturePermit = nil }
-        let snapshot = try await store.save(map: map, light: light, lightId: lightId, frame: frame,
+        let snapshot = try await store.save(map: map, lights: publishedLights, frame: frame, sourceAssetId: sourceAssetId,
             appliedDraftSeq: versions.appliedDraftSeq, stateRevision: revision, permit: permit)
         try ensureEpoch(epoch)
         return snapshot.dictionary
@@ -343,10 +451,11 @@ final class RelightRuntime {
         if lifecycle == "suspended" { return currentState() }
         try requireRunning()
         versions.invalidate(); let epoch = versions.processingEpoch
-        lifecycle = "suspended"; geometryStatus = status.calibrationSelected ? "stale" : "waitingCalibration"
+        metricIntervals.removeAll(); lastMetricTime = 0; metricMinimumTimestamp=ProcessInfo.processInfo.systemUptime
+        lifecycle = "suspended"; geometryStatus = sceneMode == "image" || status.calibrationSelected ? "stale" : "waitingCalibration"
         exchange.update { $0.epoch = epoch; $0.frame = nil; $0.depth = nil; $0.lightingEnabled = false }
         engine.suspend(epoch: epoch); renderer.suspend()
-        try await coordinator.pause(epoch: epoch); try ensureEpoch(epoch)
+        if sceneMode == "ar" { try await coordinator.pause(epoch: epoch); try ensureEpoch(epoch) }
         await engine.drain(); try ensureEpoch(epoch)
         status.canSave = false; status.tracking = "unavailable"
         event(source: "command", requestId: command.requestId)
@@ -359,9 +468,12 @@ final class RelightRuntime {
         if lifecycle == "running" { return currentState() }
         guard lifecycle == "suspended" else { throw RelightError(code: "INVALID_LIFECYCLE", message: "Only a suspended scene can be resumed.") }
         let epoch = versions.processingEpoch
-        try await coordinator.resume(epoch: epoch); try ensureEpoch(epoch)
+        if sceneMode == "ar" { try await coordinator.resume(epoch: epoch); try ensureEpoch(epoch) }
+        else { updateImageFrame(epoch: epoch); exchange.update { $0.lightingEnabled = true } }
+        metricIntervals.removeAll(); lastMetricTime = 0; metricMinimumTimestamp=ProcessInfo.processInfo.systemUptime
         lifecycle = "running"; status.tracking = "initializing"
         engine.resume(epoch: epoch); renderer.resume()
+        if sceneMode == "image" { submitImageIfNeeded() }
         event(source: "command", requestId: command.requestId)
         return currentState()
     }
@@ -369,7 +481,7 @@ final class RelightRuntime {
         if closeFinished { return }
         if closing { await withCheckedContinuation { closeWaiters.append($0) }; return }
         activeCapturePermit?.invalidate()
-        closing = true; versions.close(); lifecycle = "closed"; previewReady = false; status.canSave = false; publishedLight = nil
+        closing = true; versions.close(); lifecycle = "closed"; previewReady = false; status.canSave = false; publishedLights = []
         freshnessTimer?.invalidate(); freshnessTimer = nil
         if let thermalObserver { NotificationCenter.default.removeObserver(thermalObserver) }; thermalObserver = nil
         // Invalidate synchronously, before waiting on any outstanding command or Core ML call.
@@ -377,8 +489,8 @@ final class RelightRuntime {
         engine.close(); renderer.suspend(); onPreviewReady = nil
         event()
         await acquireMutation()
-        await coordinator.close(epoch: versions.processingEpoch)
-        await engine.drain(); renderer.close(); attachedView = nil; restore = nil
+        await coordinator?.close(epoch: versions.processingEpoch)
+        await engine.drain(); renderer.close(); attachedView = nil; restore = nil; imageFrame = nil; sourceImage = nil
         releaseMutation(); closeFinished = true
         let waiting = closeWaiters; closeWaiters.removeAll(); waiting.forEach { $0.resume() }
     }
@@ -390,6 +502,7 @@ final class RelightRuntime {
         case .ready: modelState = "ready"; modelMessage = nil
         case .failed(let text): modelState = "failed"; modelMessage = text
         }
+        if value == .ready, sceneMode == "image" { submitImageIfNeeded() }
         event()
         if case .failed(let text) = value { emitError(RelightError(code: "MODEL_FAILED", message: text)) }
     }
@@ -405,11 +518,13 @@ final class RelightRuntime {
         guard versions.accepts(epoch) else { return }; message = text; event()
     }
     private func anchorChanged(epoch: UInt64, light: LightState) {
-        guard versions.accepts(epoch), lifecycle == "running", lightId != nil else { return }
+        guard versions.accepts(epoch), lifecycle == "running", publishedLights.contains(where: { $0.lightId == light.lightId }) else { return }
         // Publish one main-actor snapshot together with its version. A delayed anchor
         // callback reads the newest committed native light instead of reviving old values.
-        publishedLight = exchange.read().light
-        event("onLightChanged", source: "anchor")
+        let latest = exchange.read().lights
+        guard latest.map({$0.snapshot(lightId:$0.lightId)}) != publishedLights.map({$0.snapshot(lightId:$0.lightId)}) else { return }
+        publishedLights = latest
+        event("onLightChanged", source: "anchor", documentChanged: true)
     }
     private func sessionError(epoch: UInt64, error: RelightError) {
         guard versions.accepts(epoch) else { return }
@@ -420,22 +535,156 @@ final class RelightRuntime {
     }
     private func geometryReady(epoch: UInt64, revision: UInt64) {
         guard versions.accepts(epoch), lifecycle == "running", exchange.read().depthRevision == revision else { return }
+        if sceneMode == "image",let snapshot=exchange.read().depth,let key=imageCacheKeys[depthModel] {imageDepthCache.insert(snapshot,for:key)}
         if geometryStatus != "valid" || geometryMessage != nil {
             geometryStatus = "valid"; geometryMessage = nil; event("onGeometryState")
         }
     }
     private func geometryFailed(epoch: UInt64, revision: UInt64, error: Error) {
         guard versions.accepts(epoch), lifecycle == "running", exchange.read().depthRevision == revision else { return }
-        let status = self.status.calibrationSelected ? "failed" : "waitingCalibration"
+        let status = sceneMode == "image" || self.status.calibrationSelected ? "failed" : "waitingCalibration"
         if geometryStatus != status || geometryMessage != error.localizedDescription {
             geometryStatus = status; geometryMessage = error.localizedDescription; event("onGeometryState")
         }
     }
+    private func updateImageFrame(epoch: UInt64) {
+        guard let image=sourceImage else { return }
+        let width=CVPixelBufferGetWidth(image),height=CVPixelBufferGetHeight(image)
+        let size=CGSize(width:width,height:height)
+        let display=ImageGeometry.displayTransform(imageSize:size,viewport:viewport)
+        let geometry=FrameGeometry(id:1,timestamp:ProcessInfo.processInfo.systemUptime,epoch:epoch,imageWidth:width,imageHeight:height,
+            intrinsics:matrix_identity_float3x3,cameraToWorld:matrix_identity_float4x4)
+        var frame=FramePacket(geometry:geometry,image:image,displayTransform:display,
+            projection:ImageGeometry.projection(imageSize:size,imageToDisplay:display),trackingNormal:true,calibration:nil)
+        frame.imageMode=true;imageFrame=frame
+        exchange.update { $0.frame=frame;$0.epoch=epoch;$0.imageMode=true }
+    }
+    private func submitImageIfNeeded() {
+        guard sceneMode == "image", lifecycle == "running", modelState == "ready", let frame=imageFrame else { return }
+        if let key=imageCacheKeys[depthModel],let cached=imageDepthCache.value(for:key) {
+            exchange.update { $0.depth=ImageGeometry.rebased(cached,source:frame.geometry) }
+            if geometryStatus != "valid" { geometryStatus="valid";geometryMessage=nil;event("onGeometryState") }
+        } else if exchange.read().depth == nil { engine.submit(frame) }
+    }
+    private func imagePoint(_ point: CGPoint) throws -> CGPoint {
+        guard let frame=imageFrame else { throw RelightError(code:"SOURCE_UNAVAILABLE",message:"The image has not loaded.") }
+        let uv=point.applying(frame.displayTransform.inverted())
+        guard (0...1).contains(uv.x),(0...1).contains(uv.y) else {
+            throw RelightError(code:"OUTSIDE_IMAGE",message:"Tap inside the photo rather than its borders.")
+        }
+        return uv
+    }
+    private var thermalDescription: String {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal:return "nominal"
+        case .fair:return "fair"
+        case .serious:return "serious"
+        case .critical:return "critical"
+        @unknown default:return "unknown"
+        }
+    }
+    private func metricsChanged(_ metric: RendererMetrics) {
+        guard !versions.closed,lifecycle == "running",metric.timestamp>=metricMinimumTimestamp else { return }
+        if !metric.skipped, metric.displayIntervalMilliseconds>0 { metricIntervals.append(metric.displayIntervalMilliseconds) }
+        if metricIntervals.count>120 { metricIntervals.removeFirst(metricIntervals.count-120) }
+        guard metric.timestamp-lastMetricTime>=1 else { return };lastMetricTime=metric.timestamp
+        versions.commit(documentChanged:false)
+        let mean=metricIntervals.isEmpty ? 0 : metricIntervals.reduce(0,+)/Double(metricIntervals.count)
+        var value:[String:Any]=["sessionId":sessionId,"sceneEpoch":versions.sceneEpoch,"eventSeq":versions.eventSeq,
+            "stateRevision":versions.stateRevision,"appliedDraftSeq":versions.appliedDraftSeq,"fps":mean>0 ? 1000/mean : 0,
+            "gpuMilliseconds":metric.gpuMilliseconds,"coverage":metric.coverage,
+            "inferenceMilliseconds":exchange.read().depth?.inferenceMilliseconds ?? 0,
+            "thermalState":thermalDescription]
+        if !metricIntervals.isEmpty {let sorted=metricIntervals.sorted();value["p95FrameMilliseconds"]=sorted[Int(Double(sorted.count-1)*0.95)]}
+        eventSink("onMetrics",value)
+    }
     private func refreshFreshness() {
+        if sceneMode == "image" { submitImageIfNeeded(); return }
         guard lifecycle == "running", geometryStatus == "valid" else { return }
         let state = exchange.read()
         if state.depth == nil || ProcessInfo.processInfo.systemUptime-(state.depth?.source.timestamp ?? 0) > 1 {
             geometryStatus = "stale"; event("onGeometryState")
         }
+    }
+}
+
+/// Decode once from an explicitly supplied local source; normalize EXIF orientation and
+/// color space before inference. Long-edge downsampling bounds decoded image memory.
+struct ImageSceneSource: @unchecked Sendable {
+    let image: CVPixelBuffer
+    let identity: String
+    static func resolveAssetURI(_ assetId:String,explicitURI:String?=nil,documentsRoot:URL?=nil) throws -> String {
+        let forbidden=CharacterSet(charactersIn:"\\/?#:").union(.whitespacesAndNewlines).union(.controlCharacters)
+        guard !assetId.isEmpty,assetId.count<=256,assetId.rangeOfCharacter(from:forbidden)==nil else {
+            throw RelightError(code:"INVALID_SOURCE",message:"sourceAssetId must be a valid local asset identifier.")
+        }
+        if let explicitURI {
+            guard !explicitURI.isEmpty else {throw RelightError(code:"INVALID_SOURCE",message:"sourceUri must not be empty.")}
+            return explicitURI
+        }
+        guard let documents=documentsRoot ?? FileManager.default.urls(for:.documentDirectory,in:.userDomainMask).first else {
+            throw RelightError(code:"SOURCE_UNAVAILABLE",message:"The local asset directory is unavailable.")
+        }
+        let root=documents.appendingPathComponent("RelightAssets",isDirectory:true).resolvingSymlinksInPath().standardizedFileURL
+        let file=root.appendingPathComponent(assetId+".bin").resolvingSymlinksInPath().standardizedFileURL
+        guard file.deletingLastPathComponent()==root else {
+            throw RelightError(code:"INVALID_SOURCE",message:"The local asset must remain inside its asset directory.")
+        }
+        return file.absoluteString
+    }
+    static func load(_ uri: String) throws -> ImageSceneSource {
+        do {return try decode(uri)}
+        catch let error as RelightError {throw error}
+        catch {throw RelightError(code:"SOURCE_UNAVAILABLE",message:"The source image is unavailable: \(error.localizedDescription)")}
+    }
+    private static func decode(_ uri: String) throws -> ImageSceneSource {
+        guard let url=URL(string:uri),url.isFileURL else {
+            throw RelightError(code:"INVALID_SOURCE",message:"Image scenes require a local file sourceUri.")
+        }
+        let canonical=url.resolvingSymlinksInPath().standardizedFileURL
+        let before=try FileManager.default.attributesOfItem(atPath:canonical.path)
+        let handle=try FileHandle(forReadingFrom:canonical)
+        defer{try? handle.close()}
+        var hash=SHA256()
+        while let data=try handle.read(upToCount:1024*1024),!data.isEmpty {hash.update(data:data)}
+        let digest=hash.finalize().map{String(format:"%02x",$0)}.joined()
+        guard let source=CGImageSourceCreateWithURL(canonical as CFURL,nil),
+              let image=CGImageSourceCreateThumbnailAtIndex(source,0,[
+                kCGImageSourceCreateThumbnailFromImageAlways:true,
+                kCGImageSourceCreateThumbnailWithTransform:true,
+                kCGImageSourceThumbnailMaxPixelSize:2048,
+                kCGImageSourceShouldCacheImmediately:true] as CFDictionary) else {
+            throw RelightError(code:"SOURCE_UNAVAILABLE",message:"The source image is missing or could not be decoded.")
+        }
+        let width=image.width,height=image.height
+        guard width>=3,height>=3 else { throw RelightError(code:"INVALID_SOURCE",message:"The image must contain at least three pixels in each dimension.") }
+        var output:CVPixelBuffer?
+        guard CVPixelBufferCreate(kCFAllocatorDefault,width,height,kCVPixelFormatType_32BGRA,[
+            kCVPixelBufferMetalCompatibilityKey:true,kCVPixelBufferIOSurfacePropertiesKey:[:] as [String:Any]] as CFDictionary,&output)==kCVReturnSuccess,
+            let output, CVPixelBufferLockBaseAddress(output,[]) == kCVReturnSuccess else {
+            throw RelightError(code:"SOURCE_UNAVAILABLE",message:"Could not allocate image pixels.")
+        }
+        defer {CVPixelBufferUnlockBaseAddress(output,[])}
+        guard let context=CGContext(data:CVPixelBufferGetBaseAddress(output),width:width,height:height,bitsPerComponent:8,
+            bytesPerRow:CVPixelBufferGetBytesPerRow(output),space:CGColorSpace(name:CGColorSpace.sRGB)!,
+            bitmapInfo:CGImageAlphaInfo.premultipliedFirst.rawValue|CGBitmapInfo.byteOrder32Little.rawValue) else {
+            throw RelightError(code:"SOURCE_UNAVAILABLE",message:"Could not decode image pixels.")
+        }
+        context.setFillColor(UIColor.black.cgColor);context.fill(CGRect(x:0,y:0,width:width,height:height))
+        context.draw(image,in:CGRect(x:0,y:0,width:width,height:height))
+        CVBufferSetAttachment(output,kCVImageBufferColorPrimariesKey,kCVImageBufferColorPrimaries_ITU_R_709_2,.shouldPropagate)
+        CVBufferSetAttachment(output,kCVImageBufferTransferFunctionKey,kCVImageBufferTransferFunction_sRGB,.shouldPropagate)
+        let after=try FileManager.default.attributesOfItem(atPath:canonical.path)
+        func marker(_ attributes:[FileAttributeKey:Any])->String {
+            let fields:[FileAttributeKey]=[.systemNumber,.systemFileNumber,.size]
+            let numbers=fields.map{(attributes[$0] as? NSNumber)?.stringValue ?? "missing"}
+            let modified=(attributes[.modificationDate] as? Date)?.timeIntervalSince1970.bitPattern ?? 0
+            return numbers.joined(separator:"|")+"|"+String(modified)
+        }
+        guard marker(before)==marker(after) else {
+            throw RelightError(code:"SOURCE_CHANGED",message:"The image changed while being decoded. Open it again.")
+        }
+        let fileIdentity=canonical.absoluteString+"|"+marker(after)+"|"+digest
+        return ImageSceneSource(image:output,identity:fileIdentity)
     }
 }

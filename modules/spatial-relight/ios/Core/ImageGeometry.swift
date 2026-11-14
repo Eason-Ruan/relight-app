@@ -1,0 +1,130 @@
+import Foundation
+import simd
+
+/// Still-image depth is a relative preview surface measured in image short-side units.
+/// It never claims AR metres or depends on a selected plane.
+enum ImageGeometry {
+    static func displayTransform(imageSize: CGSize, viewport: CGSize) -> CGAffineTransform {
+        guard imageSize.width > 0, imageSize.height > 0, viewport.width > 0, viewport.height > 0 else { return .identity }
+        let fit = min(viewport.width / imageSize.width, viewport.height / imageSize.height)
+        let sx = imageSize.width * fit / viewport.width, sy = imageSize.height * fit / viewport.height
+        return CGAffineTransform(a: sx,b: 0,c: 0,d: sy,tx: (1-sx)/2,ty: (1-sy)/2)
+    }
+    static func projection(imageSize: CGSize, imageToDisplay: CGAffineTransform) -> simd_float4x4 {
+        let aspect = Float(imageSize.width / max(1,imageSize.height))
+        let width = max(1,aspect), height = max(1,1/aspect)
+        var result = matrix_identity_float4x4
+        result.columns.0.x = 2 * Float(imageToDisplay.a) / width
+        result.columns.1.y = 2 * Float(imageToDisplay.d) / height
+        result.columns.2.z = -0.05
+        result.columns.3 = SIMD4(Float(imageToDisplay.a + 2*imageToDisplay.tx - 1),
+            Float(1-imageToDisplay.d-2*imageToDisplay.ty),0.5,1)
+        return result
+    }
+    static func makeSnapshot(frame: FramePacket, raw: RawDepth, modelVersion: String, inferenceMilliseconds: Double) throws -> DepthSnapshot {
+        guard raw.width >= 3, raw.height >= 3, raw.values.count == raw.width*raw.height,
+              raw.semantics == .affineDisparity ? raw.validity?.count == raw.values.count : raw.confidence.count == raw.values.count else {
+            throw GeometryError.invalidInput
+        }
+        let aspect = Float(frame.geometry.imageWidth) / Float(frame.geometry.imageHeight)
+        let widthScale = max(1,aspect), heightScale = max(1,1/aspect)
+        func valid(_ i: Int) -> Bool {
+            let value = raw.values[i]
+            return value.isFinite && (raw.semantics == .affineDisparity ? raw.validity?[i] == true && value >= 0 : value > 0 && raw.confidence[i].isFinite && raw.confidence[i] > 0)
+        }
+        let samples = stride(from: 0,to: raw.values.count,by: max(1,raw.values.count/4096)).filter(valid).map { raw.values[$0] }.sorted()
+        guard samples.count >= 16 else { throw GeometryError.emptySurface }
+        let lo = samples[Int(Double(samples.count-1)*0.02)], hi = samples[Int(Double(samples.count-1)*0.98)]
+        let span = max(hi-lo,0.000001)
+        var metric = [Float](repeating:0,count:raw.values.count), support = metric
+        var vertices = [SurfaceVertex](repeating: SurfaceVertex(position:.zero,normal:.zero), count:raw.values.count)
+        for y in 0..<raw.height { for x in 0..<raw.width {
+            let i = y*raw.width+x
+            guard valid(i) else { continue }
+            let image = raw.modelToImage * SIMD3(Float(x),Float(y),1)
+            let u = (image.x/image.z+0.5)/Float(frame.geometry.imageWidth)
+            let v = (image.y/image.z+0.5)/Float(frame.geometry.imageHeight)
+            guard u.isFinite,v.isFinite,(0...1).contains(u),(0...1).contains(v) else { continue }
+            let normalized = min(1,max(0,(raw.values[i]-lo)/span))
+            let z = 0.5 + (raw.semantics == .affineDisparity ? 1-normalized : normalized)
+            metric[i] = z; support[i] = 1
+            vertices[i].position = SIMD4((u-0.5)*widthScale,(0.5-v)*heightScale,-z,1)
+        } }
+        var indices: [UInt32] = []; indices.reserveCapacity((raw.width-1)*(raw.height-1)*6)
+        var normals = [SIMD3<Float>](repeating:.zero,count:vertices.count)
+        func triangle(_ a:Int,_ b:Int,_ c:Int) {
+            guard support[a]>0,support[b]>0,support[c]>0,
+                  max(abs(metric[a]-metric[b]),max(abs(metric[a]-metric[c]),abs(metric[b]-metric[c]))) < 0.2 else { return }
+            func point(_ i:Int)->SIMD3<Float>{let p=vertices[i].position;return SIMD3(p.x,p.y,p.z)}
+            var n = simd_cross(point(b)-point(a),point(c)-point(a))
+            if n.z < 0 { n = -n }
+            guard simd_length_squared(n) > 1e-14 else { return }
+            indices.append(contentsOf:[UInt32(a),UInt32(b),UInt32(c)])
+            normals[a] += n; normals[b] += n; normals[c] += n
+        }
+        for y in 0..<(raw.height-1) { for x in 0..<(raw.width-1) {
+            let a=y*raw.width+x,b=a+1,c=a+raw.width,d=c+1
+            triangle(a,b,c); triangle(b,d,c)
+        } }
+        for i in vertices.indices where support[i]>0 {
+            let n=normals[i]; vertices[i].normal=SIMD4(simd_length_squared(n)>1e-14 ? simd_normalize(n) : SIMD3(0,0,1),0)
+        }
+        guard !indices.isEmpty else { throw GeometryError.emptySurface }
+        return DepthSnapshot(source:frame.geometry,width:raw.width,height:raw.height,metricDepth:metric,confidence:support,
+            modelToImage:raw.modelToImage,scale:1,calibrationResidual:0,vertices:vertices,indices:indices,
+            modelVersion:modelVersion,inferenceMilliseconds:inferenceMilliseconds)
+    }
+    static func surfaceDepth(_ snapshot: DepthSnapshot, imageSize: SIMD2<Int>, uv: SIMD2<Float>) -> Float? {
+        let inverse=simd_inverse(snapshot.modelToImage)
+        let model=inverse*SIMD3(uv.x*Float(imageSize.x)-0.5,uv.y*Float(imageSize.y)-0.5,1)
+        guard model.x.isFinite,model.y.isFinite,model.z.isFinite,abs(model.z)>1e-7 else {return nil}
+        let x=Int((model.x/model.z).rounded()),y=Int((model.y/model.z).rounded())
+        guard x>=0,y>=0,x<snapshot.width,y<snapshot.height else {return nil}
+        let depth=snapshot.metricDepth[y*snapshot.width+x]
+        return depth.isFinite && depth>0 ? depth : nil
+    }
+    static func rebased(_ snapshot: DepthSnapshot, source: FrameGeometry) -> DepthSnapshot {
+        DepthSnapshot(source:source,width:snapshot.width,height:snapshot.height,metricDepth:snapshot.metricDepth,
+            confidence:snapshot.confidence,modelToImage:snapshot.modelToImage,scale:snapshot.scale,
+            calibrationResidual:snapshot.calibrationResidual,vertices:snapshot.vertices,indices:snapshot.indices,
+            modelVersion:snapshot.modelVersion,inferenceMilliseconds:snapshot.inferenceMilliseconds,calibrationShift:snapshot.calibrationShift)
+    }
+}
+
+
+/// Host-owned LRU. Snapshots share immutable array storage with the active renderer;
+/// eviction removes only cache ownership, never a frame already in use by Metal.
+final class ImageDepthCache: @unchecked Sendable {
+    struct Key: Hashable, Sendable {
+        let sourceAssetId: String
+        let sourceIdentity: String
+        let modelFingerprint: String
+        let geometryVersion = "relative-preview-mesh-v1"
+    }
+    private struct Entry {let snapshot:DepthSnapshot;let cost:Int;var access:UInt64}
+    private let lock=NSLock()
+    private let byteBudget:Int
+    private var entries:[Key:Entry]=[:]
+    private var bytes=0
+    private var clock:UInt64=0
+    init(byteBudget:Int=64*1024*1024) {self.byteBudget=max(0,byteBudget)}
+    func value(for key:Key)->DepthSnapshot? {
+        lock.lock();defer{lock.unlock()}
+        guard var entry=entries[key] else{return nil}
+        clock &+= 1;entry.access=clock;entries[key]=entry
+        return entry.snapshot
+    }
+    func insert(_ snapshot:DepthSnapshot,for key:Key) {
+        let cost=(snapshot.metricDepth.count+snapshot.confidence.count)*MemoryLayout<Float>.stride
+            + snapshot.vertices.count*MemoryLayout<SurfaceVertex>.stride + snapshot.indices.count*MemoryLayout<UInt32>.stride
+        lock.lock();defer{lock.unlock()}
+        guard cost<=byteBudget else{return}
+        if let old=entries.removeValue(forKey:key){bytes-=old.cost}
+        while bytes+cost>byteBudget,let victim=entries.min(by:{$0.value.access<$1.value.access}) {
+            bytes-=victim.value.cost;entries.removeValue(forKey:victim.key)
+        }
+        clock &+= 1;entries[key]=Entry(snapshot:snapshot,cost:cost,access:clock);bytes+=cost
+    }
+    func removeAll(){lock.lock();defer{lock.unlock()};entries.removeAll();bytes=0}
+    var retainedBytes:Int {lock.lock();defer{lock.unlock()};return bytes}
+}

@@ -5,7 +5,7 @@ import {applicationServices,accountCloudServices} from './src/infrastructure/exp
 import {PresetLibraryView} from './src/features/preset/PresetLibraryView';
 import {PresetLibraryViewModel} from './src/features/preset/PresetLibraryViewModel';
 import React,{useEffect,useState,useRef} from 'react';
-import {Alert,Image,Pressable,ScrollView,StatusBar,StyleSheet,Text,TextInput,View} from 'react-native';
+import {Alert,Pressable,ScrollView,StatusBar,StyleSheet,Text,TextInput,View} from 'react-native';
 import {SafeAreaProvider,SafeAreaView} from 'react-native-safe-area-context';
 import {File} from 'expo-file-system';
 import {spatialRelight,readNativeArchiveFiles} from './modules/spatial-relight';
@@ -15,6 +15,7 @@ import {ProjectListView} from './src/features/project/ProjectListView';
 import {ProjectListViewModel} from './src/features/project/ProjectListViewModel';
 import {ProjectEditorSession} from './src/infrastructure/native/ProjectEditorSession';
 import type {LocalStore} from './src/infrastructure/storage/LocalStore';
+import {PhotoDemoEditor} from './src/features/photo/PhotoDemoEditor';
 
 export default function App(){
   const [store,setStore]=useState<LocalStore|null>(null);
@@ -33,7 +34,7 @@ export default function App(){
   useEffect(()=>{
     let active=true,off:(()=>void)|undefined;setInitializing(true);
     const bind=(s:LocalStore)=>{
-      activeStore.current=s;setStore(s);setEditor(null);setSource(null);
+      activeStore.current=s;setStore(s);setEditor(null);setPhoto(null);
       setProjects(new ProjectListViewModel({projects:s.projects,assets:s.assets,workspaceId:s.workspace.workspaceId,observeChanges:f=>s.events.subscribe(f)}));
       setPresets(new PresetLibraryViewModel(s.presets,s.workspace.workspaceId,f=>s.presetEvents.subscribe(f)));
     };
@@ -59,14 +60,13 @@ export default function App(){
       const p=await store.projects.get(id);
       if(p.sourceAssetId){
         const uri=await store.assets.resolveLocalUri(p.sourceAssetId);
-        if(activeStore.current!==scope)return;setSource(uri);
-        Alert.alert('图片素材已保存','可以查看原图；当前补光引擎的图片编辑模式仍在开发。');
+        if(activeStore.current!==scope)return;setEditor(null);setPhoto({projectId:id,sourceAssetId:p.sourceAssetId,sourceUri:uri,revisionId});
         return;
       }
-      if(activeStore.current!==scope)return;setEditor(new EditorViewModel(spatialRelight,new ProjectEditorSession(scope,id,readNativeArchiveFiles,revisionId)));
+      if(activeStore.current!==scope)return;setPhoto(null);setEditor(new EditorViewModel(spatialRelight,new ProjectEditorSession(scope,id,readNativeArchiveFiles,revisionId)));
     }catch(e){setError(e instanceof Error?e.message:'项目打开失败。');}
   }
-  const [source,setSource]=useState<string|null>(null);
+  const [photo,setPhoto]=useState<{projectId:string;sourceAssetId:string;sourceUri:string;revisionId?:string}|null>(null);
   async function create(image=false){
     if(!store||busy||initializing)return;setBusy(true);setError(null);
     try{
@@ -76,7 +76,7 @@ export default function App(){
         if(activeStore.current!==store)return;
         const file=selected.result;
         const p=await projects.createFromImage(file.uri,name,file.type||'image/jpeg');
-        if(p){const uri=await store.assets.resolveLocalUri(p.sourceAssetId!);if(activeStore.current===store)setSource(uri);}
+        if(p)await open(p.projectId);
       }else{const p=await projects.create(name);if(p)await open(p.projectId);}
     }catch(e){setError(e instanceof Error?e.message:'创建失败。');}
     finally{setBusy(false);}
@@ -101,7 +101,7 @@ export default function App(){
   }
   return <SafeAreaProvider><SafeAreaView style={styles.root} edges={['top','left','right','bottom']}>
     <StatusBar barStyle="light-content"/>
-    {editor?<EditorView showCalibrationPanel viewModel={editor} onBack={()=>{setEditor(null);}} templatePanel={presets&&<View style={styles.demo}>
+    {photo&&store?<PhotoDemoEditor key={photo.projectId+'-'+(photo.revisionId??'head')} store={store} {...photo} onBack={()=>setPhoto(null)}/>:editor?<EditorView showCalibrationPanel viewModel={editor} onBack={()=>{setEditor(null);}} templatePanel={presets&&<View style={styles.demo}>
         <Text style={styles.description}>{store?.lightTranslation.available?'请先提供当前场景的主体、尺度与地图参考。':'模板库可用；提取与应用功能正在准备中。'}</Text>
         <Pressable accessibilityRole="button" onPress={()=>{void editor.saveAsPreset();}} style={styles.cta}><Text style={styles.ctaText}>将上次保存版本存为模板</Text></Pressable>
         <PresetLibraryView viewModel={presets} onPublish={cloud?publishTemplate:undefined} onApply={id=>{void editor.applyPreset(id);}}/>
@@ -111,9 +111,8 @@ export default function App(){
       {!store&&!initializing&&<Pressable accessibilityRole="button" onPress={()=>setAttempt(x=>x+1)} style={styles.cta}><Text style={styles.ctaText}>重试打开本机资料库</Text></Pressable>}
       {store&&<View style={styles.demo}><TextInput accessibilityLabel="新项目名称" style={styles.input} value={name} onChangeText={setName} maxLength={120}/>
         <Pressable accessibilityRole="button" disabled={busy} onPress={()=>{void create();}} style={styles.cta}><Text style={styles.ctaText}>{busy?'处理中…':'新建 AR 项目'}</Text></Pressable>
-        <Pressable accessibilityRole="button" disabled={busy} onPress={()=>{void create(true);}} style={styles.cta}><Text style={styles.ctaText}>从图片创建项目</Text></Pressable>
+        <Pressable accessibilityRole="button" disabled={busy} onPress={()=>{void create(true);}} style={styles.cta}><Text style={styles.ctaText}>选择照片并打开补光</Text></Pressable>
       </View>}
-      {source&&<Image source={{uri:source}} resizeMode="contain" style={styles.image} accessibilityLabel="项目原始图片"/>}
       {store&&<CloudPanel key={store.workspace.workspaceId} auth={auth} session={session} store={store} cloud={cloud}/>}
       <ProjectListView viewModel={projects} onOpen={(id,revision)=>{void open(id,revision);}}/>
       {presets&&<View style={styles.demo}>

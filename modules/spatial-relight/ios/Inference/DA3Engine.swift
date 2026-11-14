@@ -28,6 +28,7 @@ final class DA3Engine: @unchecked Sendable {
     private var modelVersion = "DA3-Small 336x252"
     private let mailbox = DepthFrameMailbox()
     private var inFlight = false
+    private var completedStaticToken: DepthWorkGate.Token?
     private var loading = false
     private var drainWaiters: [() -> Void] = []
     private var thermalState = ProcessInfo.processInfo.thermalState
@@ -221,6 +222,7 @@ final class DA3Engine: @unchecked Sendable {
         guard let submission = mailbox.takeCurrent(using: gate) else { return }
         let frame = submission.frame
         let token = submission.token
+        if frame.imageMode, completedStaticToken == token { return }
         inFlight = true
         lastStart = CACurrentMediaTime()
         let version = modelVersion
@@ -235,7 +237,8 @@ final class DA3Engine: @unchecked Sendable {
                 var failureNote = ""
                 defer {
                     if let pipeline { profiler?.end(pipeline, succeeded: pipelineSuccess, note: failureNote) }
-                    control.async { self.finish() }
+                    let completed = pipelineSuccess && frame.imageMode ? token : nil
+                    control.async { self.finish(completedStaticToken: completed) }
                 }
                 do {
                     let prepared = try result.get()
@@ -301,7 +304,8 @@ final class DA3Engine: @unchecked Sendable {
         }
     }
 
-    private func finish() {
+    private func finish(completedStaticToken token: DepthWorkGate.Token? = nil) {
+        if let token, gate.accepts(token) { completedStaticToken = token }
         inFlight = false
         pump()
         finishDrainingIfPossible()

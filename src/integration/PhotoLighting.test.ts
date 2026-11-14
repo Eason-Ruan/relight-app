@@ -22,7 +22,7 @@ it('round trips UI colors, explicit light kinds and appearance parameters',()=>{
 });
 it('preserves historical frontend colors and recovers old builtin kind IDs',()=>{
   const snapshot=photoLightsToSnapshot([light]);
-  const legacy={...snapshot.lights[0],lightId:'fill-point',photoAppearance:undefined,colorLinearRGB:light.rgb,colorTransformVersion:'linear-srgb-v1'};
+  const legacy={...snapshot.lights[0],kind:undefined,lightId:'fill-point',photoAppearance:undefined,colorLinearRGB:light.rgb,colorTransformVersion:'linear-srgb-v1'};
   expect(photoLightsFromSnapshot([legacy])[0]).toMatchObject({kind:'point',rgb:light.rgb});
 });
 it('persists photo versions and groups across reopen and isolates workspaces',async()=>{

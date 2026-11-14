@@ -1,6 +1,6 @@
 /** Independent of database migrations and native API versions. */
 export const BUSINESS_CONTRACT_VERSION = '1.2.0';
-export const LIGHTING_SCHEMA_VERSION = 1;
+export const LIGHTING_SCHEMA_VERSION = 2;
 export const DEFAULT_PAGE_SIZE = 20;
 export const MAX_PAGE_SIZE = 100;
 /** Opaque identifiers, never a filesystem path, URL or embedded credential. */

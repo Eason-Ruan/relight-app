@@ -31,7 +31,10 @@ public final class SpatialRelightModule: Module {
                 let native = error as? RelightError ?? RelightError(code: "NATIVE_ERROR", message: error.localizedDescription)
                 var payload = native.dictionary
                 for key in ["sessionId", "sceneEpoch", "requestId"] { payload[key] = context?[key] }
-                if !hostDestroyed { self.sendEvent("onError", payload) }
+                if !hostDestroyed {
+                    if let context, let registry = self.registry, let runtime = try? registry.runtime(for: context) { runtime.emitError(native,context:context) }
+                    else { self.sendEvent("onError", payload) }
+                }
                 promise.reject(native.code, native.message)
             }
         }
@@ -46,7 +49,7 @@ public final class SpatialRelightModule: Module {
 
     public func definition() -> ModuleDefinition {
         Name("SpatialRelight")
-        Events("onStateChanged", "onLightChanged", "onGeometryState", "onError")
+        Events("onStateChanged", "onLightChanged", "onGeometryState", "onError", "onMetrics")
 
         AsyncFunction("getCapabilities") { (promise: Promise) in
             self.perform(promise) { try self.host().getCapabilities() }
@@ -76,6 +79,11 @@ public final class SpatialRelightModule: Module {
         AsyncFunction("placeOrMoveLight") { (context: [String: Any], lightId: String, point: [String: Any], revision: Double, promise: Promise) in
             self.perform(promise, context: context) {
                 try await self.host().runtime(for: context).placeOrMoveLight(context, lightId: lightId, point: point, viewportRevision: Self.sequence(revision))
+            }
+        }
+        AsyncFunction("aimLight") { (context: [String: Any], lightId: String, point: [String: Any], revision: Double, promise: Promise) in
+            self.perform(promise, context: context) {
+                try await self.host().runtime(for: context).aimLight(context, lightId: lightId, point: point, viewportRevision: Self.sequence(revision))
             }
         }
         AsyncFunction("captureSnapshot") { (context: [String: Any], sequence: Double, revision: Double, promise: Promise) in
@@ -118,6 +126,12 @@ public final class SpatialRelightModule: Module {
             }
             Prop("renderMode") { (view: SpatialRelightView, mode: String) in
                 MainActor.assumeIsolated { view.setRenderMode(mode) }
+            }
+            Prop("activeLightId") { (view: SpatialRelightView, id: String?) in
+                MainActor.assumeIsolated { view.setActiveLight(id) }
+            }
+            Prop("placementKind") { (view: SpatialRelightView, kind: String) in
+                MainActor.assumeIsolated { view.placementKind = kind }
             }
             Prop("interactionMode") { (view: SpatialRelightView, mode: String) in
                 MainActor.assumeIsolated { view.interactionMode = mode }

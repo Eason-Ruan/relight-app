@@ -6,6 +6,7 @@ final class RelightRegistry {
     private let resourceBundle: Bundle
     private let eventSink: RelightRuntime.EventSink
     private let store: SceneStore
+    private let imageDepthCache=ImageDepthCache()
     private var runtimes: [String: RelightRuntime] = [:]
     private var nextEpoch: UInt64 = 0
     private var opening = false
@@ -15,8 +16,9 @@ final class RelightRegistry {
         self.resourceBundle = resourceBundle; self.eventSink = eventSink; self.store = SceneStore()
     }
     var capabilities: [String: Any] {
-        ["arSupported": RelightRuntime.arSupported, "imageSupported": false, "maxLights": 1,
-         "supportedSpaces": ["arWorld"], "supportedColorModes": ["rgb"], "orientationSupported": false,
+        ["apiVersion":2,"supportedModes":["ar","image"],"arSupported": RelightRuntime.arSupported, "imageSupported": true, "maxLights": 8,
+         "supportedSpaces": ["arWorld","imageUV"], "supportedColorModes": ["rgb","temperature"], "orientationSupported": true, "supportedLightKinds": ["point","area","spot"], "temperatureRangeK":[2700,8000],
+         "parameterRanges":["intensityScale":[0,4],"areaSizeM":[0.05,2],"areaSizeImage":[0.02,1],"softness":[0,1],"coneAngleDeg":[5,120],"heightM":[0,10]],
          "models": DepthModelKind.allCases.map(\.rawValue), "renderModes": ["camera", "relight", "depth", "normals"],
          "computePolicy": "cpuAndNeuralEngine"]
     }
@@ -28,8 +30,19 @@ final class RelightRegistry {
               let mode = options["mode"] as? String else {
             throw RelightError(code: "INVALID_SCENE", message: "projectId and mode are required.")
         }
-        guard mode == "ar", options["sourceAssetId"] == nil else {
-            throw RelightError(code: "UNSUPPORTED_MODE", message: "This version supports live AR camera scenes only.")
+        guard ["ar","image"].contains(mode) else {
+            throw RelightError(code:"UNSUPPORTED_MODE",message:"Supported scene modes are ar and image.")
+        }
+        let sourceAssetId = options["sourceAssetId"] as? String
+        var sourceUri = options["sourceUri"] as? String
+        if mode == "image" {
+            guard options["mapId"] == nil else { throw RelightError(code:"UNSUPPORTED_MODE",message:"Image scenes do not accept an AR mapId.") }
+            guard let sourceAssetId,!sourceAssetId.isEmpty else {
+                throw RelightError(code:"INVALID_SOURCE",message:"Image scenes require a sourceAssetId.")
+            }
+            sourceUri=try ImageSceneSource.resolveAssetURI(sourceAssetId,explicitURI:sourceUri)
+        } else if sourceAssetId != nil || sourceUri != nil {
+            throw RelightError(code:"INVALID_SOURCE",message:"AR scenes do not accept an image source.")
         }
         let depthModel: DepthModelKind
         if let supplied = options["depthModel"] {
@@ -39,8 +52,15 @@ final class RelightRegistry {
             depthModel = parsed
         } else { depthModel = .defaultModel }
         opening = true; defer { opening = false }
+        let image: ImageSceneSource?
+        if mode == "image", let sourceUri { image = try await Task.detached { try ImageSceneSource.load(sourceUri) }.value }
+        else { image = nil }
         let restored: LoadedScene?
-        if let mapId = options["mapId"] as? String { restored = try await store.load(mapId: mapId) }
+        if let mapId = options["mapId"] as? String {
+            let loaded=try await store.load(mapId:mapId)
+            guard loaded.map != nil else {throw RelightError(code:"INVALID_SCENE",message:"An image archive cannot be restored as an AR map.")}
+            restored=loaded
+        }
         else { restored = nil }
         guard !hostClosed else { throw RelightError(code: "HOST_CLOSED", message: "The native module host has closed.") }
         // A host may retain a runtime while its view detaches, but runs only one AR scene.
@@ -51,7 +71,7 @@ final class RelightRegistry {
         nextEpoch += 1
         let id = UUID().uuidString.lowercased()
         let runtime = try RelightRuntime(sessionId: id, sceneEpoch: nextEpoch, projectId: project,
-            resourceBundle: resourceBundle, store: store, restored: restored, depthModel: depthModel, eventSink: eventSink)
+            resourceBundle: resourceBundle, store: store, restored: restored, mode: mode, sourceAssetId: sourceAssetId, image: image?.image, imageIdentity: image?.identity, imageDepthCache:imageDepthCache, depthModel: depthModel, eventSink: eventSink)
         runtimes[id] = runtime
         return runtime.currentState()
     }
@@ -88,6 +108,6 @@ final class RelightRegistry {
         hostClosed = true
         let all = Array(runtimes.values)
         for runtime in all { await runtime.close() }
-        runtimes.removeAll()
+        runtimes.removeAll(); imageDepthCache.removeAll()
     }
 }

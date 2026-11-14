@@ -1,5 +1,6 @@
 import XCTest
 import MetalKit
+import ImageIO
 @testable internal import SpatialRelight
 
 /// Host tests use the installed Pod resource bundle, real Metal pipeline creation and
@@ -213,23 +214,193 @@ final class RuntimeIntegrationTests: XCTestCase {
         await registry.closeAll()
     }
 
-    func testUnsupportedImageMultipleLightsOrientationAndColorAreExplicitErrors() async throws {
+    func testInvalidSourceAndInvalidLightParametersAreExplicitErrors() async throws {
         let registry = RelightRegistry(resourceBundle: try resources(), eventSink: { _, _ in })
-        await expectError("UNSUPPORTED_MODE") {
-            _ = try await registry.openScene(["projectId": "unsupported", "mode": "image", "sourceAssetId": "photo"])
+        await expectError("SOURCE_UNAVAILABLE") {
+            _ = try await registry.openScene(["projectId": "missing-image", "mode": "image", "sourceAssetId": "acceptance-missing-\(UUID().uuidString)"])
+        }
+        await expectError("INVALID_SOURCE") {
+            _ = try await registry.openScene(["projectId": "missing-image-id", "mode": "image"])
+        }
+        await expectError("INVALID_SOURCE") {
+            _ = try await registry.openScene(["projectId": "remote-source", "mode": "image", "sourceAssetId": "photo", "sourceUri": "https://example.invalid/photo.jpg"])
         }
         let scene = try await registry.openScene(["projectId": "integration-contract", "mode": "ar"])
         let runtime = try registry.runtime(sessionId: XCTUnwrap(scene["sessionId"] as? String))
         let context = runtime.currentContext()
-        await expectError("MAX_LIGHTS_EXCEEDED") { _ = try await runtime.applyDraft(context, draftSeq: 1, lights: [self.draft(), self.draft()]) }
-        await expectError("UNSUPPORTED_ORIENTATION") { _ = try await runtime.applyDraft(context, draftSeq: 1, lights: [self.draft(orientation: [0,1,0,0])]) }
+        let nine = (0..<9).map { index -> [String: Any] in var value = self.draft(); value["lightId"] = "lamp-\(index)"; return value }
+        await expectError("MAX_LIGHTS_EXCEEDED") { _ = try await runtime.applyDraft(context, draftSeq: 1, lights: nine) }
+        await expectError("DUPLICATE_LIGHT") { _ = try await runtime.applyDraft(context, draftSeq: 1, lights: [self.draft(), self.draft()]) }
+        await expectError("UNSUPPORTED_ORIENTATION") { _ = try await runtime.applyDraft(context, draftSeq: 1, lights: [self.draft(orientation: [0,0,0,0])]) }
         await expectError("INVALID_LIGHT") { _ = try await runtime.applyDraft(context, draftSeq: 1, lights: [self.draft(color: [2,1,1])]) }
+        var mismatchedShape = self.draft(); mismatchedShape["areaWidth"] = 0.3
+        await expectError("INVALID_LIGHT") { _ = try await runtime.applyDraft(context, draftSeq: 1, lights: [mismatchedShape]) }
+        var wrongType = self.draft(); wrongType["kind"] = "area"; wrongType["areaWidth"] = "wide"
+        do { _ = try await runtime.applyDraft(context, draftSeq: 1, lights: [wrongType]); XCTFail("Wrong-type shape fields must be rejected") }
+        catch { XCTAssertTrue(error is DecodingError || (error as? RelightError)?.code == "INVALID_LIGHT", error.localizedDescription) }
         var temperature = self.draft()
         temperature["colorMode"] = "temperature"
         temperature.removeValue(forKey: "colorInputRGB")
-        temperature["colorTemperatureK"] = 6500
-        await expectError("UNSUPPORTED_LIGHT") { _ = try await runtime.applyDraft(context, draftSeq: 1, lights: [temperature]) }
+        temperature["colorTemperatureK"] = 2600
+        await expectError("INVALID_LIGHT") { _ = try await runtime.applyDraft(context, draftSeq: 1, lights: [temperature]) }
         await registry.closeAll()
+    }
+
+    /// The source is a real file with EXIF rotation; the test performs actual Metal
+    /// preprocessing and Core ML inference, not injected geometry or fake camera tracking.
+    func testEXIFPhotoLoadsInfersEditsCapturesAndReusesBothModelCachesWithoutCamera() async throws {
+        let assetId = "acceptance-photo-\(UUID().uuidString.lowercased())"
+        let assets = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("RelightAssets")
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+        let source = assets.appendingPathComponent(assetId+".bin")
+        defer { try? FileManager.default.removeItem(at: source) }
+        let width = 80, height = 48
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height { for x in 0..<width {
+            let i = (y * width + x) * 4
+            pixels[i] = x < width/2 ? 240 : 20; pixels[i+1] = 30; pixels[i+2] = x < width/2 ? 20 : 240
+        } }
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(pixels) as CFData))
+        let cg = try XCTUnwrap(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: width*4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(source as CFURL, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, cg, [kCGImagePropertyOrientation: 6,
+            kCGImageDestinationLossyCompressionQuality: 1] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let normalized = try ImageSceneSource.load(source.absoluteString).image
+        XCTAssertEqual(CVPixelBufferGetWidth(normalized), height)
+        XCTAssertEqual(CVPixelBufferGetHeight(normalized), width)
+        CVPixelBufferLockBaseAddress(normalized, .readOnly)
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(normalized)).assumingMemoryBound(to: UInt8.self)
+        let stride = CVPixelBufferGetBytesPerRow(normalized), column = height/2
+        let top = width/8 * stride + column*4, bottom = width*7/8 * stride + column*4
+        XCTAssertGreaterThan(base[top+2], 200, "EXIF 6 must rotate the red left half into the top half")
+        XCTAssertLessThan(base[top], 60)
+        XCTAssertGreaterThan(base[bottom], 200, "EXIF 6 must rotate the blue right half into the bottom half")
+        XCTAssertLessThan(base[bottom+2], 60)
+        CVPixelBufferUnlockBaseAddress(normalized, .readOnly)
+
+        let registry = RelightRegistry(resourceBundle: try resources(), eventSink: { _, _ in })
+        XCTAssertEqual(registry.capabilities["imageSupported"] as? Bool, true)
+        XCTAssertEqual(registry.capabilities["maxLights"] as? Int, 8)
+        let opened = try await registry.openScene(["projectId": "actual-photo", "mode": "image",
+            "sourceAssetId": assetId, "sourceUri": source.absoluteString])
+        let runtime = try registry.runtime(sessionId: XCTUnwrap(opened["sessionId"] as? String))
+        let view = MTKView(frame: CGRect(x: 0,y: 0,width: 320,height: 480))
+        try runtime.attach(view); _ = try await runtime.setViewport(size: view.bounds.size, orientation: .portrait)
+        let context = runtime.currentContext()
+        _ = try await runtime.startScene(context)
+        func waitForGeometry(_ target: RelightRuntime) async throws {
+            let deadline = Date().addingTimeInterval(90)
+            while Date() < deadline {
+                let state = target.currentState()
+                if state["modelState"] as? String == "ready", state["geometryStatus"] as? String == "valid" { return }
+                if state["modelState"] as? String == "failed" || state["geometryStatus"] as? String == "failed" {
+                    XCTFail("Photo pipeline failed: \(state)"); return
+                }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            XCTFail("Real photo inference timed out: \(target.currentState())")
+        }
+        func inferenceCount() -> Int { runtime.pipelineSamples().filter { $0.stage == .inference }.count }
+        try await waitForGeometry(runtime)
+        XCTAssertEqual(runtime.currentState()["tracking"] as? String, "notApplicable")
+        XCTAssertEqual(runtime.currentState()["calibrationSelected"] as? Bool, false)
+        XCTAssertEqual(inferenceCount(), 1, "A still image needs one initial inference")
+        let drafts = (0..<9).map { index -> [String: Any] in
+            var value: [String: Any] = ["lightId": "photo-\(index)", "space": "imageUV",
+                "kind": ["point","area","spot"][index % 3], "enabled": index < 8,
+                "pose": ["u": 0.35, "v": 0.6, "zPreview": 0.8, "orientationQuat": [0.0,0.6,0.0,0.8]],
+                "colorMode": "rgb", "colorInputRGB": [0.8,0.4,0.2], "intensityScale": 0.7,
+                "areaWidth": 0.3, "areaHeight": 0.2, "softness": 0.8, "coneAngleDeg": 65]
+            switch index % 3 {
+            case 0: for field in ["areaWidth","areaHeight","softness","coneAngleDeg"] { value.removeValue(forKey: field) }
+            case 1: value.removeValue(forKey: "coneAngleDeg")
+            default: value.removeValue(forKey: "areaWidth"); value.removeValue(forKey: "areaHeight")
+            }
+            if index == 1 { value["colorMode"] = "temperature"; value["colorTemperatureK"] = 2700; value.removeValue(forKey: "colorInputRGB") }
+            return value
+        }
+        let applied = try await runtime.applyDraft(context, draftSeq: 1, lights: drafts)
+        XCTAssertEqual(applied["status"] as? String, "applied")
+        let state = try XCTUnwrap(applied["state"] as? [String: Any])
+        let documentRevision = try XCTUnwrap(state["stateRevision"] as? UInt64)
+        XCTAssertEqual((state["lights"] as? [[String: Any]])?.count, 9, "Disabled document lights must not be truncated")
+        view.frame = CGRect(x: 0,y: 0,width: 480,height: 320)
+        _ = try await runtime.setViewport(size: view.bounds.size, orientation: .landscapeLeft)
+        for mode in ["camera","relight","depth","normals"] { try runtime.setRenderMode(mode) }
+        try await Task.sleep(nanoseconds: 1_100_000_000)
+        XCTAssertEqual(inferenceCount(), 1, "Editing lights and fitting a viewport must reuse the inferred photo surface")
+        XCTAssertEqual(runtime.currentState()["stateRevision"] as? UInt64, documentRevision, "Telemetry/viewport changes cannot invalidate a lighting save")
+        let saved = try await runtime.captureSnapshot(context, expectedDraftSeq: 1, expectedStateRevision: documentRevision)
+        XCTAssertEqual(saved["schemaVersion"] as? Int, 2)
+        XCTAssertEqual(saved["sourceAssetId"] as? String, assetId)
+        XCTAssertNil(saved["mapId"]); XCTAssertNil(saved["mapAssetRefs"])
+        let savedLights = try XCTUnwrap(saved["lights"] as? [[String: Any]])
+        XCTAssertEqual(savedLights.count, 9)
+        XCTAssertEqual(savedLights[1]["kind"] as? String, "area")
+        XCTAssertEqual(savedLights[1]["colorTemperatureK"] as? Float, 2700)
+        XCTAssertEqual(savedLights[8]["enabled"] as? Bool, false)
+        _ = try runtime.setDepthModel(context, model: "da3"); try await waitForGeometry(runtime)
+        XCTAssertEqual(inferenceCount(), 2, "Selecting a second model needs one prediction for that model")
+        _ = try runtime.setDepthModel(context, model: "daV2Small"); try await waitForGeometry(runtime)
+        try await Task.sleep(nanoseconds: 600_000_000)
+        XCTAssertEqual(inferenceCount(), 2, "Returning to an already-inferred model must reuse its cached geometry")
+        let cleared = try await runtime.applyDraft(context, draftSeq: 2, lights: [])
+        let empty = try XCTUnwrap(cleared["state"] as? [String: Any])
+        XCTAssertEqual(empty["canSave"] as? Bool, true)
+        let zero = try await runtime.captureSnapshot(context, expectedDraftSeq: 2,
+            expectedStateRevision: XCTUnwrap(empty["stateRevision"] as? UInt64))
+        XCTAssertTrue(try XCTUnwrap(zero["lights"] as? [[String: Any]]).isEmpty)
+        XCTAssertEqual(zero["sourceAssetId"] as? String, assetId)
+        await registry.closeScene(try XCTUnwrap(opened["sessionId"] as? String))
+        func reopenPhoto() async throws -> (RelightRuntime, MTKView) {
+            let state = try await registry.openScene(["projectId": "actual-photo", "mode": "image",
+                "sourceAssetId": assetId])
+            let target = try registry.runtime(sessionId: XCTUnwrap(state["sessionId"] as? String))
+            let preview = MTKView(frame: CGRect(x: 0,y: 0,width: 320,height: 480))
+            try target.attach(preview); _ = try await target.setViewport(size: preview.bounds.size, orientation: .portrait)
+            _ = try await target.startScene(target.currentContext())
+            return (target,preview)
+        }
+        let reopened = try await reopenPhoto(); try await waitForGeometry(reopened.0)
+        XCTAssertEqual(reopened.0.pipelineSamples().filter { $0.stage == .inference }.count, 0,
+            "Reopening unchanged source bytes must reuse the registry's cached model surface")
+        await registry.closeScene(reopened.0.sessionId)
+        // Change the actual file at the same URL/asset ID. Its new EXIF transform
+        // changes normalized pixels, so the previous source/model cache is invalid.
+        let changed = try XCTUnwrap(CGImageDestinationCreateWithURL(source as CFURL, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(changed,cg,[kCGImagePropertyOrientation: 3,
+            kCGImageDestinationLossyCompressionQuality: 1] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(changed))
+        let replaced = try await reopenPhoto(); try await waitForGeometry(replaced.0)
+        XCTAssertEqual(replaced.0.pipelineSamples().filter { $0.stage == .inference }.count, 1,
+            "Changing source bytes at the same asset ID/URL must force a new prediction")
+        await registry.closeAll()
+    }
+
+    func testImageAssetResolverRejectsEscapeAndMissingFilesWithoutReadingOutsideItsRoot() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let assets = folder.appendingPathComponent("RelightAssets")
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+        let normal = try ImageSceneSource.resolveAssetURI("native-source-123", documentsRoot: folder)
+        XCTAssertEqual(URL(string: normal), assets.appendingPathComponent("native-source-123.bin"))
+        do { _ = try ImageSceneSource.load(normal); XCTFail("Missing source must fail") }
+        catch { XCTAssertEqual((error as? RelightError)?.code, "SOURCE_UNAVAILABLE") }
+        for id in ["", "../escape", "a/b", "a\\b", "with space", "with\nnewline", String(repeating: "x", count: 257)] {
+            XCTAssertThrowsError(try ImageSceneSource.resolveAssetURI(id, documentsRoot: folder)) {
+                XCTAssertEqual(($0 as? RelightError)?.code, "INVALID_SOURCE")
+            }
+        }
+        let outside = folder.appendingPathComponent("outside.jpg")
+        try Data([1,2,3]).write(to: outside)
+        try FileManager.default.createSymbolicLink(at: assets.appendingPathComponent("linked.bin"), withDestinationURL: outside)
+        XCTAssertThrowsError(try ImageSceneSource.resolveAssetURI("linked", documentsRoot: folder)) {
+            XCTAssertEqual(($0 as? RelightError)?.code, "INVALID_SOURCE")
+        }
     }
 
     #if targetEnvironment(simulator)

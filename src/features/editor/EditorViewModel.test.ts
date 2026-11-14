@@ -31,7 +31,7 @@ function harness() {
       return current;
     }),
     applyDraft: vi.fn(async (_context: SceneContext, seq: number, lights: LightDraft[]) => {
-      current = state({ ...current, eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1, appliedDraftSeq: seq, lights: lights.map((light) => ({ ...light, colorLinearRGB: light.colorInputRGB!, colorTransformVersion: 'linear-srgb-v1', basePositionM: current.lights[0].basePositionM, heightM: light.pose.positionM.y - current.lights[0].basePositionM.y })) });
+      current = state({ ...current, eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1, appliedDraftSeq: seq, lights: lights.map((light) => ({ ...light, colorLinearRGB: light.colorInputRGB!, colorTransformVersion: 'linear-srgb-v1', basePositionM: current.lights[0]?.basePositionM, heightM: light.space === 'arWorld' ? light.pose.positionM.y - (current.lights[0]?.basePositionM?.y ?? 0) : 0 })) });
       return { status: 'applied' as const, state: current };
     }),
     selectCalibration: vi.fn(async () => current),
@@ -148,12 +148,34 @@ describe('EditorViewModel native lifecycle', () => {
 });
 
 describe('EditorViewModel light draft and archives', () => {
+  it('edits only the selected light, then deletes it without a late observation resurrecting it', async () => {
+    const h = await connected();
+    const first = state().lights[0];
+    if (first.kind && first.kind !== 'point') throw new Error('Expected legacy point fixture');
+    const second = {...first, lightId: 'softbox', kind: 'area' as const, areaWidth: .6, areaHeight: .4, softness: .5};
+    h.emit(state({lights: [first, second], eventSeq: 2, stateRevision: 2}));
+    h.vm.selectLight('softbox');
+    h.vm.setShapeValue('areaWidth', 1.4);
+    h.vm.completeIntensity(3);
+    await h.vm.flushDrafts();
+    expect(h.vm.getSnapshot().drafts.map(item => item.intensityScale)).toEqual([1,3]);
+    expect(h.vm.getSnapshot().drafts[1].areaWidth).toBe(1.4);
+    h.vm.deleteLight('softbox');
+    await h.vm.flushDrafts();
+    h.emit(state({lights: [first, second], stateRevision: 2, eventSeq: 200, tracking:'limited'}));
+    expect(h.vm.getSnapshot().drafts.map(item => item.lightId)).toEqual(['lamp']);
+    expect(h.vm.getSnapshot().selectedLightId).toBe('lamp');
+    expect(h.vm.getSnapshot().session?.tracking).toBe('limited');
+    h.vm.deleteLight('lamp');
+    await h.vm.flushDrafts();
+    expect(h.vm.getSnapshot().drafts).toEqual([]);
+  });
   it('uses base plane height and flushes final slider values before capture', async () => {
     const h = await connected(); vi.useFakeTimers();
     h.vm.setHeight(1.2); h.vm.completeHeight(2.3); h.vm.completeIntensity(3.8);
     await h.vm.save();
     const lastDraft = vi.mocked(h.engine.applyDraft).mock.calls.at(-1)!;
-    expect(lastDraft[2][0].pose.positionM).toEqual({ x: 2, y: 3.3, z: -3 });
+    expect(lastDraft[2][0].space === 'arWorld' && lastDraft[2][0].pose.positionM).toEqual({ x: 2, y: 3.3, z: -3 });
     expect(lastDraft[2][0].intensityScale).toBe(3.8);
     expect(h.engine.captureSnapshot).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1', sceneEpoch: 1 }), lastDraft[1], h.vm.getSnapshot().session!.stateRevision);
     expect(h.vm.getSnapshot().lastSnapshot?.mapId).toBe('map-1');
@@ -197,10 +219,10 @@ describe('EditorViewModel light draft and archives', () => {
   });
   it('rebases queued height and color edits when a native gesture moves the base', async () => {
     const h = await connected(); vi.useFakeTimers(); h.vm.setHeight(2);
-    const moved = state({ eventSeq: 2, stateRevision: 2, source: 'gesture', lights: state().lights.map((light) => ({ ...light, basePositionM: { x: 5, y: 2, z: -8 }, pose: { ...light.pose, positionM: { x: 5, y: 2.6, z: -8 } } })) });
+    const moved = state({ eventSeq: 2, stateRevision: 2, source: 'gesture', lights: state().lights.filter(light => light.space === 'arWorld').map((light) => ({ ...light, basePositionM: { x: 5, y: 2, z: -8 }, pose: { ...light.pose, positionM: { x: 5, y: 2.6, z: -8 } } })) });
     h.emit(moved); await h.vm.flushDrafts();
     const draft = vi.mocked(h.engine.applyDraft).mock.calls.at(-1)!;
-    expect(draft[2][0].pose.positionM).toEqual({ x: 5, y: 4, z: -8 });
+    expect(draft[2][0].space === 'arWorld' && draft[2][0].pose.positionM).toEqual({ x: 5, y: 4, z: -8 });
     expect(draft[1]).toBe(2);
   });
   it('surfaces archive read errors without preventing real AR startup', async () => {

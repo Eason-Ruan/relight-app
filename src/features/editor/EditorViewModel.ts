@@ -2,7 +2,7 @@ import type {SceneReferenceDTO,TranslationResultDTO} from '../../core/models/lig
 import type {SavePresetOptionsDTO} from '../preset/models/contracts';
 import {validateSceneReference} from '../../core/models/validation';
 import type { ProjectEditorPort } from './ProjectEditorPort';
-import type { CapturedSnapshot, Capabilities, DepthModel, InteractionMode, LightDraft, NativeError, RenderMode, SceneContext, SessionState, SpatialRelightAdapter } from '../../../modules/spatial-relight/src/types';
+import type { CapturedSnapshot, Capabilities, DepthModel, InteractionMode, LightDraft, LightKind, SceneMetrics, Quaternion, NativeError, RenderMode, SceneContext, SessionState, SpatialRelightAdapter } from '../../../modules/spatial-relight/src/types';
 import { ObservableViewModel } from '../../shared/ObservableViewModel';
 import { hexToLinearRGB, linearRGBToHex } from '../../shared/color';
 
@@ -12,6 +12,9 @@ export interface EditorSnapshot {
   session: SessionState | null;
   drafts: LightDraft[];
   draftSeq: number;
+  selectedLightId?: string;
+  placement?: { lightId: string; kind: LightKind };
+  metrics?: SceneMetrics;
   renderMode: RenderMode;
   interactionMode: InteractionMode;
   busy: boolean;
@@ -32,10 +35,8 @@ const initialSnapshot = (): EditorSnapshot => ({
   error: null, notice: null, colorHex: '#FFE0B8', lastSnapshot: null, restoring: false, restorationPending: false,
 });
 function draftsFrom(state: SessionState): LightDraft[] {
-  return state.lights.map(({ lightId, space, pose, colorMode, colorInputRGB, colorTemperatureK, intensityScale }) => ({
-    lightId, space, pose: { positionM: { ...pose.positionM }, orientationQuat: [...pose.orientationQuat] },
-    colorMode, colorInputRGB: colorInputRGB && [...colorInputRGB], colorTemperatureK, intensityScale,
-  }));
+  return state.lights.map(({colorLinearRGB, colorTransformVersion, basePositionM, heightM, ...draft}) => draft);
+
 }
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -84,6 +85,15 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       this.engine.subscribeState((state) => { if (generation === this.generation) this.receive(state); }),
       this.engine.subscribeError((error) => { if (generation === this.generation) this.onNativeError(error); }),
     ];
+    if (this.engine.subscribeMetrics) {
+      this.unsubscribe.push(this.engine.subscribeMetrics((metrics) => {
+        const session = this.snapshot.session;
+        if (generation === this.generation && session?.sessionId === metrics.sessionId &&
+            session.sceneEpoch === metrics.sceneEpoch && metrics.eventSeq > (this.snapshot.metrics?.eventSeq ?? -1)) {
+          this.patch({metrics});
+        }
+      }));
+    }
     void this.initialize(generation);
     return () => {
       if (generation !== this.generation) return;
@@ -149,7 +159,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     this.colorInputDirty = false;
     this.viewReadySessionId = null;
     this.startingSessionId = null;
-    this.patch({ session: null, drafts: [], draftSeq: 0, applying: false, busy: true, phase: 'loading', error: null, notice: null, restoring: !!mapId, interactionMode: 'calibrate' });
+    this.patch({ session: null, drafts: [], draftSeq: 0, selectedLightId: undefined, placement: undefined, metrics: undefined, applying: false, busy: true, phase: 'loading', error: null, notice: null, restoring: !!mapId, interactionMode: 'calibrate' });
     try {
       // The native host runs one opener at a time. An abandoned open must close
       // its late result before a StrictMode remount can create another runtime.
@@ -163,7 +173,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
         await this.engine.closeScene(opened.sessionId);
         return;
       }
-      this.patch({ session: opened, drafts: draftsFrom(opened), draftSeq: opened.appliedDraftSeq });
+      this.patch({ session: opened, drafts: draftsFrom(opened), selectedLightId: opened.lights[0]?.lightId, draftSeq: opened.appliedDraftSeq });
       this.patch(this.snapshot.capabilities?.arSupported
         ? { notice: '正在绑定原生预览…' }
         : { phase: 'unsupported', busy: false, notice: 'AR 补光需要支持 ARKit 的真实 iPhone。当前已绑定原生预览；模拟器无法提供相机和空间追踪。' });
@@ -200,8 +210,16 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
   private receive(next: SessionState): void {
     const current = this.snapshot.session;
     if (!current || current.sessionId !== next.sessionId || next.sceneEpoch < current.sceneEpoch) return;
-    if (next.sceneEpoch === current.sceneEpoch && (next.stateRevision < current.stateRevision || next.eventSeq < current.eventSeq)) return;
     const epochChanged = next.sceneEpoch > current.sceneEpoch;
+    if (!epochChanged) {
+      const newerEvent = next.eventSeq >= current.eventSeq;
+      const newerLights = next.stateRevision >= current.stateRevision && next.appliedDraftSeq >= current.appliedDraftSeq;
+      if (!newerLights && !newerEvent) return;
+      const editing = newerLights ? next : current;
+      const observation = newerEvent ? next : current;
+      next = {...observation, lights: editing.lights, stateRevision: editing.stateRevision,
+        appliedDraftSeq: editing.appliedDraftSeq, source: newerLights ? next.source : undefined};
+    }
     const draftsAccepted = epochChanged || next.appliedDraftSeq >= this.snapshot.draftSeq;
     if (epochChanged) {this.cancelDraftTimer();this.templateReference=null;}
     let drafts = draftsAccepted ? draftsFrom(next) : this.snapshot.drafts;
@@ -213,7 +231,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       drafts = drafts.map((draft) => {
         const before = current.lights.find((light) => light.lightId === draft.lightId)?.basePositionM;
         const after = next.lights.find((light) => light.lightId === draft.lightId)?.basePositionM;
-        if (!before || !after || (before.x === after.x && before.y === after.y && before.z === after.z)) return draft;
+        if (draft.space !== 'arWorld' || !before || !after || (before.x === after.x && before.y === after.y && before.z === after.z)) return draft;
         rebased = true;
         const position = draft.pose.positionM;
         return { ...draft, pose: { ...draft.pose, positionM: { x: position.x + after.x - before.x, y: position.y + after.y - before.y, z: position.z + after.z - before.z } } };
@@ -224,11 +242,17 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
         this.draftTimer = setTimeout(() => { this.draftTimer = null; void this.flushDrafts().catch(() => undefined); }, 0);
       }
     }
+    const placed = this.snapshot.placement && drafts.some(light => light.lightId === this.snapshot.placement?.lightId);
+    const selectedLightId = placed ? this.snapshot.placement?.lightId :
+      drafts.find(light => light.lightId === this.snapshot.selectedLightId)?.lightId ?? drafts[0]?.lightId;
+    const selected = drafts.find(light => light.lightId === selectedLightId);
+    const rgb = selected?.colorInputRGB ?? next.lights.find(light => light.lightId === selectedLightId)?.colorLinearRGB;
     this.patch({
-      session: next, drafts,
-      ...(!next.calibrationSelected ? { interactionMode: 'calibrate' as const } : {}),
-      draftSeq,
-      ...(draftsAccepted && !this.colorInputDirty && drafts[0]?.colorInputRGB ? { colorHex: linearRGBToHex(drafts[0].colorInputRGB) } : {}),
+      session: next, drafts, selectedLightId, draftSeq,
+      ...(epochChanged ? {metrics: undefined} : {}),
+      ...(placed ? {placement: undefined, error: null} : {}),
+      ...(!next.calibrationSelected ? { interactionMode: 'calibrate' as const, placement: undefined } : {}),
+      ...(draftsAccepted && !this.colorInputDirty && rgb ? { colorHex: linearRGBToHex(rgb) } : {}),
       ...(next.lifecycle === 'failed' ? { phase: 'error' as const, busy: false, error: next.message ?? '原生场景运行失败。' } : {}),
     });
     if(this.restorationTargetSeq!==null && next.appliedDraftSeq>=this.restorationTargetSeq) {
@@ -305,22 +329,78 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     }
   };
   readonly setRenderMode = (renderMode: RenderMode): void => this.patch({ renderMode });
-  readonly setInteractionMode = (interactionMode: InteractionMode): void => this.patch({ interactionMode });
+  readonly setInteractionMode = (interactionMode: InteractionMode): void => this.patch({ interactionMode, placement: undefined });
 
-  private editLight(edit: (light: LightDraft) => LightDraft): void {
-    const state = this.snapshot.session;
-    if (this.snapshot.busy || this.snapshot.restorationPending || !state || state.lifecycle !== 'running' || !this.snapshot.drafts[0]) return;
-    const drafts = this.snapshot.drafts.map(edit);
-    this.patch({ drafts, draftSeq: this.snapshot.draftSeq + 1, error: null });
+  readonly selectLight = (id: string): void => {
+    const light = this.snapshot.drafts.find(item => item.lightId === id);
+    if (!light) return;
+    const rgb = light.colorInputRGB ?? this.snapshot.session?.lights.find(item => item.lightId === id)?.colorLinearRGB;
+    this.colorInputDirty = false;
+    this.patch({selectedLightId: id, placement: undefined, error: null, ...(rgb ? {colorHex: linearRGBToHex(rgb)} : {})});
+  };
+  readonly beginPlacement = (kind: LightKind): void => {
+    if (!this.canEdit() || !this.snapshot.session?.calibrationSelected) return;
+    if (!this.hasFreeSlot()) return;
+    const lightId = 'lamp-' + Date.now().toString(36) + '-' + (++this.requestSequence).toString(36);
+    this.patch({placement: {lightId, kind}, interactionMode: 'light', error: null});
+  };
+  readonly cancelPlacement = (): void => this.patch({placement: undefined, interactionMode: 'none'});
+  private canEdit(): boolean {
+    return !this.snapshot.busy && !this.snapshot.restorationPending && this.snapshot.session?.lifecycle === 'running';
+  }
+  private hasFreeSlot(): boolean {
+    if (this.snapshot.drafts.filter(light => light.enabled !== false).length < (this.snapshot.capabilities?.maxLights ?? 1)) return true;
+    this.patch({error: '已达到同时启用的灯数上限，请先关闭一盏。'});
+    return false;
+  }
+  private queueDraft(drafts: LightDraft[]): void {
+    this.patch({drafts, draftSeq: this.snapshot.draftSeq + 1, error: null});
     this.cancelDraftTimer();
     this.draftTimer = setTimeout(() => { this.draftTimer = null; void this.flushDrafts().catch(() => undefined); }, 40);
   }
+  private editLight(edit: (light: LightDraft) => LightDraft): void {
+    const id = this.snapshot.selectedLightId;
+    if (!this.canEdit() || !id) return;
+    this.queueDraft(this.snapshot.drafts.map(light => light.lightId === id ? edit(light) : light));
+  }
+  readonly toggleLight = (id: string): void => {
+    const light = this.snapshot.drafts.find(item => item.lightId === id);
+    if (!this.canEdit() || !light || (light.enabled === false && !this.hasFreeSlot())) return;
+    this.queueDraft(this.snapshot.drafts.map(item => item.lightId === id ? {...item, enabled: item.enabled === false} : item));
+    void this.flushDrafts().catch(() => undefined);
+  };
+  readonly deleteLight = (id: string): void => {
+    const index = this.snapshot.drafts.findIndex(item => item.lightId === id);
+    if (!this.canEdit() || index < 0) return;
+    const drafts = this.snapshot.drafts.filter(item => item.lightId !== id);
+    this.queueDraft(drafts);
+    if (this.snapshot.selectedLightId === id) {
+      const adjacent = drafts[Math.min(index, drafts.length - 1)];
+      if (adjacent) this.selectLight(adjacent.lightId);
+      else this.patch({selectedLightId: undefined, placement: undefined, interactionMode: 'none'});
+    }
+    void this.flushDrafts().catch(() => undefined);
+  };
+  readonly setTemperature = (kelvin: number): void => {
+    const value = Math.round(Math.max(2700, Math.min(8000, kelvin)));
+    this.editLight(({colorInputRGB, ...light}) => ({...light, colorMode: 'temperature', colorTemperatureK: value}));
+  };
+  readonly setShapeValue = (field: 'areaWidth' | 'areaHeight' | 'coneAngleDeg' | 'softness', value: number): void => {
+    this.editLight(light => {
+      if (light.kind === 'area' && field !== 'coneAngleDeg') return {...light, [field]: value};
+      if (light.kind === 'spot' && (field === 'coneAngleDeg' || field === 'softness')) return {...light, [field]: value};
+      return light;
+    });
+  };
+  readonly setOrientation = (orientationQuat: Quaternion): void => {
+    this.editLight(light => light.space === 'arWorld' ? {...light, pose: {...light.pose, orientationQuat}} : light);
+  };
   readonly setHeight = (height: number): void => {
     if (!Number.isFinite(height)) return;
     const value = Math.max(0, Math.min(3, height));
     this.editLight((light) => {
       const base = this.snapshot.session?.lights.find((item) => item.lightId === light.lightId)?.basePositionM;
-      return base ? { ...light, pose: { ...light.pose, positionM: { ...light.pose.positionM, y: base.y + value } } } : light;
+      return base && light.space === 'arWorld' ? { ...light, pose: { ...light.pose, positionM: { ...light.pose.positionM, y: base.y + value } } } : light;
     });
   };
   readonly setIntensity = (intensity: number): void => {
@@ -332,7 +412,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     if (!color) { this.patch({ error: '请输入六位 RGB 十六进制颜色，例如 #FFAA80。' }); return; }
     this.colorInputDirty = false;
     this.patch({ colorHex: linearRGBToHex(color) });
-    this.editLight((light) => ({ ...light, colorMode: 'rgb', colorInputRGB: color }));
+    this.editLight(({colorTemperatureK, ...light}) => ({ ...light, colorMode: 'rgb', colorInputRGB: color }));
     void this.flushDrafts().catch(() => undefined);
   };
   readonly completeHeight = (value: number): void => { this.setHeight(value); void this.flushDrafts().catch(() => undefined); };

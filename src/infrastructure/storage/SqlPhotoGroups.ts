@@ -10,7 +10,7 @@ export class SqlPhotoGroups {
     )).map(r=>({id:r.group_id,name:r.name,createdAt:r.created_at,lights:JSON.parse(r.lights_json)})));
   }
   async save(name:string,lights:readonly PhotoLight[],existing?:{id:string;createdAt:string}):Promise<PhotoLightGroup>{
-    validateName(name);requireInput(lights.length>0,'lights');photoLightsToSnapshot(lights);
+    validateName(name);photoLightsToSnapshot(lights);
     const result:PhotoLightGroup={id:existing?.id??this.id(),name:name.trim(),createdAt:existing?.createdAt??this.now(),lights:JSON.parse(JSON.stringify(lights))};
     validateId(result.id);validateUTC(result.createdAt);
     await this.db.transaction(async c=>{

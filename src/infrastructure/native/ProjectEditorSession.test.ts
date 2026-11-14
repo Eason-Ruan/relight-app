@@ -55,3 +55,12 @@ describe('native-to-project persistence boundary (synthetic native capture, real
     expect((await h.store.projects.listRevisions(h.p.projectId)).items).toHaveLength(0);
   });
 });
+
+it('persists and restores a zero-light AR revision with its map and SQL space',async()=>{
+  const h=await setup(),session=new ProjectEditorSession(h.store,h.p.projectId,h.reader);
+  await session.open();const revision=await session.save({...h.capture,lights:[]},3,7);
+  const row=h.raw.prepare('SELECT space,map_id,schema_version FROM lighting_revisions WHERE revision_id=?').get(revision);
+  expect(row).toMatchObject({space:'arWorld',map_id:h.capture.mapId,schema_version:2});
+  const reopened=await h.reopen(),opened=await new ProjectEditorSession(reopened,h.p.projectId,h.reader).open();
+  expect(opened.lights).toEqual([]);expect(opened.mapId).toBe(h.capture.mapId);
+});

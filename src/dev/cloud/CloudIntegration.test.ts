@@ -1,3 +1,4 @@
+import {photoLightsFromSnapshot,photoLightsToSnapshot} from '../../integration/PhotoLighting';
 /** Real HTTP, disk SQLite and files. Apple UI/token exchange is the only injected test double. */
 import {afterEach,describe,expect,it,vi} from 'vitest';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
@@ -310,4 +311,31 @@ it('rejects private/invalid fields in library backups and keeps earlier snapshot
  await expect(a.auth.client().request('/v1/library','POST',{...snapshot,mapId:'private'})).rejects.toMatchObject({code:'INVALID_INPUT'});
  await expect(a.auth.client().request('/v1/library','POST',{...snapshot,photoGroups:[{id:'g',name:'G',createdAt:new Date().toISOString(),lights:[{id:'l',kind:'area',u:.5,v:.5,zPreview:1,intensity:1,rgb:'invalid'}]}]})).rejects.toMatchObject({code:'INVALID_INPUT'});
  expect(await a.auth.client().readLibrary(backup.backupId)).toEqual(snapshot);
+});
+
+it('round trips v2 multi-shape lights and zero-light revisions through durable cloud sync',async()=>{
+  const h=await setup(),a=await h.device('alice'),{p,revision}=await a.project();
+  const snapshot=photoLightsToSnapshot([
+    {id:'point',kind:'point',enabled:true,u:.1,v:.2,zPreview:1,intensity:1,rgb:[.2,.5,.8]},
+    {id:'area',kind:'area',enabled:false,u:.5,v:.4,zPreview:1,intensity:2,rgb:[1,1,1],areaWidth:.4,areaHeight:.2,softness:.8,orientationQuat:[0,1,0,0]},
+    {id:'spot',kind:'spot',enabled:true,u:.8,v:.6,zPreview:1,intensity:3,rgb:[1,1,1],coneAngleDeg:30,softness:.4,colorTemperatureK:3200},
+  ]);
+  const head=await a.auth.store.projects.commitRevision(p.projectId,revision,snapshot);
+  await a.services().synchronize(a.auth.store.workspace.workspaceId);
+  const remote=await a.auth.client().getProject(p.projectId);
+  expect(remote.document.revisions.find(r=>r.revisionId===head)).toMatchObject({schemaVersion:2,lights:snapshot.lights});
+  const b=await h.device('alice');await b.services().pull(p.projectId);
+  expect((await b.auth.store.projects.getRevision(head)).lights).toEqual(snapshot.lights);
+  const group=await a.auth.store.photoGroups.save('v2 shapes',photoLightsFromSnapshot(snapshot.lights));
+  await a.auth.store.photoGroups.save('Empty plan',[]);
+  const library=await a.auth.store.library.snapshot(),receipt=await a.auth.client().backupLibrary(library);
+  await b.auth.store.library.restore(receipt.backupId,await b.auth.client().readLibrary(receipt.backupId));
+  const restored=await b.auth.store.photoGroups.list();
+  expect(restored.find(g=>g.name==='v2 shapes')?.lights).toEqual(group.lights);
+  expect(restored.find(g=>g.name==='Empty plan')?.lights).toEqual([]);
+
+  const empty=await a.auth.store.projects.commitRevision(p.projectId,head,photoLightsToSnapshot([]));
+  await a.services().synchronize(a.auth.store.workspace.workspaceId);
+  const next=await a.auth.client().getProject(p.projectId);
+  expect(next.document.revisions.find(r=>r.revisionId===empty)).toMatchObject({schemaVersion:2,lights:[]});
 });

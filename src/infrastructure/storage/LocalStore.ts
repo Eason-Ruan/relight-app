@@ -1,3 +1,4 @@
+import {migrateLightingSnapshot} from '../../core/models/migration';
 import {SqlLibrary} from './SqlLibrary';
 import {SqlPhotoGroups} from './SqlPhotoGroups';
 import type {CloudRecord} from '../../features/cloud/models/contracts';
@@ -351,6 +352,7 @@ export class LocalStore {
   /** Prepared files + metadata + map + version/head/outbox in ONE database transaction. */
   async commitPrepared(input: PreparedCommit): Promise<string> {
     validateLightingSnapshot(input.snapshot);
+    input={...input,snapshot:migrateLightingSnapshot(input.snapshot)};
     for(const prepared of input.assets)validatePreparedAsset(prepared);
     if(input.map) {
       validateMap(input.map);

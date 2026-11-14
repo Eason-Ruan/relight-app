@@ -61,7 +61,7 @@ function color(value: Record<string, unknown>): void {
 }
 export function validateSchemaVersion(value: unknown): void {
   requireInput(Number.isSafeInteger(value) && Number(value) > 0, 'schemaVersion');
-  if (value !== LIGHTING_SCHEMA_VERSION) throw new BusinessError('UNSUPPORTED_SCHEMA_VERSION', 'Unsupported payload schema.', { schemaVersion: value });
+  if (value !== 1 && value !== LIGHTING_SCHEMA_VERSION) throw new BusinessError('UNSUPPORTED_SCHEMA_VERSION', 'Unsupported payload schema.', { schemaVersion: value });
 }
 export function validateLightingSnapshot(input: unknown): asserts input is LightingSnapshotDTO {
   const value = record(input, 'snapshot');
@@ -73,7 +73,8 @@ export function validateLightingSnapshot(input: unknown): asserts input is Light
   for (const item of value.lights) {
     const light = record(item, 'light');
     keys(light, ['lightId', 'space', 'pose', 'colorMode', 'colorInputRGB', 'colorTemperatureK',
-      'intensityScale', 'colorLinearRGB', 'colorTransformVersion', 'photoAppearance'], 'light');
+      'intensityScale', 'colorLinearRGB', 'colorTransformVersion', 'photoAppearance',
+      'kind', 'enabled', 'areaWidth', 'areaHeight', 'softness', 'coneAngleDeg'], 'light');
     validateId(light.lightId, 'lightId');
     requireInput(!ids.has(light.lightId), 'lightId'); ids.add(light.lightId);
     requireInput(light.space === 'imageUV' || light.space === 'arWorld', 'space');
@@ -96,7 +97,14 @@ export function validateLightingSnapshot(input: unknown): asserts input is Light
     color(light); rgb(light.colorLinearRGB, 'colorLinearRGB');
     requireInput(typeof light.colorTransformVersion === 'string' && light.colorTransformVersion.length > 0, 'colorTransformVersion');
     nonnegative(light.intensityScale, 'intensityScale');
+    if (value.schemaVersion === 1) requireInput(['kind','enabled','areaWidth','areaHeight','softness','coneAngleDeg'].every(field=>light[field]===undefined),'light.v1');
+    if (value.schemaVersion === 2) {
+      validateLightParameters(light, light.space as string);
+      requireInput(Number(light.intensityScale) <= 4, 'intensityScale');
+      if (light.colorMode === 'temperature') range(light.colorTemperatureK, 2700, 8000, 'colorTemperatureK');
+    }
   }
+  if (value.schemaVersion === 2) requireInput(value.lights.filter(l => (l as Record<string, unknown>).enabled === true).length <= 8, 'lights.enabled');
   requireInput(spaces.size <= 1, 'lights.space');
   const ar = spaces.has('arWorld') || value.mapId !== undefined;
   if (ar) {
@@ -165,7 +173,9 @@ export function validatePresetRevision(input: unknown): asserts input is PresetR
   const p = record(input, 'presetRevision');
   keys(p, ['presetRevisionId', 'presetId', 'schemaVersion', 'lightIntents', 'createdAt'], 'presetRevision');
   validateId(p.presetId, 'presetId'); validateId(p.presetRevisionId, 'presetRevisionId');
-  validateUTC(p.createdAt); validateSchemaVersion(p.schemaVersion);
+  validateUTC(p.createdAt);
+  requireInput(Number.isSafeInteger(p.schemaVersion) && Number(p.schemaVersion)>0,'schemaVersion');
+  if(p.schemaVersion!==1)throw new BusinessError('UNSUPPORTED_SCHEMA_VERSION','Unsupported preset schema.',{schemaVersion:p.schemaVersion});
   requireInput(Array.isArray(p.lightIntents), 'lightIntents');
   const ids = new Set<string>();
   for (const item of p.lightIntents) {
@@ -187,9 +197,25 @@ export function validateLightDrafts(input:unknown):asserts input is readonly Lig
   requireInput(Array.isArray(input),'drafts');
   const lights=input.map(value=>{
     const light=record(value,'draft');
-    keys(light,['lightId','space','pose','colorMode','colorInputRGB','colorTemperatureK','intensityScale'],'draft');
+    keys(light,['lightId','space','pose','colorMode','colorInputRGB','colorTemperatureK','intensityScale','kind','enabled','areaWidth','areaHeight','softness','coneAngleDeg'],'draft');
     return {...light,colorLinearRGB:[0,0,0],colorTransformVersion:'draft-validation'};
   });
   const ar=lights.some(l=>'space' in l&&l.space==='arWorld');
-  validateLightingSnapshot({schemaVersion:1,lights,...(ar?{mapId:'draft-validation-map',mapAssetRefs:{worldMapAssetId:'draft-validation-asset'}}:{})});
+  validateLightingSnapshot({schemaVersion:lights.some(l=>'kind' in l && l.kind!==undefined)?2:1,lights,...(ar?{mapId:'draft-validation-map',mapAssetRefs:{worldMapAssetId:'draft-validation-asset'}}:{})});
+}
+
+function range(value:unknown,min:number,max:number,field:string):void {
+  finite(value,field); requireInput(value >= min && value <= max,field);
+}
+function validateLightParameters(light:Record<string,unknown>,space:string):void {
+  requireInput(['point','area','spot'].includes(String(light.kind)),'kind');
+  requireInput(typeof light.enabled === 'boolean','enabled');
+  for (const field of ['areaWidth','areaHeight']) {
+    if (light.kind === 'area' || light[field] !== undefined) range(light[field],space === 'arWorld' ? .05 : .02,space === 'arWorld' ? 2 : 1,field);
+  }
+  if (light.kind === 'point') requireInput(light.areaWidth===undefined && light.areaHeight===undefined && light.softness===undefined && light.coneAngleDeg===undefined,'point.parameters');
+  if (light.kind === 'area') requireInput(light.coneAngleDeg===undefined,'area.parameters');
+  if (light.kind === 'spot') requireInput(light.areaWidth===undefined && light.areaHeight===undefined,'spot.parameters');
+  if (light.kind === 'area' || light.kind === 'spot') range(light.softness,0,1,'softness');
+  if (light.kind === 'spot' || light.coneAngleDeg !== undefined) range(light.coneAngleDeg,5,120,'coneAngleDeg');
 }

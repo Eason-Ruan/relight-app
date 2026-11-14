@@ -29,6 +29,7 @@ struct FramePacket: @unchecked Sendable {
     let projection: simd_float4x4
     let trackingNormal: Bool
     let calibration: CalibrationPatch?
+    var imageMode = false
     var selectableOutlines: [[SIMD3<Float>]] = []
     var planeOutlines: [[SIMD3<Float>]] = []
 }
@@ -92,18 +93,39 @@ struct DepthSnapshot: Sendable {
 
 struct LightState: Codable, Sendable {
     var id = UUID()
+    var lightId = ""
     var anchorName: String { "relight-lamp-\(id.uuidString)" }
     var basePosition: SIMD3<Float>
     var height: Float = 0.6
     var color: SIMD3<Float> = SIMD3(1, 0.88, 0.72)
     var intensity: Float = 1.0
+    var kind = "point"
+    var enabled = true
+    var orientationQuat: [Float] = [0,0,0,1]
+    var areaWidth: Float = 0.6
+    var areaHeight: Float = 0.4
+    var softness: Float = 0.5
+    var coneAngleDeg: Float = 45
+    var colorMode = "rgb"
+    var colorTemperatureK: Float?
+    var space = "arWorld"
+    var u: Float = 0.5
+    var v: Float = 0.5
+    var zPreview: Float = 0.6
     var worldPosition: SIMD3<Float> { basePosition + SIMD3(0, height, 0) }
 }
 
 struct RenderState: @unchecked Sendable {
     var frame: FramePacket?
     var depth: DepthSnapshot?
-    var light: LightState?
+    var lights: [LightState] = []
+    var activeLightId: String?
+    var imageMode = false
+    /// Compatibility for old callers; production rendering uses the whole collection.
+    var light: LightState? {
+        get { lights.first }
+        set { lights = newValue.map { [$0] } ?? [] }
+    }
     var mode: RenderMode = .relight
     var epoch: UInt64 = 0
     var lightingEnabled = true

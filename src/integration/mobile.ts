@@ -8,6 +8,11 @@ export {ProjectEditorSession} from '../infrastructure/native/ProjectEditorSessio
 export type {LightingRevisionDTO} from '../features/project/models/contracts';
 export {spatialRelight,readNativeArchiveFiles} from '../../modules/spatial-relight';
 
-export {photoLightsToSnapshot,photoLightsFromSnapshot,type PhotoLight} from './PhotoLighting';
+export {photoLightsToSnapshot,photoLightsFromSnapshot,photoLightsForEditing,type PhotoLight} from './PhotoLighting';
 export type {PhotoLightGroup} from '../infrastructure/storage/SqlPhotoGroups';
 export {PhotoPlanService} from './PhotoPlanService';
+
+export {PhotoRelightPreview,type PhotoRelightPreviewHandle} from '../features/photo/PhotoRelightPreview';
+export {PhotoLightControls,createPhotoLight,photoLightAngles,photoLightOrientation} from '../features/photo/PhotoLightControls';
+
+export {photoLightColorHex,photoLightDisplayRGB,photoAreaDimensions} from '../features/photo/photoNativeDrafts';

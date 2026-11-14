@@ -12,7 +12,7 @@ describe('business boundary validation', () => {
   });
   it.each([
     null,
-    { ...imageSnapshotFixture(), schemaVersion: 2 },
+    { ...imageSnapshotFixture(), schemaVersion: 99 },
     { ...imageSnapshotFixture(), lights: [null] },
     { ...imageSnapshotFixture(), token: 'not-allowed' },
     { ...imageSnapshotFixture(), mapId: 'map-1' },
@@ -32,7 +32,7 @@ describe('business boundary validation', () => {
       lights: [{ ...imageSnapshotFixture().lights[0], colorLinearRGB: new Array(3) }] })).toThrow(BusinessError);
   });
   it('distinguishes unsupported schema from malformed input', () => {
-    expect(() => validateLightingSnapshot({ ...imageSnapshotFixture(), schemaVersion: 2 })).toThrow(
+    expect(() => validateLightingSnapshot({ ...imageSnapshotFixture(), schemaVersion: 99 })).toThrow(
       expect.objectContaining({ code: 'UNSUPPORTED_SCHEMA_VERSION' }));
   });
   it('rejects mixing AR and image coordinates or AR without map registration data', () => {

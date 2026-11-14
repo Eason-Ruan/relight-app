@@ -1,6 +1,6 @@
 import type {PresetRevisionDTO} from '../preset/models/contracts';
 import type {PhotoLightGroup} from '../../infrastructure/storage/SqlPhotoGroups';
-import {photoLightsToSnapshot} from '../../integration/PhotoLighting';
+import {validatePhotoLightGroup} from '../../integration/PhotoLighting';
 import {requireInput,validateId,validateName,validateUTC,validatePresetRevision} from '../../core/models/validation';
 import {object} from './validation';
 export interface LibrarySnapshot{
@@ -17,9 +17,9 @@ export function validateLibrarySnapshot(input:unknown):asserts input is LibraryS
  for(const g of s.photoGroups){
    object(g,['id','name','createdAt','lights'],'photoGroup');validateId(g.id);validateName(g.name);validateUTC(g.createdAt);
    requireInput(!ids.has(g.id),'photoGroup.duplicate');ids.add(g.id);
-   requireInput(Array.isArray(g.lights)&&g.lights.length>0,'photoGroup.lights');
-   for(const l of g.lights)object(l,['id','kind','u','v','zPreview','intensity','rgb','areaSize','softness'],'photoLight');
-   photoLightsToSnapshot(g.lights);
+   requireInput(Array.isArray(g.lights)&&g.lights.length>=0,'photoGroup.lights');
+   for(const l of g.lights)object(l,['id','kind','u','v','zPreview','intensity','rgb','areaSize','softness','enabled','areaWidth','areaHeight','coneAngleDeg','orientationQuat','colorTemperatureK'],'photoLight');
+   validatePhotoLightGroup(g.lights);
  }
  const versions=new Set<string>();
  for(const p of s.presets){

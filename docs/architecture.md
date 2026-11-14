@@ -52,7 +52,7 @@ flowchart TD
 | Assets | 持久文件、上传/下载、SHA-256/大小校验、授权读取 | 跨设备原生地图导入、自动文件回收 |
 | Sync | 固定 outbox、FIFO/租约/重试、幂等回执、远端冲突及双方历史合并 | 外部部署与多设备真机验收 |
 
-业务灯光契约使用按 `space` 区分的 pose：`arWorld.positionM` 是米，`imageUV` 使用 `u/v/zPreview`。模板存可移植意图，项目的 LightingRevision 存完整现场快照；`resolve` 缺少主体、尺度或地图参考时不得猜测位置。光源转译是纯运算服务；颜色转换保留 RGB 或色温输入语义，原生快照保存解析后的线性 RGB 与转换版本。当前业务转译接口没有提供者，技术演示仅实现 UI sRGB 到原生线性 RGB 的直接输入转换。
+业务灯光契约使用按 `space` 区分的 pose：`arWorld.positionM` 是米，`imageUV` 使用 `u/v/zPreview`。模板存可移植意图，项目的 LightingRevision 存完整现场快照；`resolve` 缺少主体、尺度或地图参考时不得猜测位置。光源转译是纯运算服务；颜色转换保留 RGB 或色温输入语义，原生快照保存解析后的线性 RGB 与转换版本。当前业务转译接口没有提供者。编辑器支持 RGB 与原生色温解析。
 
 ## 原生桥接
 
@@ -61,30 +61,30 @@ flowchart TD
 | API | 契约与效果 |
 | --- | --- |
 | `getCapabilities()` | 报告实际 AR 支持、模式、光源/颜色限制与计算策略 |
-| `openScene({projectId, mode, sourceAssetId?, mapId?, depthModel?})` | 创建新 session；当前仅支持 `mode: 'ar'`，恢复时传原生存档 `mapId` |
+| `openScene({projectId, mode, sourceAssetId?, sourceUri?, mapId?, depthModel?})` | AR 恢复传原生存档 `mapId`；图片模式传原图资产 ID，也可以提供资产层已经解析的本机 URI |
 | `setDepthModel(ctx, model)` | 同一会话切换 `daV2Small` / `da3`；从完整状态读取 `depthModel` 和 `modelState` |
 | `startScene(ctx)` / `getState(ctx)` | 启动场景 / 读取权威完整状态；读取用于恢复调用方的状态认知 |
 | `applyDraft(ctx, draftSeq, lights)` | 返回 `applied` 或 `superseded` 及完整状态；顺序号阻止旧草稿覆盖新草稿 |
 | `selectCalibration(ctx, point, viewportRevision)` | 使用指定预览版本中的归一化点选择校准平面 |
-| `placeOrMoveLight(ctx, lightId, point, viewportRevision)` | 使用 AR 平面点击放置或移动唯一光源 |
-| `captureSnapshot(ctx, expectedDraftSeq, expectedStateRevision)` | 检查捕获条件与版本，写入不可变原生演示存档 |
+| `placeOrMoveLight(ctx, lightId, point, viewportRevision)` | 使用预览坐标放置或移动指定 ID 的光源 |
+| `captureSnapshot(ctx, expectedDraftSeq, expectedStateRevision)` | 检查捕获条件与版本；AR 归档地图和灯，照片返回含原图资产 ID 的灯光快照 |
 | `suspendScene(ctx)` / `resumeScene(ctx)` | 暂停 / 恢复相机、推理与渲染工作 |
 | `closeScene(sessionId)` | 关闭并释放该 session；可重复调用 |
 | `getLastDemoSnapshot()` | 读取本机最近演示存档或返回 `null` |
 
-`ctx = {sessionId, sceneEpoch, requestId}`。点击点为 `{x, y}`，范围 0–1；`viewportRevision` 防止旋转/布局变更后的旧点击落到错误坐标。View 的 `renderMode` 为 `camera | relight | depth | normals`，`interactionMode` 为 `calibrate | light`。原生 View 的点击直接进入相同运行时，随后用完整状态通知 JS。
+`ctx = {sessionId, sceneEpoch, requestId}`。点击点为 `{x, y}`，范围 0–1；`viewportRevision` 防止旋转/布局变更后的旧点击落到错误坐标。View 可显示原图、补光、深度、法线与 Demo 校准视图。手势按 `interactionMode` 和 `activeLightId` 校准、移动或瞄准，新增时由 `placementKind` 指定灯型。原生 View 的点击直接进入相同运行时，随后用完整状态通知 JS。
 
 模块事件 `onStateChanged`、`onLightChanged`、`onGeometryState` 均携带完整 `SessionState`；`onError` 携带结构化 `code/message/recoverable` 及可选 session/epoch/request 标识。View 另有 `onPreviewReady({sessionId,viewportRevision})` 与 `onViewError`。预览就绪不代表模型、追踪、几何或保存就绪。
 
 状态包括 session/epoch、`eventSeq`、`stateRevision`、`appliedDraftSeq`、生命周期、预览与 viewport 版本、模型状态、AR tracking/mapping、校准选择、几何状态、光源与 `canSave`。JS 丢弃其他 session、旧 epoch、旧 revision 或旧事件；内部原生 `processingEpoch` 还会使暂停/关闭前排队的帧、推理和渲染完成回调失效。
 
-与飞书 435 版对照，Expo 适配层、Swift Runtime、按 `sessionId` 绑定的原生视图、单一 AR 会话、异步深度推理、Metal 渲染、状态回传与地图快照均已接入。原生渲染目前支持单盏 RGB 点光源的 AR 场景。图片场景、多灯、方向性照明、色温与 RN 指标事件尚待接入。`RuntimeVersions.commit()` 同步递增 `stateRevision` 和 `eventSeq`，两者尚未按文档定义独立计数。
+AR 和图片共用原生 Renderer。图片在 EXIF 转正后计算相对深度，用 imageUV 和独立的 zPreview 放灯，按原图和模型复用几何。灯光提交与锚点修正更新 stateRevision；状态事件另以 eventSeq 排序，降频的 onMetrics 通知 RN 当前性能。
 
 ## 光源、草稿与颜色
 
 `LightDraft` 的 `pose.positionM` 是发光点在 AR 世界坐标中的米制位置。原生 `LightSnapshot` 额外返回平面基准位置 `basePositionM` 和 `heightM`。高度控件使用 `positionM.y = basePositionM.y + heightM`，不会把世界坐标 y 误当成离地高度。
 
-当前仅支持一个 `arWorld` 点光源、RGB、单位方向四元数 `[0,0,0,1]`。`imageUV`、色温、多灯与非单位方向出现在未来 DTO 中，但原生能力明确拒绝这些请求。UI 高度范围 0–3 m，强度范围 0–4 倍。
+每个场景最多同时启用 8 盏灯。点光、面光与聚光的照度在线性空间累加，然后统一压缩高光。面光为单侧矩形发射面，聚光在内外锥之间插值。方向四元数将灯局部 −Z 变换到场景方向。色温范围 2700–8000 K，强度 0–4 倍。
 
 UI 十六进制颜色采用 sRGB 编码。`src/shared/color.ts` 按 sRGB 分段传递函数解码，再把线性 RGB 写入 `colorInputRGB`；原生按线性 sRGB 使用和归档，并返回 `colorLinearRGB` / `colorTransformVersion: 'linear-srgb-v1'`。相机自身的 YCbCr/色彩元数据转换在 GPU 渲染与预处理中完成，独立于 UI 颜色输入。
 
@@ -102,7 +102,7 @@ ViewModel 即时发布滑动草稿并合并短时更新，串行提交最新草�
 
 ## 保存、恢复与生命周期
 
-原生演示存档位于应用 Application Support 下 `SpatialRelight/Maps/<mapId>/`，包含安全归档的 ARWorldMap、灯光快照与可选参考 JPEG；独立 `latest-demo.plist` 记录最近存档。每次保存发布新目录，已有 mapId 不覆盖。快照 `schemaVersion: 1` 包含 `mapId/lights/appliedDraftSeq/stateRevision/createdAt/referenceImageUri?/mapAssetRefs`；引用标识采用 `relight-map://`，当前只供原生本地存档使用。
+原生演示存档位于应用 Application Support 下 `SpatialRelight/Maps/<mapId>/`，包含安全归档的 ARWorldMap、灯光快照与可选参考 JPEG；独立 `latest-demo.plist` 记录最近存档。每次保存发布新目录，已有 mapId 不覆盖。新写快照 `schemaVersion: 2`，兼容读取 v1。AR 快照包含 `mapId/lights/appliedDraftSeq/stateRevision/createdAt/referenceImageUri?/mapAssetRefs`；引用标识采用 `relight-map://`，当前只供原生本地存档使用。
 
 正式项目通过 ProjectEditorSession 在捕获后提交 LocalStore；资产、地图、版本、head 和可选队列处于同一 SQLite 事务。演示入口仍只保存原生演示存档。
 

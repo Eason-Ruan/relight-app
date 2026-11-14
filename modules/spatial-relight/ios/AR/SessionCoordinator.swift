@@ -37,10 +37,10 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     private var calibrationAnchorID: UUID?
     private var selectedLocalPoint = SIMD3<Float>.zero
     private var patch: CalibrationPatch?
-    private var lampAnchor: ARAnchor?
+    private var lampAnchors: [UUID: ARAnchor] = [:]
     private var restoreStart: TimeInterval?
-    private var expectedLampName: String?
-    private var restoredLampFound = false
+    private var expectedLampNames: Set<String> = []
+    private var restoredLampNames: Set<String> = []
     private var restoreTimedOut = false
     private var isPaused = true
     private var isClosed = false
@@ -77,15 +77,18 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         }
     }
     func run(epoch: UInt64, map: ARWorldMap? = nil, light: LightState? = nil) async throws {
+        try await run(epoch: epoch, map: map, lights: light.map { [$0] } ?? [])
+    }
+    func run(epoch: UInt64, map: ARWorldMap? = nil, lights: [LightState]) async throws {
         try await perform {
             guard !self.isClosed else { throw RelightError(code: "SESSION_CLOSED", message: "This scene is closed.") }
             self.epoch = epoch; self.isPaused = false; self.patch = nil; self.selectedPlane = nil
             self.footprintCache.removeAll()
-            self.calibrationAnchorID = nil; self.lampAnchor = nil; self.stableSince = nil; self.lastStatusTime = 0
+            self.calibrationAnchorID = nil; self.lampAnchors.removeAll(); self.stableSince = nil; self.lastStatusTime = 0
             self.minimumFrameTime = ProcessInfo.processInfo.systemUptime
             self.restoreStart = map == nil ? nil : self.minimumFrameTime
-            self.expectedLampName = map == nil ? nil : light?.anchorName
-            self.restoredLampFound = false; self.restoreTimedOut = false
+            self.expectedLampNames = map == nil ? [] : Set(lights.map(\.anchorName))
+            self.restoredLampNames.removeAll(); self.restoreTimedOut = false
             let configuration = ARWorldTrackingConfiguration()
             configuration.planeDetection = [.horizontal, .vertical]
             configuration.worldAlignment = .gravity; configuration.isLightEstimationEnabled = false
@@ -97,9 +100,9 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             }
             configuration.initialWorldMap = map
             self.exchange.update {
-                let revision = $0.depthRevision, mode = $0.mode
+                let revision = $0.depthRevision, mode = $0.mode, activeLightId = $0.activeLightId
                 $0 = RenderState(mode: mode, epoch: epoch, depthRevision: revision)
-                $0.light = light; $0.lightingEnabled = map == nil
+                $0.activeLightId = activeLightId; $0.lights = lights; $0.lightingEnabled = map == nil
             }
             self.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
         }
@@ -124,8 +127,8 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     func close(epoch: UInt64) async {
         _ = try? await perform {
             self.epoch = epoch; self.isClosed = true; self.isPaused = true; self.session.pause()
-            self.session.delegate = nil; self.patch = nil; self.lampAnchor = nil
-            self.exchange.update { $0.frame = nil; $0.depth = nil; $0.light = nil; $0.lightingEnabled = false; $0.epoch = epoch }
+            self.session.delegate = nil; self.patch = nil; self.lampAnchors.removeAll(); self.expectedLampNames.removeAll(); self.restoredLampNames.removeAll()
+            self.exchange.update { $0.frame = nil; $0.depth = nil; $0.lights = []; $0.lightingEnabled = false; $0.epoch = epoch }
         }
     }
     func calibrate(at point: CGPoint, epoch: UInt64) async throws {
@@ -162,6 +165,11 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         }
     }
     func placeLight(at point: CGPoint, epoch: UInt64) async throws -> LightState {
+        let existing = exchange.read().lights.first
+        return try await placeLight(at: point, epoch: epoch,
+                                    lightId: existing?.lightId ?? UUID().uuidString.lowercased(), kind: existing?.kind ?? "point")
+    }
+    func placeLight(at point: CGPoint, epoch: UInt64, lightId: String, kind: String) async throws -> LightState {
         try await perform {
             try self.requireActive(epoch)
             guard self.patch != nil else {
@@ -172,33 +180,91 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
                   let hit = self.raycast(point) else {
                 throw RelightError(code: "NO_PLANE", message: "Wait for normal tracking and tap a recognized plane to place the light.")
             }
-            var light = self.exchange.read().light ?? LightState(basePosition: .zero)
+            let current = self.exchange.read().lights
+            let existing = current.first { $0.lightId == lightId }
+            guard existing != nil || current.filter(\.enabled).count < 8 else {
+                throw RelightError(code: "MAX_LIGHTS_EXCEEDED", message: "A scene supports up to eight enabled lights.")
+            }
+            var light = existing ?? LightState(basePosition: .zero)
+            light.lightId = lightId
+            if existing == nil { light.kind = kind }
             let p = hit.worldTransform.columns.3
             light.basePosition = SIMD3(p.x, p.y, p.z)
+            if existing == nil, light.kind != "point" {
+                light.orientationQuat = Self.orientation(toward: light.basePosition - light.worldPosition)
+            }
             self.replaceLamp(light)
             return light
         }
     }
-    func applyLight(_ light: LightState?, epoch: UInt64) async throws {
+    func aimLight(at point: CGPoint, epoch: UInt64, lightId: String) async throws -> LightState {
         try await perform {
             try self.requireActive(epoch)
-            if let light { self.replaceLamp(light) }
-            else {
-                if let anchor = self.lampAnchor { self.session.remove(anchor: anchor) }
-                self.lampAnchor = nil; self.exchange.update { $0.light = nil }
+            guard self.restoreStart == nil, !self.restoreTimedOut,
+                  let frame = self.session.currentFrame, case .normal = frame.camera.trackingState,
+                  let hit = self.raycast(point) else {
+                throw RelightError(code: "NO_PLANE", message: "Tap a recognized surface to aim this light.")
             }
+            guard var light = self.exchange.read().lights.first(where: { $0.lightId == lightId }) else {
+                throw RelightError(code: "LIGHT_NOT_FOUND", message: "The selected light no longer exists.")
+            }
+            let p = hit.worldTransform.columns.3
+            let direction = SIMD3(p.x,p.y,p.z) - light.worldPosition
+            guard simd_length_squared(direction) > 0.000001 else {
+                throw RelightError(code: "INVALID_AIM", message: "Aim at a surface away from the light emitter.")
+            }
+            light.orientationQuat = Self.orientation(toward: direction)
+            self.replaceLamp(light)
+            return light
         }
     }
-    private func replaceLamp(_ light: LightState) {
-        let old = exchange.read().light
-        if old?.id != light.id || old?.basePosition != light.basePosition || lampAnchor == nil {
-            if let anchor = lampAnchor { session.remove(anchor: anchor) }
+    private static func orientation(toward direction: SIMD3<Float>) -> [Float] {
+        guard simd_length_squared(direction) > 0.000001 else { return [0,0,0,1] }
+        let q = simd_quatf(from: SIMD3<Float>(0,0,-1), to: simd_normalize(direction)).vector
+        return [q.x,q.y,q.z,q.w]
+    }
+    func applyLight(_ light: LightState?, epoch: UInt64) async throws {
+        try await applyLights(light.map { [$0] } ?? [], epoch: epoch)
+    }
+    func applyLights(_ lights: [LightState], epoch: UInt64) async throws {
+        try await perform {
+            try self.requireActive(epoch)
+            guard lights.filter(\.enabled).count <= 8,
+                  Set(lights.map(\.id)).count == lights.count,
+                  Set(lights.map(\.lightId)).count == lights.count else {
+                throw RelightError(code: "INVALID_LIGHTS", message: "Lights require unique IDs and at most eight enabled emitters.")
+            }
+            let ids = Set(lights.map(\.id))
+            for id in Array(self.lampAnchors.keys) where !ids.contains(id) {
+                if let anchor = self.lampAnchors.removeValue(forKey: id) { self.session.remove(anchor: anchor) }
+            }
+            self.expectedLampNames.formIntersection(Set(lights.map(\.anchorName)))
+            self.restoredLampNames.formIntersection(self.expectedLampNames)
+            let previous = self.exchange.read().lights
+            for light in lights {
+                self.updateLampAnchor(light, previous: previous.first { $0.id == light.id })
+            }
+            self.exchange.update { $0.lights = lights }
+        }
+    }
+    private func updateLampAnchor(_ light: LightState, previous: LightState?) {
+        if previous == nil || previous?.basePosition != light.basePosition || lampAnchors[light.id] == nil {
+            if let anchor = lampAnchors[light.id] { session.remove(anchor: anchor) }
             var transform = matrix_identity_float4x4
             transform.columns.3 = SIMD4(light.basePosition, 1)
             let anchor = ARAnchor(name: light.anchorName, transform: transform)
-            lampAnchor = anchor; session.add(anchor: anchor)
+            lampAnchors[light.id] = anchor; session.add(anchor: anchor)
         }
-        exchange.update { $0.light = light }
+    }
+    private func replaceLamp(_ light: LightState) {
+        let previous = exchange.read().lights.first { $0.id == light.id }
+        updateLampAnchor(light, previous: previous)
+        // A gesture is one document mutation; batched applyLights bypasses this
+        // helper and publishes its complete collection once after all anchor edits.
+        exchange.update {
+            if let index = $0.lights.firstIndex(where: { $0.id == light.id }) { $0.lights[index] = light }
+            else { $0.lights.append(light) }
+        }
     }
     func captureMap(epoch: UInt64) async throws -> ARWorldMap {
         try await withCheckedThrowingContinuation { continuation in
@@ -207,8 +273,8 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
                     try self.requireActive(epoch)
                     guard let frame = self.session.currentFrame, frame.worldMappingStatus == .mapped,
                           case .normal = frame.camera.trackingState, self.restoreStart == nil,
-                          !self.restoreTimedOut, self.exchange.read().light != nil else {
-                        throw RelightError(code: "MAP_NOT_READY", message: "Place a light and continue scanning until the map can be saved.")
+                          !self.restoreTimedOut else {
+                        throw RelightError(code: "MAP_NOT_READY", message: "Continue scanning until normal tracking and a mapped scene are available.")
                     }
                     self.session.getCurrentWorldMap { map, error in
                         self.queue.async {
@@ -274,9 +340,9 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         }
         if normal { if stableSince == nil { stableSince = frame.timestamp } } else { stableSince = nil }
         if let restore = restoreStart {
-            if normal && restoredLampFound {
-                restoreStart = nil; expectedLampName = nil; exchange.update { $0.lightingEnabled = true }
-                onMessage(epoch, "Map and light restored. Select an unobstructed plane to recalibrate depth.")
+            if normal && expectedLampNames.isSubset(of: restoredLampNames) {
+                restoreStart = nil; expectedLampNames.removeAll(); restoredLampNames.removeAll(); exchange.update { $0.lightingEnabled = true }
+                onMessage(epoch, "Map and lights restored. Select an unobstructed plane to recalibrate depth.")
             } else if ProcessInfo.processInfo.systemUptime - restore >= 30 {
                 restoreTimedOut = true; restoreStart = nil
                 exchange.update { $0.lightingEnabled = false; $0.depth = nil }
@@ -324,7 +390,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             default: mapping = "notAvailable"
             }
             onStatus(SessionStatus(epoch: epoch, tracking: restoreStart == nil ? tracking : "relocalizing", mapping: mapping,
-                canSave: normal && frame.worldMappingStatus == .mapped && exchange.read().light != nil && restoreStart == nil && !restoreTimedOut,
+                canSave: normal && frame.worldMappingStatus == .mapped && restoreStart == nil && !restoreTimedOut,
                 restoring: restoreStart != nil, restoreTimedOut: restoreTimedOut, calibrationSelected: patch != nil))
         }
     }
@@ -333,17 +399,34 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     private func updateAnchors(_ anchors: [ARAnchor]) {
         guard !isPaused, !isClosed else { return }
         for anchor in anchors {
-            if let expectedLampName, anchor.name == expectedLampName { restoredLampFound = true; lampAnchor = anchor }
-            guard anchor.name == exchange.read().light?.anchorName,
-                  anchor.identifier == lampAnchor?.identifier || anchor.name == expectedLampName else { continue }
+            guard let name = anchor.name,
+                  var light = exchange.read().lights.first(where: { $0.anchorName == name }) else { continue }
+            if expectedLampNames.contains(name), restoreStart != nil, lampAnchors[light.id] == nil {
+                restoredLampNames.insert(name); lampAnchors[light.id] = anchor
+            }
+            // A removed/replaced anchor may arrive late. Matching its name alone is
+            // insufficient: only the currently installed native anchor owns this light.
+            guard lampAnchors[light.id]?.identifier == anchor.identifier else { continue }
             let p = anchor.transform.columns.3
-            guard var light = exchange.read().light, light.basePosition != SIMD3(p.x,p.y,p.z) else { continue }
-            light.basePosition = SIMD3(p.x,p.y,p.z); exchange.update { $0.light = light }; onLight(epoch, light)
+            guard light.basePosition != SIMD3(p.x,p.y,p.z) else { continue }
+            light.basePosition = SIMD3(p.x,p.y,p.z)
+            var accepted = false
+            exchange.update {
+                guard let index = $0.lights.firstIndex(where: { $0.id == light.id }) else { return }
+                $0.lights[index] = light; accepted = true
+            }
+            if accepted { onLight(epoch, light) }
         }
     }
     func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
         guard !isPaused, !isClosed else { return }
-        for anchor in anchors { footprintCache.removeValue(forKey: anchor.identifier) }
+        for anchor in anchors {
+            footprintCache.removeValue(forKey: anchor.identifier)
+            if let id = lampAnchors.first(where: { $0.value.identifier == anchor.identifier })?.key {
+                lampAnchors.removeValue(forKey: id)
+                if let name = anchor.name { restoredLampNames.remove(name) }
+            }
+        }
         if anchors.contains(where: { $0.identifier == selectedPlane }) { selectedPlane = nil }
         if anchors.contains(where: { $0.identifier == calibrationAnchorID }) { calibrationAnchorID = nil }
         if patch != nil, selectedPlane == nil, calibrationAnchorID == nil {

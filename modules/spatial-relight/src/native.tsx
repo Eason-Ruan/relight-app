@@ -1,18 +1,21 @@
 import React from 'react';
 import { requireNativeModule, requireNativeViewManager } from 'expo-modules-core';
 import { View, type ViewProps } from 'react-native';
-import type { InteractionMode, NativeError, RenderMode, SessionState, SpatialRelightAdapter, StateEvent } from './types';
+import type { InteractionMode, LightKind, SceneMetrics, NativeError, RenderMode, SessionState, SpatialRelightAdapter, StateEvent } from './types';
 
 type Subscription = { remove(): void };
-type NativeModule = Omit<SpatialRelightAdapter, 'subscribeState' | 'subscribeError'> & {
+type NativeModule = Omit<SpatialRelightAdapter, 'subscribeState' | 'subscribeError' | 'subscribeMetrics'> & {
   getArchiveFiles(mapId: string): Promise<import('./types').NativeArchiveFiles>;
   addListener(event: StateEvent, listener: (event: SessionState) => void): Subscription;
+  addListener(event: 'onMetrics', listener: (event: SceneMetrics) => void): Subscription;
   addListener(event: 'onError', listener: (event: NativeError) => void): Subscription;
 };
 export interface SpatialRelightViewProps extends ViewProps {
   sessionId: string;
   renderMode: RenderMode | 'calibration';
   interactionMode: InteractionMode;
+  activeLightId?: string;
+  placementKind?: LightKind;
   onPreviewReady?: (event: { nativeEvent: { sessionId: string; viewportRevision: number } }) => void;
   onViewError?: (event: { nativeEvent: NativeError }) => void;
 }
@@ -42,6 +45,11 @@ export const spatialRelight: SpatialRelightAdapter = {
   applyDraft: async (ctx, seq, lights) => moduleOrThrow().applyDraft(ctx, seq, lights),
   selectCalibration: async (ctx, point, revision) => moduleOrThrow().selectCalibration(ctx, point, revision),
   placeOrMoveLight: async (ctx, id, point, revision) => moduleOrThrow().placeOrMoveLight(ctx, id, point, revision),
+  aimLight: async (ctx, id, point, revision) => {
+    const method = moduleOrThrow().aimLight;
+    if (!method) throw new Error('当前原生版本不支持灯光瞄准');
+    return method(ctx, id, point, revision);
+  },
   captureSnapshot: async (ctx, seq, revision) => moduleOrThrow().captureSnapshot(ctx, seq, revision),
   suspendScene: async (ctx) => moduleOrThrow().suspendScene(ctx),
   resumeScene: async (ctx) => moduleOrThrow().resumeScene(ctx),
@@ -50,6 +58,10 @@ export const spatialRelight: SpatialRelightAdapter = {
   subscribeState: (listener) => {
     const subscriptions = native ? (['onStateChanged', 'onLightChanged', 'onGeometryState'] as const).map((event) => native!.addListener(event, listener)) : [];
     return () => subscriptions.forEach((subscription) => subscription.remove());
+  },
+  subscribeMetrics: (listener) => {
+    const subscription = native?.addListener('onMetrics', listener);
+    return () => subscription?.remove();
   },
   subscribeError: (listener) => {
     const subscription = native?.addListener('onError', listener);

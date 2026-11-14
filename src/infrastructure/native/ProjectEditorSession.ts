@@ -1,3 +1,4 @@
+import {migrateLightingSnapshot} from '../../core/models/migration';
 import type {SceneReferenceDTO} from '../../core/models/lighting';
 import type {LightCapabilitiesDTO} from '../../features/translation/models/contracts';
 import type {SavePresetOptionsDTO} from '../../features/preset/models/contracts';
@@ -25,7 +26,7 @@ export class ProjectEditorSession implements ProjectEditorPort {
     const info=await this.archives(plan.map.mapId).catch(()=>{
       throw new BusinessError('MAP_NOT_READY','当前设备没有这份地图的原生场景存档。跨设备地图导入尚未接入，请在原设备打开。');
     });
-    const lights:LightDraft[]=plan.snapshot.lights.map(light=>{
+    const lights:LightDraft[]=migrateLightingSnapshot(plan.snapshot).lights.map(light=>{
       if(light.space!=='arWorld')throw new BusinessError('UNSUPPORTED_CAPABILITY','This editor requires AR world lights.');
       return {...light,pose:{positionM:{...light.pose.positionM},orientationQuat:[...light.pose.orientationQuat]}};
     });
@@ -34,14 +35,21 @@ export class ProjectEditorSession implements ProjectEditorPort {
     return {projectId:this.projectId,revisionId:version,sourcePresetRevisionId:source,mapId:plan.map.mapId,lights,referenceImageUri:info.preview?.uri};
   }
   async save(capture:CapturedSnapshot,expectedDraftSeq:number,expectedStateRevision:number,sourcePresetRevisionId?:string){
+    if(capture.sourceAssetId!==undefined){
+      const project=await this.store.projects.get(this.projectId);
+      const snapshot=adaptNativeSnapshot(capture,undefined,{workspaceId:this.store.workspace.workspaceId,projectId:this.projectId,sourceAssetId:project.sourceAssetId,expectedDraftSeq,expectedStateRevision});
+      const revision=await this.store.commitPrepared({projectId:this.projectId,expectedHead:this.head,snapshot,assets:[],sourcePresetRevisionId});
+      this.head=revision;this.savedRevision=revision;return revision;
+    }
+    if(!capture.mapId)throw new BusinessError('MAP_NOT_READY','AR capture requires a map.');
     const files=await this.archives(capture.mapId);
-    const workspaceId=this.store.workspace.workspaceId;
+    const workspaceId=this.store.workspace.workspaceId,mapId=capture.mapId;
     const make=(part:'worldMap'|'reference'):PreparedAssetDTO=>{
       const info=part==='worldMap'?files.worldMap:files.preview;
       if(!info)throw new BusinessError('ASSET_UNAVAILABLE','Archive preview unavailable.');
       return {metadata:{assetId:'archive-'+capture.mapId+'-'+part,workspaceId,kind:part==='worldMap'?'worldMap':'mapPreview',
         contentType:part==='worldMap'?'application/octet-stream':'image/jpeg',byteSize:info.byteSize,sha256:info.sha256},
-        locator:{kind:'nativeArchive',mapId:capture.mapId,part}};
+        locator:{kind:'nativeArchive',mapId,part}};
     };
     const worldMap=make('worldMap'),preview=files.preview?make('reference'):undefined;
     const map={mapId:capture.mapId,projectId:this.projectId,worldMapAssetId:worldMap.metadata.assetId,

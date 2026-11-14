@@ -1,29 +1,52 @@
 export type DepthModel = 'daV2Small' | 'da3';
 export type RenderMode = 'camera' | 'relight' | 'depth' | 'normals';
-export type InteractionMode = 'calibrate' | 'light';
+export type InteractionMode = 'calibrate' | 'light' | 'aim' | 'none';
+export type LightKind = 'point' | 'area' | 'spot';
 export type Vec3 = Readonly<{ x: number; y: number; z: number }>;
 export type RGB = readonly [number, number, number];
 export type Quaternion = readonly [number, number, number, number];
 export type ViewportPoint = Readonly<{ x: number; y: number }>;
 export type SceneContext = Readonly<{ sessionId: string; sceneEpoch: number; requestId: string }>;
 
-/** Position is the emitter position, in metres. RGB values are linear sRGB. */
-export interface LightDraft {
+export type LightPlacement =
+  | { space: 'arWorld'; pose: { positionM: Vec3; orientationQuat: Quaternion } }
+  | { space: 'imageUV'; pose: { u: number; v: number; zPreview: number; orientationQuat: Quaternion } };
+
+export type LightShape =
+  | { kind?: 'point'; areaWidth?: never; areaHeight?: never; softness?: never; coneAngleDeg?: never }
+  | { kind: 'area'; areaWidth: number; areaHeight: number; softness: number; coneAngleDeg?: never }
+  | { kind: 'spot'; coneAngleDeg: number; softness: number; areaWidth?: never; areaHeight?: never };
+
+export type LightDraft = LightPlacement & LightShape & {
   lightId: string;
-  space: 'arWorld' | 'imageUV';
-  pose: { positionM: Vec3; orientationQuat: Quaternion };
+  enabled?: boolean;
   colorMode: 'rgb' | 'temperature';
   colorInputRGB?: RGB;
   colorTemperatureK?: number;
   intensityScale: number;
-}
-export interface LightSnapshot extends LightDraft {
+};
+export type LightSnapshot = LightDraft & {
   colorLinearRGB: RGB;
   colorTransformVersion: string;
-  basePositionM: Vec3;
-  heightM: number;
+  basePositionM?: Vec3;
+  heightM?: number;
+};
+export interface SceneMetrics {
+  sessionId: string;
+  sceneEpoch: number;
+  eventSeq: number;
+  stateRevision: number;
+  appliedDraftSeq: number;
+  fps: number;
+  gpuMilliseconds: number;
+  inferenceMilliseconds?: number;
+  coverage: number;
+  p95FrameMilliseconds?: number;
+  thermalState?: string;
 }
 export interface SessionState {
+  mode?: 'ar' | 'image';
+  sourceAssetId?: string;
   sessionId: string;
   sceneEpoch: number;
   eventSeq: number;
@@ -34,8 +57,8 @@ export interface SessionState {
   viewportRevision: number;
   depthModel: DepthModel;
   modelState: 'loading' | 'ready' | 'failed';
-  tracking: 'initializing' | 'normal' | 'limited' | 'relocalizing' | 'unavailable';
-  mapping: 'notAvailable' | 'limited' | 'extending' | 'mapped';
+  tracking: 'initializing' | 'normal' | 'limited' | 'relocalizing' | 'unavailable' | 'notApplicable';
+  mapping: 'notAvailable' | 'limited' | 'extending' | 'mapped' | 'notApplicable';
   calibrationSelected: boolean;
   geometryStatus: 'waitingCalibration' | 'valid' | 'stale' | 'failed';
   lights: LightSnapshot[];
@@ -47,6 +70,11 @@ export interface SessionState {
   requestId?: string;
 }
 export interface Capabilities {
+  apiVersion?: number;
+  supportedModes?: ('ar' | 'image')[];
+  supportedLightKinds?: LightKind[];
+  parameterRanges?: Readonly<Record<'intensityScale' | 'areaSizeM' | 'areaSizeImage' | 'softness' | 'coneAngleDeg' | 'heightM', readonly [number, number]>>;
+  temperatureRangeK?: readonly [number, number];
   arSupported: boolean;
   imageSupported: boolean;
   maxLights: number;
@@ -61,19 +89,21 @@ export interface OpenSceneRequest {
   projectId: string;
   mode: 'ar' | 'image';
   sourceAssetId?: string;
+  sourceUri?: string;
   mapId?: string;
   /** Omitted: native defaults to daV2Small for every new scene. */
   depthModel?: DepthModel;
 }
 export interface CapturedSnapshot {
-  schemaVersion: 1;
-  mapId: string;
+  schemaVersion: 1 | 2;
+  sourceAssetId?: string;
+  mapId?: string;
   lights: LightSnapshot[];
   appliedDraftSeq: number;
   stateRevision: number;
   createdAt: string;
   referenceImageUri?: string;
-  mapAssetRefs: { worldMapAssetId: string; mapPreviewAssetId?: string };
+  mapAssetRefs?: { worldMapAssetId: string; mapPreviewAssetId?: string };
 }
 export interface NativeError {
   code: string;
@@ -93,12 +123,14 @@ export interface SpatialRelightAdapter {
   applyDraft(context: SceneContext, draftSeq: number, lights: LightDraft[]): Promise<{ status: 'applied' | 'superseded'; state: SessionState }>;
   selectCalibration(context: SceneContext, point: ViewportPoint, viewportRevision: number): Promise<SessionState>;
   placeOrMoveLight(context: SceneContext, lightId: string, point: ViewportPoint, viewportRevision: number): Promise<SessionState>;
+  aimLight?(context: SceneContext, lightId: string, point: ViewportPoint, viewportRevision: number): Promise<SessionState>;
   captureSnapshot(context: SceneContext, expectedDraftSeq: number, expectedStateRevision: number): Promise<CapturedSnapshot>;
   suspendScene(context: SceneContext): Promise<SessionState>;
   resumeScene(context: SceneContext): Promise<SessionState>;
   closeScene(sessionId: string): Promise<void>;
   getLastDemoSnapshot(): Promise<CapturedSnapshot | null>;
   subscribeState(listener: (state: SessionState) => void): () => void;
+  subscribeMetrics?(listener: (metrics: SceneMetrics) => void): () => void;
   subscribeError(listener: (error: NativeError) => void): () => void;
 }
 

@@ -29,9 +29,9 @@ export function presetFixture(): PresetRevisionDTO {
     lightIntents: [{ lightId: 'key', role: 'key', directionRelative: { x: 0, y: 0, z: -1 }, distanceScale: 1,
       orientationQuat: [0, 0, 0, 1], color: { colorMode: 'rgb', colorInputRGB: [1, 0.8, 0.5] }, intensityScale: 0.6 }] };
 }
-export function nativeCaptureFixture(projectId: string): { capture: CapturedSnapshot; prepared: PreparedNativeMapDTO } {
+export function nativeCaptureFixture(projectId: string): { capture: CapturedSnapshot & {mapId: string}; prepared: PreparedNativeMapDTO } {
   const mapId = '11111111-1111-4111-8111-111111111111';
-  const capture: CapturedSnapshot = {
+  const capture: CapturedSnapshot & {mapId: string} = {
     schemaVersion: 1, mapId, appliedDraftSeq: 3, stateRevision: 7, createdAt: FIXTURE_TIME,
     referenceImageUri: 'file:///sample-only/reference.jpg',
     mapAssetRefs: { worldMapAssetId: 'relight-map://' + mapId + '/world-map', mapPreviewAssetId: 'relight-map://' + mapId + '/reference' },

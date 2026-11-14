@@ -1,10 +1,15 @@
 import type {LocalStore} from '../infrastructure/storage/LocalStore';
 import {BusinessError} from '../core/models/errors';
 import {validateName} from '../core/models/validation';
-import {photoLightsFromSnapshot,photoLightsToSnapshot} from './PhotoLighting';
+import {photoLightsForEditing,photoLightsFromSnapshot,photoLightsToSnapshot} from './PhotoLighting';
 /** Explicit normalized-photo layout reuse; never performs AR space conversion or rendering. */
 export class PhotoPlanService{
   constructor(private readonly store:LocalStore){}
+  async prepareGroupForEditing(groupId:string){
+    const group=(await this.store.photoGroups.list()).find(g=>g.id===groupId);
+    if(!group)throw new BusinessError('INVALID_INPUT','图片灯光组不存在。');
+    return photoLightsForEditing(group.lights);
+  }
   async apply(projectId:string,groupId:string){
     const group=(await this.store.photoGroups.list()).find(g=>g.id===groupId);
     if(!group)throw new BusinessError('UNSUPPORTED_CAPABILITY','此模板需要场景转换接口。当前可直接复用个人图片灯光组。');

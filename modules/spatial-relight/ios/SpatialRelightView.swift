@@ -11,7 +11,12 @@ public final class SpatialRelightView: ExpoView {
     private var planeCoaching: ARCoachingOverlayView?
     private var runtime: RelightRuntime?
     private var renderMode = "relight"
-    var interactionMode = "calibrate"
+    var interactionMode = "calibrate" { didSet { if oldValue != interactionMode {gestureGeneration &+= 1;pendingDrag=nil} } }
+    var placementKind = "point"
+    private var activeLightId: String?
+    private var pendingDrag: CGPoint?
+    private var dragInFlight = false
+    private var gestureGeneration: UInt64 = 0
     private var layoutGeneration: UInt64 = 0
     private var lastReadyRevision: UInt64 = 0
 
@@ -22,19 +27,27 @@ public final class SpatialRelightView: ExpoView {
         metalView.autoResizeDrawable = false
         addSubview(metalView)
         metalView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
+        metalView.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(dragged(_:))))
     }
 
     func bind(_ next: RelightRuntime) throws {
         if runtime !== next {
             runtime?.detach(metalView)
             removePlaneCoaching()
-            runtime = next
+            runtime = next; gestureGeneration &+= 1; pendingDrag = nil
             lastReadyRevision = 0
         }
         if window != nil { try next.attach(metalView) }
         try next.setRenderMode(renderMode)
+        next.setActiveLight(activeLightId)
         updatePlaneCoaching()
         setNeedsLayout()
+    }
+
+    func setActiveLight(_ id: String?) {
+        if activeLightId != id {gestureGeneration &+= 1;pendingDrag=nil}
+        activeLightId = id
+        runtime?.setActiveLight(id)
     }
 
     func setRenderMode(_ mode: String) {
@@ -44,7 +57,7 @@ public final class SpatialRelightView: ExpoView {
     }
 
     private func updatePlaneCoaching() {
-        guard renderMode == "calibration", let runtime, window != nil,
+        guard renderMode == "calibration", let runtime, runtime.sceneMode == "ar", window != nil,
               ARWorldTrackingConfiguration.isSupported else {
             removePlaneCoaching()
             return
@@ -69,7 +82,7 @@ public final class SpatialRelightView: ExpoView {
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
-            layoutGeneration &+= 1
+            layoutGeneration &+= 1; gestureGeneration &+= 1; pendingDrag = nil
             runtime?.detach(metalView)
             lastReadyRevision = 0
         } else {
@@ -83,7 +96,10 @@ public final class SpatialRelightView: ExpoView {
         metalView.frame = bounds
         guard window != nil, bounds.width > 0, bounds.height > 0, let runtime else { return }
         let orientation = window?.windowScene?.effectiveGeometry.interfaceOrientation ?? .portrait
-        metalView.drawableSize = orientation.isLandscape ? CGSize(width: 960, height: 720) : CGSize(width: 720, height: 960)
+        if runtime.sceneMode == "image" {
+            let scale=960/max(bounds.width,bounds.height)
+            metalView.drawableSize=CGSize(width:max(1,(bounds.width*scale).rounded()),height:max(1,(bounds.height*scale).rounded()))
+        } else { metalView.drawableSize = orientation.isLandscape ? CGSize(width: 960, height: 720) : CGSize(width: 720, height: 960) }
         layoutGeneration &+= 1
         let generation = layoutGeneration, size = bounds.size
         Task { @MainActor [weak self, weak runtime] in
@@ -101,23 +117,52 @@ public final class SpatialRelightView: ExpoView {
 
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, let runtime, bounds.width > 0, bounds.height > 0 else { return }
+        guard interactionMode != "none" else { return }
+        let state = runtime.currentState()
+        if runtime.sceneMode == "image" {
+            guard let activeLightId,(state["lights"] as? [[String:Any]])?.contains(where: {$0["lightId"] as? String == activeLightId}) == true else {return}
+        }
         let point = gesture.location(in: metalView)
         let normalized: [String: Any] = ["x": point.x / bounds.width, "y": point.y / bounds.height]
-        let state = runtime.currentState(), context = runtime.currentContext()
+        let context = runtime.currentContext()
         let revision = state["viewportRevision"] as? UInt64 ?? 0
-        let lightId = (state["lights"] as? [[String: Any]])?.first?["lightId"] as? String ?? UUID().uuidString.lowercased()
-        let mode = interactionMode
+        let lightId = activeLightId ?? (state["lights"] as? [[String: Any]])?.first?["lightId"] as? String ?? UUID().uuidString.lowercased()
+        let mode = interactionMode,kind=placementKind
         Task { @MainActor [weak self] in
             do {
                 if mode == "calibrate" {
                     _ = try await runtime.selectCalibration(context, point: normalized, viewportRevision: revision, source: "gesture")
                 } else if mode == "light" {
-                    _ = try await runtime.placeOrMoveLight(context, lightId: lightId, point: normalized, viewportRevision: revision, source: "gesture")
+                    _ = try await runtime.placeOrMoveLight(context, lightId: lightId, point: normalized, viewportRevision: revision, kind: kind, source: "gesture")
+                } else if mode == "aim" {
+                    _ = try await runtime.aimLight(context, lightId: lightId, point: normalized, viewportRevision: revision, source: "gesture")
                 } else { throw RelightError(code: "INVALID_INTERACTION", message: "Unknown interaction mode.") }
             } catch {
                 runtime.emitError(error, context: context)
                 if let self, self.runtime === runtime, self.window != nil { self.report(error) }
             }
+        }
+    }
+
+    @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
+        guard runtime?.sceneMode == "image", interactionMode == "light", activeLightId != nil,
+              bounds.width>0,bounds.height>0, [UIGestureRecognizer.State.began,.changed,.ended].contains(gesture.state) else { return }
+        guard let runtime, let id=activeLightId,(runtime.currentState()["lights"] as? [[String:Any]])?.contains(where: {$0["lightId"] as? String == id}) == true else {return}
+        pendingDrag = gesture.location(in:metalView)
+        drainDrag()
+    }
+    private func drainDrag() {
+        guard !dragInFlight,let runtime,let id=activeLightId,let point=pendingDrag,window != nil else {return}
+        pendingDrag=nil;dragInFlight=true
+        let generation=gestureGeneration,context=runtime.currentContext()
+        let revision=runtime.currentState()["viewportRevision"] as? UInt64 ?? 0
+        let normalized:[String:Any]=["x":min(1,max(0,point.x/bounds.width)),"y":min(1,max(0,point.y/bounds.height))]
+        Task { @MainActor [weak self,weak runtime] in
+            guard let self,let runtime else {return}
+            defer {self.dragInFlight=false;if self.gestureGeneration==generation {self.drainDrag()}}
+            guard self.runtime === runtime,self.gestureGeneration==generation else {return}
+            do {_ = try await runtime.placeOrMoveLight(context,lightId:id,point:normalized,viewportRevision:revision,kind:self.placementKind,source:"gesture")}
+            catch {if self.runtime === runtime,self.gestureGeneration==generation {runtime.emitError(error,context:context)}}
         }
     }
 

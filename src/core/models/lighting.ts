@@ -10,7 +10,14 @@ export type LightPlacementDTO =
   | { space: 'arWorld'; pose: { positionM: Vector3DTO; orientationQuat: Quaternion } }
   | { space: 'imageUV'; pose: { u: number; v: number; zPreview: number; orientationQuat: Quaternion } };
 /** imageUV/zPreview are never interpreted as metres. RGB is always linear sRGB. */
-export type LightDraftDTO = LightPlacementDTO & ColorInputDTO & { lightId: BusinessId; intensityScale: number };
+export type LightKind = 'point' | 'area' | 'spot';
+/** v1 readers may omit these fields; every v2 snapshot writes explicit kind and enabled. */
+export type LightShapeDTO =
+  | {kind?:'point';areaWidth?:never;areaHeight?:never;softness?:never;coneAngleDeg?:never}
+  | {kind:'area';areaWidth:number;areaHeight:number;softness:number;coneAngleDeg?:never}
+  | {kind:'spot';coneAngleDeg:number;softness:number;areaWidth?:never;areaHeight?:never};
+export type LightParametersDTO = LightShapeDTO & {enabled?:boolean};
+export type LightDraftDTO = LightPlacementDTO & ColorInputDTO & LightParametersDTO & { lightId: BusinessId; intensityScale: number };
 export interface PhotoAppearanceDTO { kind: 'area' | 'point' | 'spot'; areaSize?: number; softness?: number }
 /** Photo editor parameters are preserved as planning metadata; native rendering support is capability-gated. */
 export type LightSnapshotDTO = LightDraftDTO & { colorLinearRGB: RGB; colorTransformVersion: string; photoAppearance?: PhotoAppearanceDTO };

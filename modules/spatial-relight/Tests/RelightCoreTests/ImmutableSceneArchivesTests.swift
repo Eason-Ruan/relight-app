@@ -18,7 +18,7 @@ final class ImmutableSceneArchivesTests: XCTestCase {
         let first = archive(id: UUID().uuidString.lowercased(), rgb: [1,0,0])
         let second = archive(id: UUID().uuidString.lowercased(), rgb: [0,0,1])
         try await store.save(first); try await store.save(second)
-        let old = try await store.load(mapId: first.snapshot.mapId)
+        let old = try await store.load(mapId: XCTUnwrap(first.snapshot.mapId))
         let latest = try await store.latestSnapshot()
         XCTAssertEqual(old.snapshot, first.snapshot)
         XCTAssertEqual(old.light.nativeId, first.light.nativeId)
@@ -31,7 +31,7 @@ final class ImmutableSceneArchivesTests: XCTestCase {
         catch { XCTAssertEqual((error as? RelightError)?.code, "IMMUTABLE_MAP") }
         let afterFailure = try await store.latestSnapshot()
         XCTAssertEqual(afterFailure, second.snapshot)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(first.snapshot.mapId+"/world-map.archive").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(try XCTUnwrap(first.snapshot.mapId)+"/world-map.archive").path))
     }
     func testMissingIndexReturnsNilAndPathTraversalNeverReadsOutsideRoot() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -54,7 +54,7 @@ final class ImmutableSceneArchivesTests: XCTestCase {
         catch { XCTAssertEqual((error as? RelightError)?.code, "STALE_OPERATION") }
         let latest = try await store.latestSnapshot()
         XCTAssertEqual(latest, first.snapshot)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(late.snapshot.mapId).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(try XCTUnwrap(late.snapshot.mapId)).path))
         let children = try FileManager.default.contentsOfDirectory(atPath: root.path)
         XCTAssertFalse(children.contains { $0.hasPrefix(".pending-") })
     }
