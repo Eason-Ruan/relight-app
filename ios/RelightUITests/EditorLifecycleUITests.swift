@@ -34,6 +34,9 @@ final class EditorLifecycleUITests: XCTestCase {
             let unavailable = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "模拟器无法提供相机和空间追踪")).firstMatch
             XCTAssertTrue(unavailable.exists)
             assertControlsFitHorizontally(app)
+            app.buttons["校准"].tap()
+            XCTAssertTrue(app.staticTexts["校准可视化"].exists)
+            waitForPreview(app, landscape: false)
             app.buttons["灯光"].tap()
             XCTAssertTrue(app.staticTexts["离地高度"].exists)
             app.buttons["存档"].tap()

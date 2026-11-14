@@ -4,9 +4,9 @@ import Metal
 import simd
 
 enum RenderMode: Int, CaseIterable, Identifiable {
-    case camera, relight, depth, normals
+    case camera, relight, depth, normals, calibration
     var id: Int { rawValue }
-    var title: String { ["原图", "补光", "深度", "法线"][rawValue] }
+    var title: String { ["原图", "补光", "深度", "法线", "校准"][rawValue] }
 }
 
 struct FrameGeometry: @unchecked Sendable {
@@ -29,6 +29,7 @@ struct FramePacket: @unchecked Sendable {
     let projection: simd_float4x4
     let trackingNormal: Bool
     let calibration: CalibrationPatch?
+    var planeOutlines: [[SIMD3<Float>]] = []
 }
 
 struct CalibrationPatch: Sendable {

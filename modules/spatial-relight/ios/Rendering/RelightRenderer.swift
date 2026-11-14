@@ -32,6 +32,8 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
     private var indexCount = 0
     private var meshKey: MeshKey?
     private var previousDisplayTime: TimeInterval?
+    private let planesLayer = CAShapeLayer()
+    private let patchLayer = CAShapeLayer()
     private let lampMarker = CAShapeLayer()
     @MainActor private weak var attachedView: MTKView?
     private let lifecycleLock = NSLock()
@@ -146,6 +148,12 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         lampMarker.removeFromSuperlayer()
         lampMarker.contentsScale = view.contentScaleFactor
         lampMarker.isHidden = true
+        for (layer, color) in [(planesLayer, UIColor.systemCyan), (patchLayer, UIColor.systemYellow)] {
+            layer.fillColor = color.withAlphaComponent(0.13).cgColor
+            layer.strokeColor = color.cgColor
+            layer.lineWidth = 2
+            view.layer.addSublayer(layer)
+        }
         view.layer.addSublayer(lampMarker)
         view.delegate = self
         previousDisplayTime = nil
@@ -157,6 +165,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         view.isPaused = true
         lampMarker.removeFromSuperlayer()
         lampMarker.isHidden = true
+        planesLayer.removeFromSuperlayer(); patchLayer.removeFromSuperlayer()
         attachedView = nil
         lifecycleLock.lock()
         lifecycleGeneration &+= 1
@@ -168,6 +177,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         suspended = true
         lifecycleGeneration &+= 1
         lifecycleLock.unlock()
+        planesLayer.path = nil; patchLayer.path = nil
         attachedView?.isPaused = true
         lampMarker.isHidden = true
     }
@@ -225,7 +235,15 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         let interval = previousDisplayTime.map { (now - $0) * 1_000 } ?? 0
         previousDisplayTime = now
         let state = exchange.read()
-        guard let frame = state.frame else { lampMarker.isHidden = true; return }
+        guard let frame = state.frame else {
+            planesLayer.path = nil; patchLayer.path = nil; lampMarker.isHidden = true
+            return
+        }
+        if state.mode == .calibration && frame.trackingNormal && frame.geometry.epoch == state.epoch {
+            showCalibration(frame, in: view.bounds)
+        } else if planesLayer.path != nil || patchLayer.path != nil {
+            planesLayer.path = nil; patchLayer.path = nil
+        }
         let cpu = profiler.begin(.renderCPU, frame: frame.geometry)
         defer { profiler.end(cpu) }
         renderSequence &+= 1
@@ -451,6 +469,44 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         } catch { delivery.callback(.failure(error)) }
     }
 
+    @MainActor private func showCalibration(_ frame: FramePacket, in bounds: CGRect) {
+        let matrix = frame.projection * simd_inverse(frame.geometry.cameraToWorld)
+        func outline(_ polygons: [[SIMD3<Float>]]) -> CGPath {
+            let path = CGMutablePath()
+            for polygon in polygons where polygon.count >= 3 {
+                let clip = polygon.map { matrix * SIMD4($0, 1) }
+                // Clip edges to the Metal near plane before projecting to screen.
+                var visible: [SIMD4<Float>] = []
+                var previous = clip[clip.count - 1]
+                for point in clip {
+                    if (previous.z >= 0) != (point.z >= 0) {
+                        visible.append(previous + (point - previous) * (previous.z / (previous.z - point.z)))
+                    }
+                    if point.z >= 0 { visible.append(point) }
+                    previous = point
+                }
+                guard visible.count >= 3, visible.allSatisfy({ $0.w > 0 }) else { continue }
+                let points = visible.map {
+                    CGPoint(x: CGFloat($0.x / $0.w + 1) * bounds.width / 2,
+                            y: CGFloat(1 - $0.y / $0.w) * bounds.height / 2)
+                }
+                path.addLines(between: points)
+                path.closeSubpath()
+            }
+            return path
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        planesLayer.frame = bounds; patchLayer.frame = bounds
+        planesLayer.path = outline(frame.planeOutlines)
+        if let patch = frame.calibration {
+            let u = patch.tangent * patch.halfExtent, v = patch.bitangent * patch.halfExtent
+            let c = patch.center
+            patchLayer.path = outline([[c-u-v, c+u-v, c+u+v, c-u+v]])
+        } else { patchLayer.path = nil }
+        CATransaction.commit()
+    }
+
     private static func affineMatrix(_ affine: CGAffineTransform) -> simd_float3x3 {
         simd_float3x3(columns: (SIMD3(Float(affine.a), Float(affine.b), 0),
                                 SIMD3(Float(affine.c), Float(affine.d), 0),
@@ -496,7 +552,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
                              lightPosition: SIMD4(lamp?.worldPosition ?? .zero, 1),
                              lightColorIntensity: SIMD4(lamp?.color ?? .zero,
                                                         state.lightingEnabled ? max(0, lamp?.intensity ?? 0) : 0),
-                             options: SIMD4(enabled ? freshness : 0, Float(state.mode.rawValue), 0, 0))
+                             options: SIMD4(enabled ? freshness : 0, Float(state.mode == .calibration ? RenderMode.camera.rawValue : state.mode.rawValue), 0, 0))
     }
 
     private func updateMesh(_ snapshot: DepthSnapshot) throws {

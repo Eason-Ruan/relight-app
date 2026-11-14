@@ -188,6 +188,7 @@ final class RelightRuntime {
         case "relight": selected = .relight
         case "depth": selected = .depth
         case "normals": selected = .normals
+        case "calibration": selected = .calibration
         default: throw RelightError(code: "UNSUPPORTED_RENDER_MODE", message: "Unknown render mode: \(mode)")
         }
         exchange.update { $0.mode = selected }

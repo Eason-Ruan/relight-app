@@ -17,13 +17,13 @@ function Button({ label, onPress, disabled = false, selected = false }: { label:
   return <Pressable accessibilityRole="button" accessibilityState={{ disabled, selected }} disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.button, selected && styles.selected, disabled && styles.disabled, pressed && styles.pressed]}><Text style={[styles.buttonText, selected && styles.selectedText]}>{label}</Text></Pressable>;
 }
 
-export function EditorView({ viewModel, onBack, templatePanel, onExport, showBackButton = true }: { viewModel: EditorViewModel; onBack: () => void; templatePanel?:React.ReactNode; onExport?:(type:'image'|'video'|'lights')=>void; showBackButton?:boolean }) {
+export function EditorView({ viewModel, onBack, templatePanel, onExport, showCalibrationPanel = false, showBackButton = true }: { viewModel: EditorViewModel; onBack: () => void; templatePanel?:React.ReactNode; onExport?:(type:'image'|'video'|'lights')=>void; showCalibrationPanel?:boolean; showBackButton?:boolean }) {
   const state = useSyncExternalStore(viewModel.subscribe, viewModel.getSnapshot, viewModel.getSnapshot);
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const landscape = width > height;
-  const [panel, setPanel] = useState<'放置' | '灯光' | '对比' | '存档'>('放置');
+  const [panel, setPanel] = useState<'放置' | '灯光' | '对比' | '存档' | '校准'>('放置');
   useEffect(() => {
     const disconnect = viewModel.connect();
     viewModel.setAppActive(AppState.currentState === 'active');
@@ -49,9 +49,9 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showBac
     </View>
     <View onLayout={(event) => setMeasuredWidth(event.nativeEvent.layout.width)} style={[styles.workspace, landscape && styles.landscape]}>
       <View style={[styles.previewColumn, { width: previewWidth }]}>
-        <View pointerEvents={panel === '放置' && session?.lifecycle === 'running' && !state.busy ? 'auto' : 'none'} style={[styles.preview, { width: previewWidth, aspectRatio: landscape ? 4 / 3 : 3 / 4 }]}>
+        <View pointerEvents={(panel === '放置' || panel === '校准') && session?.lifecycle === 'running' && !state.busy ? 'auto' : 'none'} style={[styles.preview, { width: previewWidth, aspectRatio: landscape ? 4 / 3 : 3 / 4 }]}>
           {session ? <SpatialRelightView
-            key={session.sessionId} testID="spatial-relight-preview" sessionId={session.sessionId} renderMode={state.renderMode} interactionMode={state.interactionMode}
+            key={session.sessionId} testID="spatial-relight-preview" sessionId={session.sessionId} renderMode={panel === '校准' ? 'calibration' : state.renderMode} interactionMode={panel === '校准' ? 'calibrate' : state.interactionMode}
             style={StyleSheet.absoluteFill}
             onPreviewReady={(event) => viewModel.previewReady(event.nativeEvent.sessionId, event.nativeEvent.viewportRevision)}
             onViewError={(event) => viewModel.viewError(event.nativeEvent)}
@@ -67,6 +67,11 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showBac
         {session?.modelMessage && <Text style={styles.status}>{session.modelMessage}</Text>}
         {session?.geometryMessage && <Text style={styles.status}>{session.geometryMessage}</Text>}
         {session?.message && <Text style={styles.status}>{session.message}</Text>}
+        {panel === '校准' && <View style={styles.card}>
+          <Text style={styles.sectionTitle}>校准可视化</Text>
+          <Text style={styles.helper}>蓝色轮廓是已识别的平面。斜拍并点击平面内部，黄色方框标出用于校准的 36 × 36 厘米区域。</Text>
+          <Text style={styles.label}>{!session?.calibrationSelected ? '等待选择平面' : session.geometryStatus === 'valid' ? '当前深度已校准，可用于补光' : '已选择区域，等待有效深度'}</Text>
+        </View>}
         {panel === '对比' && <View style={styles.card}>
         <View style={styles.row}>{modes.map(([mode, label]) => <Button key={mode} label={label} selected={mode === state.renderMode} onPress={() => viewModel.setRenderMode(mode)} disabled={!session} />)}</View>
         <View testID="depth-model-selector" style={styles.row}>{depthModels.filter(([model]) => state.capabilities?.models.includes(model)).map(([model, label]) =>
@@ -115,7 +120,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showBac
         </View>
       </ScrollView>
     </View>
-    <View style={styles.toolbar}>{(['放置', '灯光', '对比', '存档'] as const).map(item =>
+    <View style={styles.toolbar}>{(['放置', '校准', '灯光', '对比', '存档'] as const).filter(item => item !== '校准' || showCalibrationPanel).map(item =>
       <Button key={item} label={item} selected={panel === item} onPress={() => setPanel(item)} />
     )}</View>
   </View>;

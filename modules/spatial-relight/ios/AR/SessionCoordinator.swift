@@ -294,9 +294,18 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         defer { profiler?.record(.arCallback, frame: geometry.id, epoch: epoch, start: start, milliseconds: (PipelineProfiler.now-start)*1000, note: tracking) }
         let projection = frame.camera.projectionMatrix(for: orientation, viewportSize: viewport, zNear: 0.05, zFar: 20)
             * frame.camera.viewMatrix(for: orientation) * frame.camera.transform
-        let packet = FramePacket(geometry: geometry, image: frame.capturedImage,
+        var packet = FramePacket(geometry: geometry, image: frame.capturedImage,
             displayTransform: frame.displayTransform(for: orientation, viewportSize: viewport), projection: projection,
             trackingNormal: normal && restoreStart == nil && !restoreTimedOut, calibration: patch)
+        if exchange.read().mode == .calibration {
+            packet.planeOutlines = frame.anchors.compactMap { anchor in
+                guard let plane = anchor as? ARPlaneAnchor else { return nil }
+                return plane.geometry.boundaryVertices.map { vertex in
+                    let world = plane.transform * SIMD4(vertex, 1)
+                    return SIMD3(world.x, world.y, world.z)
+                }
+            }
+        }
         exchange.update { if $0.epoch == epoch { $0.frame = packet } }
         onFrame(packet)
         if frame.timestamp-lastStatusTime >= 0.25 {

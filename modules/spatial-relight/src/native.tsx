@@ -11,7 +11,7 @@ type NativeModule = Omit<SpatialRelightAdapter, 'subscribeState' | 'subscribeErr
 };
 export interface SpatialRelightViewProps extends ViewProps {
   sessionId: string;
-  renderMode: RenderMode;
+  renderMode: RenderMode | 'calibration';
   interactionMode: InteractionMode;
   onPreviewReady?: (event: { nativeEvent: { sessionId: string; viewportRevision: number } }) => void;
   onViewError?: (event: { nativeEvent: NativeError }) => void;

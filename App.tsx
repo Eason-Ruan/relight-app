@@ -101,7 +101,7 @@ export default function App(){
   }
   return <SafeAreaProvider><SafeAreaView style={styles.root} edges={['top','left','right','bottom']}>
     <StatusBar barStyle="light-content"/>
-    {editor?<EditorView viewModel={editor} onBack={()=>{setEditor(null);}} templatePanel={presets&&<View style={styles.demo}>
+    {editor?<EditorView showCalibrationPanel viewModel={editor} onBack={()=>{setEditor(null);}} templatePanel={presets&&<View style={styles.demo}>
         <Text style={styles.description}>{store?.lightTranslation.available?'请先提供当前场景的主体、尺度与地图参考。':'模板库可用；提取与应用功能正在准备中。'}</Text>
         <Pressable accessibilityRole="button" onPress={()=>{void editor.saveAsPreset();}} style={styles.cta}><Text style={styles.ctaText}>将上次保存版本存为模板</Text></Pressable>
         <PresetLibraryView viewModel={presets} onPublish={cloud?publishTemplate:undefined} onApply={id=>{void editor.applyPreset(id);}}/>
