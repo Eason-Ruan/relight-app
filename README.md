@@ -16,7 +16,7 @@ pnpm ios
 ```
 
 需要固定 Node/pnpm、Xcode、MetalToolchain 和 CocoaPods；联网安装使用本机代理。
-运行 `pnpm models:fetch` 获取并校验两个固定版本的深度模型。
+运行 `pnpm models:fetch` 获取并校验 Core ML 的 DA V2、DA3 和技术 Demo 的 DepthART Small、Base。技术 Demo 在普通 iPhone 上默认使用 DepthART Small，在支持 LiDAR 的设备上优先使用场景深度。「对比」页可分别选择深度来源与补光外观。选择 DA V2 或 DA3 时仍使用 Core ML。
 产品 App 首次原生生成、Pods 和配置见 [产品 README](LightStudioRN/README.md)。
 
 ```sh

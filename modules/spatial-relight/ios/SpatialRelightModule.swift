@@ -4,16 +4,12 @@ import Foundation
 public final class SpatialRelightModule: Module {
     @MainActor private var registry: RelightRegistry?
     @MainActor private var hostDestroyed = false
+    @MainActor private var depthARTValidation: DepthARTValidation?
 
     @MainActor private func host() throws -> RelightRegistry {
         guard !hostDestroyed else { throw RelightError(code: "HOST_CLOSED", message: "The Expo host has been destroyed.", recoverable: false) }
         if let registry { return registry }
-        let owner = Bundle(for: SpatialRelightModule.self)
-        let candidates = [owner, Bundle.main]
-        guard let url = candidates.compactMap({ $0.url(forResource: "SpatialRelightResources", withExtension: "bundle") }).first,
-              let resources = Bundle(url: url) else {
-            throw RelightError(code: "RESOURCES_MISSING", message: "SpatialRelightResources.bundle was not packaged.", recoverable: false)
-        }
+        let resources = try resourceBundle()
         let registry = RelightRegistry(resourceBundle: resources) { [weak self] name, body in
             guard let self, !self.hostDestroyed else { return }
             self.sendEvent(name, body)
@@ -22,10 +18,20 @@ public final class SpatialRelightModule: Module {
         return registry
     }
 
-    private func perform(_ promise: Promise, context: [String: Any]? = nil, _ operation: @escaping @MainActor () async throws -> Any?) {
+    @MainActor private func resourceBundle() throws -> Bundle {
+        let owner = Bundle(for: SpatialRelightModule.self)
+        let candidates = [owner, Bundle.main]
+        guard let url = candidates.compactMap({ $0.url(forResource: "SpatialRelightResources", withExtension: "bundle") }).first,
+              let resources = Bundle(url: url) else {
+            throw RelightError(code: "RESOURCES_MISSING", message: "SpatialRelightResources.bundle was not packaged.", recoverable: false)
+        }
+        return resources
+    }
+
+    private func perform(_ promise: Promise, context: [String: Any]? = nil, allowDuringHostClose: Bool = false, _ operation: @escaping @MainActor () async throws -> Any?) {
         Task { @MainActor in
             do {
-                guard !hostDestroyed else { throw RelightError(code: "HOST_CLOSED", message: "The Expo host has been destroyed.", recoverable: false) }
+                guard !hostDestroyed || allowDuringHostClose else { throw RelightError(code: "HOST_CLOSED", message: "The Expo host has been destroyed.", recoverable: false) }
                 promise.resolve(try await operation())
             } catch {
                 let native = error as? RelightError ?? RelightError(code: "NATIVE_ERROR", message: error.localizedDescription)
@@ -62,6 +68,38 @@ public final class SpatialRelightModule: Module {
         }
         AsyncFunction("getState") { (context: [String: Any], promise: Promise) in
             self.perform(promise, context: context) { try self.host().runtime(for: context).getState(context) }
+        }
+        Function("depthARTValidationEnabled") { DepthARTValidation.enabled }
+        AsyncFunction("beginDepthARTValidation") { (promise: Promise) in
+            self.perform(promise) {
+                if self.depthARTValidation == nil { self.depthARTValidation = try DepthARTValidation(resourceBundle: self.resourceBundle()) }
+                return self.depthARTValidation?.state()
+            }
+        }
+        AsyncFunction("takeDepthARTWork") { (context: [String: Any], promise: Promise) in
+            self.perform(promise, context: context) {
+                if context["sessionId"] as? String == DepthARTValidation.sessionID, let validation = self.depthARTValidation { return validation.take() }
+                return try self.host().runtime(for: context).takeDepthARTWork(context)
+            }
+        }
+        AsyncFunction("readDepthARTBundle") { (context: [String: Any], model: String, promise: Promise) in
+            self.perform(promise, context: context) {
+                if context["sessionId"] as? String == DepthARTValidation.sessionID, self.depthARTValidation != nil {
+                    return ArrayBuffer.wrap(dataWithoutCopy: try DepthARTValidation.readBundle(model))
+                }
+                return ArrayBuffer.wrap(dataWithoutCopy: try self.host().runtime(for: context).readDepthARTBundle(context, model: model))
+            }
+        }
+        AsyncFunction("completeDepthARTWork") { (context: [String: Any], id: String, bytes: ArrayBuffer, milliseconds: Double, error: String?, promise: Promise) in
+            self.perform(promise, context: context, allowDuringHostClose: true) {
+                let data = bytes.withUnsafeBytes { Data($0) }
+                if context["sessionId"] as? String == DepthARTValidation.sessionID, let validation = self.depthARTValidation {
+                    try validation.complete(id: id, data: data, milliseconds: milliseconds, error: error)
+                } else {
+                    try self.registry?.completeDepthARTWork(context, id: id, data: data, milliseconds: milliseconds, error: error)
+                }
+                return nil
+            }
         }
         AsyncFunction("setDepthModel") { (context: [String: Any], model: String, promise: Promise) in
             self.perform(promise, context: context) { try await self.host().runtime(for: context).setDepthModel(context, model: model) }
@@ -118,7 +156,8 @@ public final class SpatialRelightModule: Module {
         OnAppContextDestroys {
             Task { @MainActor in
                 self.hostDestroyed = true
-                await self.registry?.closeAll()
+                self.depthARTValidation?.close()
+                await self.registry?.closeAll(abandonDestroyedJavaScriptRuntime: true)
                 self.registry = nil
             }
         }

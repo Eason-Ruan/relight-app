@@ -25,6 +25,7 @@ final class DA3Engine: @unchecked Sendable {
     private var loadedSelection: DepthModelSelection.Token?
     private var attemptedSelection: DepthModelSelection.Token?
     private let gate = DepthWorkGate()
+    let depthART = DepthARTBridge()
     private var model: MLModel?
     private var modelVersion = "DA3-Small 336x252"
     private let mailbox = DepthFrameMailbox()
@@ -38,15 +39,22 @@ final class DA3Engine: @unchecked Sendable {
     private let predictionLock = NSLock()
     private var predictionGeneration: UInt64 = 0
     private var predictionCount = 0
+    private var predictionMilliseconds: Double?
     var successfulPredictionCount: Int {
         let token = selection.current
         predictionLock.lock(); defer { predictionLock.unlock() }
         return !token.sceneDepth && predictionGeneration == token.generation ? predictionCount : 0
     }
-    private func countPrediction(_ token: DepthModelSelection.Token) {
+    var lastSuccessfulInferenceMilliseconds: Double? {
+        let token = selection.current
+        predictionLock.lock(); defer { predictionLock.unlock() }
+        return !token.sceneDepth && predictionGeneration == token.generation ? predictionMilliseconds : nil
+    }
+    private func countPrediction(_ token: DepthModelSelection.Token, milliseconds: Double) {
         predictionLock.lock(); defer { predictionLock.unlock() }
         if predictionGeneration != token.generation { predictionGeneration = token.generation; predictionCount = 0 }
         predictionCount += 1
+        predictionMilliseconds = milliseconds
     }
 
     init(model: DepthModelKind = .defaultModel, sceneDepth: Bool = false, preprocessor: CameraPreprocessing, resourceBundle: Bundle, profiler: PipelineProfiler? = nil,
@@ -99,13 +107,17 @@ final class DA3Engine: @unchecked Sendable {
         invalidatePending()
     }
 
-    func close() {
+    func close(abandonDestroyedJavaScriptRuntime: Bool = false) {
         selection.close()
         gate.close()
         clearMailbox()
+        if abandonDestroyedJavaScriptRuntime { depthART.abandonDestroyedJavaScriptRuntime() }
+        else { depthART.cancelUnborrowed() }
         control.async { [self] in
             cancelWakeup()
             model = nil
+            if abandonDestroyedJavaScriptRuntime { depthART.abandonDestroyedJavaScriptRuntime() }
+            else { depthART.cancelUnborrowed() }
             finishDrainingIfPossible()
         }
     }
@@ -132,6 +144,7 @@ final class DA3Engine: @unchecked Sendable {
 
     private func invalidatePending() {
         clearMailbox()
+        depthART.cancelUnborrowed(framesOnly: true)
         control.async { [self] in
             cancelWakeup()
             lastStart = -.infinity
@@ -148,7 +161,11 @@ final class DA3Engine: @unchecked Sendable {
         selection.select(kind, generation: generation, sceneDepth: sceneDepth)
         gate.setRevision(consumerRevision)
         invalidatePending()
-        control.async { [self] in pump() }
+        depthART.cancelUnborrowed(except: selection.current)
+        control.async { [self] in
+            depthART.cancelUnborrowed(except: selection.current)
+            pump()
+        }
     }
 
     private func emit(_ status: DA3ModelStatus, selection token: DepthModelSelection.Token) {
@@ -163,6 +180,23 @@ final class DA3Engine: @unchecked Sendable {
         model = nil; loadedSelection = nil
         attemptedSelection = token; loading = true
         emit(.loading, selection: token)
+        if token.model.isDepthART {
+            depthART.load(token) { [self] result, _ in
+                control.async { [self] in
+                    loading = false
+                    if !gate.isClosed, selection.accepts(token) {
+                        switch result {
+                        case .success:
+                            loadedSelection = token; modelVersion = token.model.title + " · TypeGPU/WebGPU"
+                            emit(.ready, selection: token); pump()
+                        case .failure(let error): clearMailbox(); emit(.failed(error.localizedDescription), selection: token)
+                        }
+                    } else { pump() }
+                    finishDrainingIfPossible()
+                }
+            }
+            return
+        }
         worker.async { [self] in
             let result: Result<MLModel, Error> = Result {
                 let source = try RelightResources.modelURL(in: resourceBundle, model: token.model)
@@ -223,7 +257,7 @@ final class DA3Engine: @unchecked Sendable {
             return
         }
         guard gate.isActive, thermalState != .critical else { clearMailbox(); return }
-        guard !inFlight, !loading, selected.sceneDepth || model != nil else { return }
+        guard !inFlight, !loading, selected.sceneDepth || selected.model.isDepthART || model != nil else { return }
         guard mailbox.hasPending else { return }
         let interval: Double = thermalState == .serious ? 0.5 : 0.2
         let remaining = interval - (CACurrentMediaTime() - lastStart)
@@ -267,6 +301,34 @@ final class DA3Engine: @unchecked Sendable {
                 } catch { /* Missing/invalid sensor data waits for a new frame; never invokes a monocular model. */ }
             }
             if let preprocessing { profiler?.end(preprocessing) }
+            return
+        }
+        if modelToken.model.isDepthART {
+            if let preprocessing { profiler?.end(preprocessing) }
+            let inference = profiler?.begin(.inference, frame: frame.geometry)
+            depthART.infer(frame, model: modelToken.model, generation: modelToken.generation) { [self] result, milliseconds in
+                worker.async { [self] in
+                    var success = false
+                    defer {
+                        if let inference { profiler?.end(inference, succeeded: success) }
+                        if let pipeline { profiler?.end(pipeline, succeeded: success) }
+                        control.async { self.finish() }
+                    }
+                    guard selection.accepts(modelToken), gate.accepts(token) else { return }
+                    switch result {
+                    case .success(let raw):
+                        countPrediction(modelToken, milliseconds: milliseconds)
+                        onRawDepth(frame, raw, version, milliseconds, token.revision)
+                        success = true
+                    case .failure(let error):
+                        onDepthFailure(frame, token.revision, error)
+                        control.async { [self] in
+                            loadedSelection = nil
+                            emit(.failed(error.localizedDescription), selection: modelToken)
+                        }
+                    }
+                }
+            }
             return
         }
         guard let model else { inFlight = false; return }
@@ -332,7 +394,7 @@ final class DA3Engine: @unchecked Sendable {
                     guard selection.accepts(modelToken), gate.accepts(token), control.sync(execute: { thermalState != .critical }) else { return }
                     // The consumer also checks epoch/revision after its geometry work. It runs
                     // here so expensive reconstruction never blocks the control queue.
-                    countPrediction(modelToken)
+                    countPrediction(modelToken, milliseconds: milliseconds)
                     onRawDepth(frame, raw, version, milliseconds, token.revision)
                     pipelineSuccess = true
                 } catch {

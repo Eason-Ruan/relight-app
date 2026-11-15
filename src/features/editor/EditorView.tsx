@@ -9,8 +9,8 @@ import {linearRGBToHex} from '../../shared/color';
 import type { EditorViewModel } from './EditorViewModel';
 
 const modes: readonly [RenderMode, string][] = [['camera', '原图'], ['relight', '补光'], ['depth', '深度'], ['normals', '法线']];
-const depthModels: readonly [DepthModel, string][] = [['daV2Small', 'DA V2 Small'], ['da3', 'DA3']];
-const depthModelLabels: Record<DepthModel, string> = { daV2Small: 'DA V2 Small · 518×392', da3: 'DA3 · 336×252' };
+const depthModels: readonly [DepthModel, string][] = [['depthartSmall', 'DepthART Small'], ['depthartBase', 'DepthART Base'], ['daV2Small', 'DA V2 Small'], ['da3', 'DA3']];
+const depthModelLabels: Record<DepthModel, string> = { daV2Small: 'DA V2 Small · 518×392', da3: 'DA3 · 336×252', depthartSmall: 'DepthART Small · 448×448', depthartBase: 'DepthART Base · 448×448' };
 const trackingLabels = { initializing: '初始化', normal: '正常', limited: '受限', relocalizing: '重定位中', unavailable: '不可用', notApplicable: '不适用' };
 const geometryLabels = { waitingCalibration: '等待校准', valid: '可用', stale: '等待刷新', failed: '失败' };
 const modelLabels = { ready: '就绪', loading: '加载中', failed: '失败' };
@@ -98,7 +98,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
         {session?.message && <Text style={styles.status}>{session.message}</Text>}
         {panel === '校准' && <View style={styles.card}>
           <Text style={styles.sectionTitle}>{sensorDepth ? 'LiDAR 传感器深度' : '自动选面与手动锁定'}</Text>
-          <Text style={styles.helper}>{sensorDepth ? '当前显示原始 sceneDepth；没有传感器数据时等待恢复，不使用单目回退。此模式无需选择校准区域。' : `自动选择可见的 36 厘米区域${session?.depthModel === 'daV2Small' ? '，需要充足的远近跨度' : ''}。青色为边界，绿色为候选范围，黄色为当前区域。点选后手动锁定。`}</Text>
+          <Text style={styles.helper}>{sensorDepth ? '当前显示原始 sceneDepth；没有传感器数据时等待恢复，不使用单目回退。此模式无需选择校准区域。' : `自动选择可见的 36 厘米区域${session && session.depthModel !== 'da3' ? '，需要充足的远近跨度' : ''}。青色为边界，绿色为候选范围，黄色为当前区域。点选后手动锁定。`}</Text>
           {!sensorDepth && <Text style={styles.label}>{session?.calibrationMode === 'manualLocked' ? '手动锁定' : '自动选面'} · {session?.candidateCount ?? 0} 个候选 · {session?.calibrationRegionId?.slice(0,8) ?? '等待区域'}</Text>}
           {!sensorDepth && <Button label="恢复自动选面" disabled={!canManage} onPress={() => {void viewModel.resumeAutomaticCalibration();}} />}
         </View>}
@@ -111,15 +111,15 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
         <Text style={styles.helper}>切换外观后选择补光或法线查看差异；阴影仅来自当前画面内可见几何。</Text>
         {showCalibrationPanel && state.metrics && <Text style={styles.status}>
           {state.metrics.fps.toFixed(1)} FPS　GPU {state.metrics.gpuMilliseconds.toFixed(1)} ms　推理 {state.metrics.inferenceMilliseconds?.toFixed(1) ?? '—'} ms　覆盖 {Math.round(state.metrics.coverage * 100)}%
-          {'\n'}有效预测 {state.metrics.successfulPredictionCount ?? 0} 次 · 首次可用 {state.metrics.firstDepthReadyMilliseconds?.toFixed(0) ?? '—'} ms · 换面 {state.metrics.lastRegionSwitchMilliseconds?.toFixed(0) ?? '—'} ms{'\n'}P95 帧间隔 {state.metrics.p95FrameMilliseconds?.toFixed(1) ?? '—'} ms　温控 {state.metrics.thermalState ?? '—'}
+          {'\n'}后端 {session?.inferenceBackend ?? '—'} · 实际推理 {state.metrics.successfulPredictionCount ?? 0} 次 · 首次可用 {state.metrics.firstDepthReadyMilliseconds?.toFixed(0) ?? '—'} ms · 换面 {state.metrics.lastRegionSwitchMilliseconds?.toFixed(0) ?? '—'} ms{'\n'}P95 帧间隔 {state.metrics.p95FrameMilliseconds?.toFixed(1) ?? '—'} ms　温控 {state.metrics.thermalState ?? '—'}
         </Text>}
         <View style={styles.row}>{modes.map(([mode, label]) => <Button key={mode} label={label} selected={mode === state.renderMode} onPress={() => viewModel.setRenderMode(mode)} disabled={!session} />)}</View>
-        <View testID="depth-model-selector" style={styles.row}><Button label="设备默认" selected={session?.depthSelection === 'deviceDefault'} disabled={!session || state.busy} onPress={() => {void viewModel.useDeviceDepth();}} />{depthModels.filter(([model]) => state.capabilities?.models.includes(model)).map(([model, label]) =>
+        <View testID="depth-model-selector" style={styles.row}><Button label="设备默认" selected={session?.depthSelection === 'deviceDefault'} disabled={!session || state.busy} onPress={() => {void viewModel.useDeviceDepth();}} />{depthModels.filter(([model]) => state.capabilities?.models.includes(model) && (viewModel.technicalDemo || !model.startsWith('depthart'))).map(([model, label]) =>
           <Button key={model} label={label} selected={session?.depthSelection !== 'deviceDefault' && session?.depthModel === model}
             onPress={() => { void viewModel.setDepthModel(model); }}
             disabled={!session || state.busy || session.lifecycle === 'closed' || session.lifecycle === 'failed'} />)}</View>
         {session && <Text testID="selected-depth-model" style={styles.status}>当前来源：{session.depthSource === 'sceneDepth' ? '原始 LiDAR sceneDepth' : depthModelLabels[session.depthModel]}</Text>}
-        {session && <Text style={styles.status}>深度来源：{modelLabels[session.modelState]}</Text>}
+        {session && <Text style={styles.status}>深度模型：{modelLabels[session.modelState]} · {session.inferenceBackend ?? 'CoreML CPU+ANE'} · 实际推理 {session.successfulPredictionCount ?? 0} 次</Text>}
         </View>}
         {panel === '放置' && <View testID="editor-placement-card" collapsable={false} style={styles.card}>
           <Text style={styles.sectionTitle}>{placing ? '点击平面添加' + kindLabels[state.placement!.kind] : previewMode === 'aim' ? '点击要照亮的位置' : '点击预览放置'}</Text>

@@ -93,7 +93,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
               let cache else { throw RenderError.unavailable }
         textureCache = cache
         var pools: [String: CVPixelBufferPool] = [:]
-        for kind in DepthModelKind.allCases {
+        for kind in DepthModelKind.allCases where !kind.isDepthART {
             let size = kind.inputSize
             var pool: CVPixelBufferPool?
             let attributes: [CFString: Any] = [

@@ -1,0 +1,133 @@
+// ?compat=hermes removes the browser methods before loading the exact native
+// compatibility module and TypeGPU. Oracle comparison uses real Chrome methods.
+const hermes = new URLSearchParams(location.search).get('compat') === 'hermes';
+let compatibilityReport: unknown;
+if (hermes) {
+  const nativeGet = DataView.prototype.getFloat16, nativeSet = DataView.prototype.setFloat16;
+  delete DataView.prototype.getFloat16; delete DataView.prototype.setFloat16;
+  await import('./compatibility');
+  let decodeMismatches = 0, encodeMismatches = 0;
+  const ref = new DataView(new ArrayBuffer(8)), out = new DataView(new ArrayBuffer(2));
+  for (let bits = 0; bits < 65536; bits++) {
+    ref.setUint16(0,bits,true);
+    if (!Object.is(nativeGet.call(ref,0,true),ref.getFloat16(0,true))) decodeMismatches++;
+  }
+  let seed = 0x6428347;
+  for (let i = 0; i < 100000; i++) {
+    seed = (Math.imul(seed,1664525)+1013904223)>>>0; ref.setUint32(0,seed,true);
+    seed = (Math.imul(seed,1664525)+1013904223)>>>0; ref.setUint32(4,seed,true);
+    const value=ref.getFloat64(0,true);
+    nativeSet.call(ref,0,value,true);out.setFloat16(0,value,true);
+    if (!Number.isNaN(value) && ref.getUint16(0,true)!==out.getUint16(0,true)) encodeMismatches++;
+  }
+  compatibilityReport={missingMethodsWereDeleted:true,decodeCases:65536,decodeMismatches,encodeCases:100000,encodeMismatches};
+  if(decodeMismatches||encodeMismatches)throw new Error(JSON.stringify(compatibilityReport));
+}
+const {d,tgpu}=await import('typegpu');
+const {parseDepthBundle}=await import('./upstream/bundle');
+const {DepthInferencePlan:UpstreamPlan}=await import('./upstream/depthart');
+const {DepthInferencePlan:NativePlan}=await import('./native/depthart');
+const {DepthFramePreprocessor}=await import('./native/preprocess');
+
+const status = document.querySelector('#status')!;
+const canvas = document.querySelector('canvas')!;
+const write = (text: string) => { status.textContent = text; console.log(text); };
+const save = async (name: string, data: ArrayBuffer | string) => {
+  const response = await fetch(`/result/${name}`, { method: 'POST', body: data });
+  if (!response.ok) throw new Error('Could not save ' + name);
+};
+if(compatibilityReport)await save('hermes-compatibility.json',JSON.stringify(compatibilityReport,null,2));
+function pixels(width: number, height: number) {
+  const rgba = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const i = (y * width + x) * 4;
+    rgba[i] = x % 256; rgba[i + 1] = y % 256; rgba[i + 2] = (3 * x + 5 * y) % 256; rgba[i + 3] = 255;
+  }
+  return rgba;
+}
+function frame(width: number, height: number) {
+  return new VideoFrame(pixels(width, height), { format: 'RGBA', codedWidth: width, codedHeight: height, timestamp: 0,
+    colorSpace: { primaries: 'bt709', transfer: 'iec61966-2-1', matrix: 'rgb', fullRange: true } });
+}
+async function read(device: GPUDevice, buffer: GPUBuffer) {
+  const staging = device.createBuffer({ size: buffer.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const encoder = device.createCommandEncoder(); encoder.copyBufferToBuffer(buffer, 0, staging, 0, buffer.size);
+  device.queue.submit([encoder.finish()]); await staging.mapAsync(GPUMapMode.READ);
+  const result = staging.getMappedRange().slice(0); staging.unmap(); staging.destroy(); return result;
+}
+function summary(buffer: ArrayBuffer) {
+  const values = new Float32Array(buffer); let min = Infinity, max = -Infinity, sum = 0, nonfinite = 0;
+  for (let i = 0; i < values.length; i += 4) { const x = values[i]; if (!Number.isFinite(x)) nonfinite++; else { min = Math.min(min, x); max = Math.max(max, x); sum += x; } }
+  return { pixels: values.length / 4, min, max, mean: sum / (values.length / 4), nonfinite,
+    samples: [0, 1, 447, 448, 448 * 224 + 224, 448 * 448 - 1].map(i => [i, values[4 * i]]) };
+}
+const root = await tgpu.init({ device: { optionalFeatures: ['shader-f16'] } });
+const device = root.device;
+const errors: string[] = [];
+device.addEventListener('uncapturederror', event => { errors.push(event.error.message); write('GPU ERROR: ' + event.error.message); });
+const adapter = await navigator.gpu.requestAdapter();
+const info = adapter?.info;
+const metadata = { userAgent: navigator.userAgent, adapter: info && {vendor:info.vendor,architecture:info.architecture,device:info.device,description:info.description,isFallbackAdapter:info.isFallbackAdapter}, features: Array.from(device.features), input: { width: 448, height: 448, rgba: 'R=x%256,G=y%256,B=(3*x+5*y)%256,A=255', transfer: 'iec61966-2-1' } };
+await save('environment.json', JSON.stringify(metadata, null, 2));
+const rgba = pixels(448, 448);
+canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(rgba), 448, 448), 0, 0);
+await save('fixture-448.rgba8', rgba.buffer);
+await save('fixture-448.png', await (await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!)))).arrayBuffer());
+async function run(kind: 'upstream' | 'native', model: 'small' | 'base') {
+  const name = `${kind}-${model}`; write(`Loading ${name}`);
+  const response = await fetch(`/weights/depthart-relative-${model === 'small' ? 's' : 'b'}-448-balanced.depthart`);
+  const bytes = await response.arrayBuffer(); const bundle = parseDepthBundle(bytes);
+  const plan = kind === 'upstream' ? new UpstreamPlan(root, bundle) : new NativePlan(root, bundle);
+  const before = performance.now(); await plan.initAsync(); const loaded = performance.now();
+  const input = frame(448, 448);
+  const external = device.importExternalTexture({ source: input, colorSpace: 'srgb' });
+  const encoder = root['~unstable'].createCommandEncoder(); const pass = encoder.beginComputePass();
+  if (kind === 'upstream') (plan as UpstreamPlan).encodeFrame(pass, external, { mirrorX: false, swapAxes: false, uvTransform: d.mat2x2f(d.vec2f(1, 0), d.vec2f(0, 1)) });
+  else (plan as NativePlan).encodeFrame(pass, external, { modelToImage: [1,0,0,0,1,0,0,0,1], contentRect: [0,0,1,1], imageWidth: 448, imageHeight: 448 });
+  pass.end(); encoder.submit(); const output = await read(device, plan.outputBuffer); const end = performance.now();
+  const report = { name, model: bundle.model, precision: bundle.precision, output: bundle.output,
+    compileMilliseconds: loaded - before, inferenceAndReadbackMilliseconds: end - loaded, ...summary(output), errors: [...errors] };
+  await save(`${name}.hwc4-f32`, output); await save(`${name}.json`, JSON.stringify(report, null, 2));
+  input.close(); plan.destroy(); write(JSON.stringify(report, null, 2));
+  return report;
+}
+async function preprocess() {
+  // Identity, rotated, mirrored and odd-size letterbox cases use independently
+  // computed affine pixel maps. A CPU cubic oracle checks every channel/pixel.
+  const tests = [
+    { name:'wide', w:640,h:360,cw:448,ch:252,ox:0,oy:98,m:[640/448,0,0,0,360/252,0,640/448*.5-.5, -98*360/252+360/252*.5-.5,1] },
+    { name:'portrait-rotation', w:640,h:360,cw:252,ch:448,ox:98,oy:0,m:[0,-360/252,0,640/448,0,0,640/448*.5-.5,360-.5-(-98+.5)*360/252,1] },
+    { name:'mirror',w:640,h:360,cw:448,ch:252,ox:0,oy:98,m:[-640/448,0,0,0,360/252,0,640-.5-.5*640/448, -98*360/252+360/252*.5-.5,1] },
+    { name:'odd-wide',w:641,h:359,cw:448,ch:251,ox:0,oy:98,m:[641/448,0,0,0,359/251,0,641/448*.5-.5,-98*359/251+359/251*.5-.5,1] },
+  ];
+  const reports=[];
+  const cubic=(n:number)=>{const x=Math.abs(n);return x<=1?1.25*x*x*x-2.25*x*x+1:x<2?-.75*x*x*x+3.75*x*x-6*x+3:0;};
+  for(const test of tests){
+    const buf=root.createBuffer(d.arrayOf(d.vec4f,448*448)).$usage('storage');
+    const p=new DepthFramePreprocessor(root,buf,[448,448]); await p.initAsync();
+    const input=frame(test.w,test.h);const ext=device.importExternalTexture({source:input,colorSpace:'srgb'});
+    const enc=root['~unstable'].createCommandEncoder();const pass=enc.beginComputePass();
+    p.encode(pass,ext,{modelToImage:test.m,contentRect:[test.ox/448,test.oy/448,(test.ox+test.cw)/448,(test.oy+test.ch)/448],imageWidth:test.w,imageHeight:test.h});pass.end();enc.submit();
+    const output=new Float32Array(await read(device,buf.buffer));const source=pixels(test.w,test.h);
+    let maxError=0,padded=0,badPadding=0;
+    for(let y=0;y<448;y++)for(let x=0;x<448;x++){
+      const i=(y*448+x)*4;
+      if(x<test.ox||y<test.oy||x>=test.ox+test.cw||y>=test.oy+test.ch){padded++;if(output.slice(i,i+4).some(v=>v!==0))badPadding++;continue;}
+      const sx=test.m[0]*x+test.m[3]*y+test.m[6],sy=test.m[1]*x+test.m[4]*y+test.m[7];
+      for(let c=0;c<3;c++){
+        let value=0,weight=0;
+        for(let ty=-1;ty<=2;ty++)for(let tx=-1;tx<=2;tx++){
+          const px=Math.floor(sx)+tx,py=Math.floor(sy)+ty,k=cubic(sx-px)*cubic(sy-py);
+          value+=source[(Math.max(0,Math.min(test.h-1,py))*test.w+Math.max(0,Math.min(test.w-1,px)))*4+c]/255*k;weight+=k;
+        }
+        const expected=(value/weight-[.485,.456,.406][c])/[.229,.224,.225][c];
+        maxError=Math.max(maxError,Math.abs(expected-output[i+c]));
+      }
+    }
+    reports.push({name:test.name,maxError,padded,badPadding,passed:maxError<.002&&badPadding===0});input.close();p.destroy();buf.destroy();
+  }
+  await save('preprocess.json',JSON.stringify({reports,errors},null,2));write(JSON.stringify(reports,null,2));return reports;
+}
+for (const kind of ['upstream','native'] as const) for (const model of ['small','base'] as const) document.querySelector(`#${kind}-${model}`)!.addEventListener('click',()=>run(kind,model).catch(e=>write(e.stack??String(e))));
+document.querySelector('#preprocess')!.addEventListener('click',()=>preprocess().catch(e=>write(e.stack??String(e))));
+Object.assign(window,{depthartOracle:{run,preprocess}});write('Ready. Real browser WebGPU only.');

@@ -34,6 +34,7 @@ final class RelightRuntime {
     private var lifecycle = "created"
     private var previewReady = false
     private var depthModel: DepthModelKind
+    private let depthARTDemo: Bool
     private var deviceDefault: Bool
     private var usesSceneDepth: Bool
     private var modelGeneration: UInt64 = 0
@@ -61,10 +62,11 @@ final class RelightRuntime {
     var onPreviewReady: (([String: Any]) -> Void)?
 
     init(sessionId: String, sceneEpoch: UInt64, projectId: String, resourceBundle: Bundle,
-         store: SceneStore, restored: LoadedScene?, mode: String = "ar", sourceAssetId: String? = nil, image: CVPixelBuffer? = nil, imageIdentity: String? = nil, imageDepthCache: ImageDepthCache = ImageDepthCache(), depthModel: DepthModelKind = .defaultModel, deviceDefault: Bool = true, eventSink: @escaping EventSink) throws {
+         store: SceneStore, restored: LoadedScene?, mode: String = "ar", sourceAssetId: String? = nil, image: CVPixelBuffer? = nil, imageIdentity: String? = nil, imageDepthCache: ImageDepthCache = ImageDepthCache(), depthModel: DepthModelKind = .defaultModel, deviceDefault: Bool = true, depthARTDemo: Bool = false, eventSink: @escaping EventSink) throws {
         if mode == "image", image == nil || sourceAssetId?.isEmpty != false {throw RelightError(code:"INVALID_SOURCE",message:"Image scenes require decoded pixels and a sourceAssetId.")}
         self.imageDepthCache=imageDepthCache
         self.sceneMode = mode; self.sourceAssetId = sourceAssetId; self.sourceImage = image
+        self.depthARTDemo = depthARTDemo
         self.depthModel = depthModel
         self.deviceDefault = deviceDefault
         self.usesSceneDepth = mode == "ar" && deviceDefault && Self.supportsSceneDepth
@@ -75,7 +77,7 @@ final class RelightRuntime {
         publishedLights = restored?.lights ?? []
         exchange.update { $0.lights = publishedLights; $0.imageMode = mode == "image" }
         if mode == "image",let sourceAssetId,let imageIdentity,let root=resourceBundle.resourceURL {
-            for model in DepthModelKind.allCases {
+            for model in DepthModelKind.allCases where !model.isDepthART {
                 let names=[root.appendingPathComponent(model.resourceName+".manifest.json"),root.appendingPathComponent("Models/"+model.resourceName+".manifest.json")]
                 if let data=names.compactMap({try? Data(contentsOf:$0)}).first {
                     let fingerprint=SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()
@@ -201,6 +203,7 @@ final class RelightRuntime {
             "lifecycle": lifecycle, "previewReady": previewReady, "viewportRevision": viewportRevision,
             "depthModel": depthModel.rawValue, "depthSource": usesSceneDepth ? "sceneDepth" : depthModel.rawValue,
             "depthSelection": deviceDefault ? "deviceDefault" : "forcedModel", "supportsSceneDepth": Self.supportsSceneDepth,
+            "inferenceBackend": usesSceneDepth ? "ARKit sceneDepth" : depthModel.backend,
             "calibrationMode": renderState.calibrationLocked ? "manualLocked" : "automatic",
             "candidateCount": renderState.candidateCount,
             "depthStatus": geometryStatus == "valid" ? "available" : (lifecycle == "created" || modelState == "loading" ? "preparing" : "waiting"),
@@ -208,6 +211,7 @@ final class RelightRuntime {
             "calibrationSelected": renderState.selectedCalibration != nil, "geometryStatus": geometryStatus,
             "lights": lights, "canSave": lifecycle == "running" && (sceneMode == "image" || status.canSave) && !closing]
         value["successfulPredictionCount"] = engine?.successfulPredictionCount ?? 0
+        if let milliseconds = engine?.lastSuccessfulInferenceMilliseconds { value["inferenceMilliseconds"] = milliseconds }
         if let valueMs = depthDiagnostics.firstReadyMilliseconds { value["firstDepthReadyMilliseconds"] = valueMs }
         if let valueMs = depthDiagnostics.lastSwitchMilliseconds { value["lastRegionSwitchMilliseconds"] = valueMs }
         if let patch = renderState.selectedCalibration {
@@ -220,6 +224,28 @@ final class RelightRuntime {
         return value
     }
     func pipelineSamples() -> [PipelineSample] { profiler.snapshot() }
+
+    func takeDepthARTWork(_ context: [String: Any]) throws -> [String: Any]? {
+        _ = try validate(context)
+        return engine.depthART.take()
+    }
+    func completeDepthARTWork(_ context: [String: Any], id: String, data: Data, milliseconds: Double, error: String?) throws {
+        let command = try CommandContext(context)
+        guard command.sessionId == sessionId, command.sceneEpoch == versions.sceneEpoch else {
+            throw RelightError(code: "STALE_SESSION", message: "The depth result belongs to an obsolete scene.")
+        }
+        _ = engine.depthART.complete(id: id, data: data, milliseconds: milliseconds, error: error)
+    }
+    func readDepthARTBundle(_ context: [String: Any], model value: String) throws -> Data {
+        _ = try validate(context)
+        guard let model = DepthModelKind(rawValue: value), model.isDepthART else {
+            throw RelightError(code: "UNSUPPORTED_DEPTH_MODEL", message: "Expected a DepthART model.")
+        }
+        guard let url = Bundle.main.url(forResource: model.resourceName, withExtension: "depthart", subdirectory: "DepthART") else {
+            throw RelightError(code: "DEPTHART_MODEL_MISSING", message: "Bundled DepthART weights are missing. Rebuild the technical demo.")
+        }
+        return try Data(contentsOf: url, options: .mappedIfSafe)
+    }
 
     func getState(_ context: [String: Any]) throws -> [String: Any] { _ = try validate(context); return currentState() }
 
@@ -297,6 +323,9 @@ final class RelightRuntime {
         guard let selected = DepthModelKind(rawValue: value) else {
             throw RelightError(code: "UNSUPPORTED_DEPTH_MODEL", message: "Unknown depth model: \(value)")
         }
+        guard !selected.isDepthART || sceneMode == "ar" else {
+            throw RelightError(code: "UNSUPPORTED_DEPTH_MODEL", message: "DepthART is available in the AR technical demo.")
+        }
         if selected == depthModel, !deviceDefault, !usesSceneDepth, modelState != "failed" { return currentState() }
         depthModel = selected; deviceDefault = false; usesSceneDepth = false; modelGeneration += 1
         depthDiagnostics.begin(at: ProcessInfo.processInfo.systemUptime, generation: modelGeneration)
@@ -318,7 +347,7 @@ final class RelightRuntime {
         await acquireMutation(); defer { releaseMutation() }
         try versions.validate(command)
         deviceDefault = true; usesSceneDepth = sceneMode == "ar" && Self.supportsSceneDepth
-        depthModel = .defaultModel; modelGeneration += 1; modelMessage = nil; geometryMessage = nil
+        depthModel = depthARTDemo && sceneMode == "ar" ? .depthartSmall : .defaultModel; modelGeneration += 1; modelMessage = nil; geometryMessage = nil
         depthDiagnostics.begin(at: ProcessInfo.processInfo.systemUptime, generation: modelGeneration)
         modelState = usesSceneDepth ? "ready" : "loading"; geometryStatus = "stale"
         var revision: UInt64 = 0
@@ -577,7 +606,8 @@ final class RelightRuntime {
         event(source: "command", requestId: command.requestId)
         return currentState()
     }
-    func close() async {
+    func close(abandonDestroyedJavaScriptRuntime: Bool = false) async {
+        if abandonDestroyedJavaScriptRuntime { engine.close(abandonDestroyedJavaScriptRuntime: true) }
         if closeFinished { return }
         if closing { await withCheckedContinuation { closeWaiters.append($0) }; return }
         activeCapturePermit?.invalidate()
@@ -611,7 +641,7 @@ final class RelightRuntime {
         let lostCalibration = newStatus.calibrationLocked && status.calibrationSelected && !newStatus.calibrationSelected
         status = newStatus
         if !usesSceneDepth, !status.calibrationLocked, status.candidateCount == 0, status.tracking == "normal", geometryStatus != "valid" {
-            geometryMessage = depthModel == .daV2Small ? "等待可见、投影足够且有远近跨度的 36 厘米平面；请斜拍并缓慢移动。" : "等待完整可见的 36 厘米平面；请缓慢移动设备。"
+            geometryMessage = depthModel.usesAffineDisparity ? "等待可见、投影足够且有远近跨度的 36 厘米平面，请斜拍并缓慢移动。" : "等待完整可见的 36 厘米平面，请缓慢移动设备。"
         }
         if lostCalibration { geometryStatus = "waitingCalibration"; geometryMessage = nil; engine.setConsumerRevision(exchange.read().depthRevision) }
         if status.tracking != "normal", geometryStatus == "valid" { geometryStatus = "stale" }
@@ -709,7 +739,8 @@ final class RelightRuntime {
         var value:[String:Any]=["sessionId":sessionId,"sceneEpoch":versions.sceneEpoch,"eventSeq":versions.eventSeq,
             "stateRevision":versions.stateRevision,"appliedDraftSeq":versions.appliedDraftSeq,"fps":mean>0 ? 1000/mean : 0,
             "gpuMilliseconds":metric.gpuMilliseconds,"coverage":metric.coverage,
-            "inferenceMilliseconds":exchange.read().depth?.inferenceMilliseconds ?? 0,
+            "inferenceMilliseconds":engine.lastSuccessfulInferenceMilliseconds ?? 0,
+            "inferenceBackend": usesSceneDepth ? "ARKit sceneDepth" : depthModel.backend,
             "thermalState":thermalDescription]
         value["successfulPredictionCount"] = engine.successfulPredictionCount
         if let valueMs = depthDiagnostics.firstReadyMilliseconds { value["firstDepthReadyMilliseconds"] = valueMs }

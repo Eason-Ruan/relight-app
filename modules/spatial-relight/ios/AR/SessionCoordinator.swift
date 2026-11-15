@@ -91,7 +91,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         try await perform {
             guard !self.isClosed else { throw RelightError(code: "SESSION_CLOSED", message: "This scene is closed.") }
             self.epoch = epoch; self.isPaused = false; self.patch = nil; self.selectedPlane = nil
-            self.calibrationLocked = false; self.usesSceneDepth = sceneDepth; self.requiresDepthVariation = model == .daV2Small
+            self.calibrationLocked = false; self.usesSceneDepth = sceneDepth; self.requiresDepthVariation = model.usesAffineDisparity
             self.automaticCenters.removeAll()
             self.footprintCache.removeAll()
             self.calibrationAnchorID = nil; self.lampAnchors.removeAll(); self.stableSince = nil; self.lastStatusTime = 0
@@ -121,7 +121,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     func setDepthSource(sceneDepth: Bool, model: DepthModelKind, epoch: UInt64) async throws {
         try await perform {
             try self.requireActive(epoch)
-            self.usesSceneDepth = sceneDepth; self.requiresDepthVariation = model == .daV2Small
+            self.usesSceneDepth = sceneDepth; self.requiresDepthVariation = model.usesAffineDisparity
             guard let configuration = self.session.configuration as? ARWorldTrackingConfiguration else { return }
             if sceneDepth && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { configuration.frameSemantics.insert(.sceneDepth) }
             else { configuration.frameSemantics.remove(.sceneDepth) }
@@ -150,7 +150,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             guard !self.isClosed, let configuration = self.session.configuration else {
                 throw RelightError(code: "NOT_STARTED", message: "Start the AR scene before resuming it.")
             }
-            self.usesSceneDepth = sceneDepth; self.requiresDepthVariation = model == .daV2Small
+            self.usesSceneDepth = sceneDepth; self.requiresDepthVariation = model.usesAffineDisparity
             if let world = configuration as? ARWorldTrackingConfiguration {
                 if sceneDepth && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { world.frameSemantics.insert(.sceneDepth) }
                 else { world.frameSemantics.remove(.sceneDepth) }

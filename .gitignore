@@ -20,6 +20,11 @@ modules/spatial-relight/ios/Resources/Models/*.mlpackage/
 modules/spatial-relight/ios/Resources/Models/*.mlmodelc/
 *.air
 *.metallib
+assets/depthart/*.depthart
+assets/depthart/.fetch-*/
+output/playwright/depthart/
+output/playwright/depthart-hermes/
+output/playwright/.playwright-cli/
 artifacts/
 .env
 .env.*

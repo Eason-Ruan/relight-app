@@ -63,7 +63,7 @@ export default function App(){
         if(activeStore.current!==scope)return;setEditor(null);setPhoto({projectId:id,sourceAssetId:p.sourceAssetId,sourceUri:uri,revisionId});
         return;
       }
-      if(activeStore.current!==scope)return;setPhoto(null);setEditor(new EditorViewModel(spatialRelight,new ProjectEditorSession(scope,id,readNativeArchiveFiles,revisionId)));
+      if(activeStore.current!==scope)return;setPhoto(null);setEditor(new EditorViewModel(spatialRelight,new ProjectEditorSession(scope,id,readNativeArchiveFiles,revisionId),{technicalDemo:true}));
     }catch(e){setError(e instanceof Error?e.message:'项目打开失败。');}
   }
   const [photo,setPhoto]=useState<{projectId:string;sourceAssetId:string;sourceUri:string;revisionId?:string}|null>(null);
@@ -120,7 +120,7 @@ export default function App(){
         <PresetLibraryView viewModel={presets} onPublish={cloud?publishTemplate:undefined}/>
       </View>}
       <View style={styles.demo}><Text style={styles.demoTitle}>AR 补光演示</Text><Text style={styles.description}>独立体验相机、空间灯光和原生演示存档。</Text>
-        <Pressable accessibilityRole="button" onPress={()=>setEditor(new EditorViewModel(spatialRelight))} style={styles.cta}><Text style={styles.ctaText}>打开演示　↗</Text></Pressable>
+        <Pressable accessibilityRole="button" onPress={()=>setEditor(new EditorViewModel(spatialRelight,undefined,{technicalDemo:true}))} style={styles.cta}><Text style={styles.ctaText}>打开演示　↗</Text></Pressable>
       </View>
     </ScrollView>}
   </SafeAreaView></SafeAreaProvider>;

@@ -64,7 +64,9 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
   private sceneCreationSettled: Promise<void> = Promise.resolve();
   private activityWork: Promise<void> = Promise.resolve();
 
-  constructor(private readonly engine: SpatialRelightAdapter, private readonly projectPort?: ProjectEditorPort) { super(initialSnapshot()); }
+  constructor(private readonly engine: SpatialRelightAdapter, private readonly projectPort?: ProjectEditorPort,
+              private readonly options: {technicalDemo?: boolean} = {}) { super(initialSnapshot()); }
+  get technicalDemo(): boolean { return this.options.technicalDemo === true; }
 
   private patch(patch: Partial<EditorSnapshot>): void { this.publish({ ...this.snapshot, ...patch }); }
   private context(): SceneContext {
@@ -168,7 +170,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       if (old) { await this.engine.closeScene(old.sessionId); oldClosed = true; }
       if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
       // 'demo' identifies this harness only; it is not a persisted Project record.
-      const opened = await this.engine.openScene({ projectId: this.projectId, mode: 'ar', ...(mapId ? { mapId } : {}) });
+      const opened = await this.engine.openScene({ projectId: this.projectId, mode: 'ar', ...(this.technicalDemo ? {depthProfile: 'depthartDemo' as const} : {}), ...(mapId ? { mapId } : {}) });
       if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) {
         await this.engine.closeScene(opened.sessionId);
         return;

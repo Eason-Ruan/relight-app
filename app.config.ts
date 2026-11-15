@@ -19,6 +19,7 @@ const config: ExpoConfig = {
   plugins: [
     'expo-dev-client',
     './tools/withDemoSigning.cjs',
+    './tools/withDemoDepthART.cjs',
     'expo-apple-authentication',
     'expo-secure-store',
     ['expo-build-properties', { ios: { deploymentTarget: '26.0' } }]

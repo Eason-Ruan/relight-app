@@ -20,7 +20,7 @@ final class RelightRegistry {
          "supportedSpaces": ["arWorld","imageUV"], "supportedColorModes": ["rgb","temperature"], "orientationSupported": true, "supportedLightKinds": ["point","area","spot"], "temperatureRangeK":[2700,8000],
          "parameterRanges":["intensityScale":[0,4],"areaSizeM":[0.05,2],"areaSizeImage":[0.02,1],"softness":[0,1],"coneAngleDeg":[5,120],"heightM":[0,10]],
          "models": DepthModelKind.allCases.map(\.rawValue), "renderModes": ["camera", "relight", "depth", "normals"],
-         "computePolicy": "cpuAndNeuralEngine"]
+         "computePolicy": "DA V2/DA3: cpuAndNeuralEngine; DepthART: TypeGPU/WebGPU"]
     }
     func getCapabilities() -> [String: Any] { capabilities }
     func openScene(_ options: [String: Any]) async throws -> [String: Any] {
@@ -44,13 +44,17 @@ final class RelightRegistry {
         } else if sourceAssetId != nil || sourceUri != nil {
             throw RelightError(code:"INVALID_SOURCE",message:"AR scenes do not accept an image source.")
         }
+        let depthARTDemo = mode == "ar" && options["depthProfile"] as? String == "depthartDemo"
         let depthModel: DepthModelKind
         if let supplied = options["depthModel"] {
             guard let value = supplied as? String, let parsed = DepthModelKind(rawValue: value) else {
-                throw RelightError(code: "UNSUPPORTED_DEPTH_MODEL", message: "depthModel must be daV2Small or da3.")
+                throw RelightError(code: "UNSUPPORTED_DEPTH_MODEL", message: "Unknown depthModel.")
             }
             depthModel = parsed
-        } else { depthModel = .defaultModel }
+        } else { depthModel = depthARTDemo ? .depthartSmall : .defaultModel }
+        guard !depthModel.isDepthART || mode == "ar" else {
+            throw RelightError(code: "UNSUPPORTED_DEPTH_MODEL", message: "DepthART is available for AR scenes.")
+        }
         opening = true; defer { opening = false }
         let image: ImageSceneSource?
         if mode == "image", let sourceUri { image = try await Task.detached { try ImageSceneSource.load(sourceUri) }.value }
@@ -71,7 +75,7 @@ final class RelightRegistry {
         nextEpoch += 1
         let id = UUID().uuidString.lowercased()
         let runtime = try RelightRuntime(sessionId: id, sceneEpoch: nextEpoch, projectId: project,
-            resourceBundle: resourceBundle, store: store, restored: restored, mode: mode, sourceAssetId: sourceAssetId, image: image?.image, imageIdentity: image?.identity, imageDepthCache:imageDepthCache, depthModel: depthModel, deviceDefault: options["depthModel"] == nil, eventSink: eventSink)
+            resourceBundle: resourceBundle, store: store, restored: restored, mode: mode, sourceAssetId: sourceAssetId, image: image?.image, imageIdentity: image?.identity, imageDepthCache:imageDepthCache, depthModel: depthModel, deviceDefault: options["depthModel"] == nil, depthARTDemo: depthARTDemo, eventSink: eventSink)
         runtimes[id] = runtime
         return runtime.currentState()
     }
@@ -82,6 +86,13 @@ final class RelightRegistry {
         }
         try runtime.versions.validate(command)
         return runtime
+    }
+    /// Drain-only completion path remains available after RuntimeVersions.close.
+    /// The broker still requires the exact leased work ID and can deliver no stale depth.
+    func completeDepthARTWork(_ context: [String: Any], id: String, data: Data, milliseconds: Double, error: String?) throws {
+        let command = try CommandContext(context)
+        guard let runtime = runtimes[command.sessionId] else { return }
+        try runtime.completeDepthARTWork(context, id: id, data: data, milliseconds: milliseconds, error: error)
     }
     func runtime(sessionId: String) throws -> RelightRuntime {
         guard let runtime = runtimes[sessionId], !runtime.versions.closed else {
@@ -104,10 +115,10 @@ final class RelightRegistry {
             catch { runtime.emitError(error, context: context) }
         }
     }
-    func closeAll() async {
+    func closeAll(abandonDestroyedJavaScriptRuntime: Bool = false) async {
         hostClosed = true
         let all = Array(runtimes.values)
-        for runtime in all { await runtime.close() }
+        for runtime in all { await runtime.close(abandonDestroyedJavaScriptRuntime: abandonDestroyedJavaScriptRuntime) }
         runtimes.removeAll(); imageDepthCache.removeAll()
     }
 }

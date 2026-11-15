@@ -1,4 +1,4 @@
-export type DepthModel = 'daV2Small' | 'da3';
+export type DepthModel = 'daV2Small' | 'da3' | 'depthartSmall' | 'depthartBase';
 /** Transient preview appearance; never part of light drafts or persisted scenes. */
 export type RelightLook = 'classic' | 'typegpu';
 export type RenderMode = 'camera' | 'relight' | 'depth' | 'normals';
@@ -45,6 +45,7 @@ export interface SceneMetrics {
   coverage: number;
   p95FrameMilliseconds?: number;
   thermalState?: string;
+  inferenceBackend?: string;
   successfulPredictionCount?: number;
   firstDepthReadyMilliseconds?: number;
   lastRegionSwitchMilliseconds?: number;
@@ -68,9 +69,11 @@ export interface SessionState {
   calibrationMode?: 'automatic' | 'manualLocked';
   calibrationRegionId?: string;
   candidateCount?: number;
+  inferenceBackend?: string;
   successfulPredictionCount?: number;
   firstDepthReadyMilliseconds?: number;
   lastRegionSwitchMilliseconds?: number;
+  inferenceMilliseconds?: number;
   modelState: 'loading' | 'ready' | 'failed';
   tracking: 'initializing' | 'normal' | 'limited' | 'relocalizing' | 'unavailable' | 'notApplicable';
   mapping: 'notAvailable' | 'limited' | 'extending' | 'mapped' | 'notApplicable';
@@ -109,6 +112,8 @@ export interface OpenSceneRequest {
   mapId?: string;
   /** Omitted: AR uses raw sceneDepth when supported, otherwise DA V2. Images retain DA V2. */
   depthModel?: DepthModel;
+  /** Only the technical AR demo opts in; old callers retain their existing default. */
+  depthProfile?: 'depthartDemo';
 }
 export interface CapturedSnapshot {
   schemaVersion: 1 | 2;

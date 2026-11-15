@@ -510,3 +510,14 @@ describe('automatic AR depth and placement', () => {
     expect(h.engine.applyDraft).not.toHaveBeenCalled();
   });
 });
+
+
+describe('explicit DepthART technical demo profile', () => {
+  it('opts in only when the technical entry requests it', async () => {
+    const h = harness();
+    const vm = new EditorViewModel(h.engine, undefined, {technicalDemo: true});
+    cleanups.push(vm.connect()); await settle();
+    expect(h.engine.openScene).toHaveBeenCalledWith({projectId: 'demo', mode: 'ar', depthProfile: 'depthartDemo'});
+    expect(vm.technicalDemo).toBe(true);
+  });
+});

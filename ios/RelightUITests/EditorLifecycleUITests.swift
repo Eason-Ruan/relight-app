@@ -128,13 +128,18 @@ final class EditorLifecycleUITests: XCTestCase {
             app.buttons["存档"].tap()
             XCTAssertTrue(app.staticTexts["本机保存"].exists)
             app.buttons["对比"].tap()
-            XCTAssertTrue(app.staticTexts["深度来源：就绪"].waitForExistence(timeout: 60))
+            let defaultSource = app.staticTexts["当前来源：DepthART Small · 448×448"]
+            XCTAssertTrue(defaultSource.waitForExistence(timeout: 60))
             XCTAssertTrue(app.buttons["经典"].isSelected)
             app.buttons["TypeGPU"].tap()
             XCTAssertTrue(app.buttons["TypeGPU"].isSelected)
             XCTAssertTrue(app.buttons["设备默认"].isSelected, "Every reopened editor starts with device default selection")
             XCTAssertFalse(app.buttons["DA V2 Small"].isSelected)
-            XCTAssertTrue(app.staticTexts["当前来源：DA V2 Small · 518×392"].exists, "Simulator default source remains DA V2")
+            XCTAssertTrue(app.buttons["DepthART Base"].exists)
+            // The simulator may lack shader-f16. Core ML must remain usable
+            // when the selected WebGPU backend cannot compile its pipelines.
+            app.buttons["DA V2 Small"].tap()
+            XCTAssertTrue(app.staticTexts["深度来源：就绪"].waitForExistence(timeout: 60))
             XCUIDevice.shared.orientation = .landscapeLeft
             waitForPreview(app, landscape: true)
             app.buttons["原图"].tap() // An interaction also waits for rotation animations to settle.
@@ -156,9 +161,11 @@ final class EditorLifecycleUITests: XCTestCase {
                 app.buttons["设备默认"].tap()
                 XCTAssertTrue(app.buttons["设备默认"].isSelected)
                 XCTAssertFalse(app.buttons["DA V2 Small"].isSelected)
+                XCTAssertTrue(defaultSource.waitForExistence(timeout: 15))
+                app.buttons["DA V2 Small"].tap()
                 app.buttons["原图"].tap()
             }
-            XCTAssertTrue(app.staticTexts["深度来源：就绪"].exists)
+            XCTAssertTrue(app.staticTexts["深度来源：就绪"].waitForExistence(timeout: 60))
             let landscape = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             landscape.name = "editor-landscape-\(index)"; landscape.lifetime = .keepAlways; add(landscape)
             XCUIDevice.shared.orientation = .portrait

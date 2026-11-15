@@ -40,6 +40,20 @@ struct CameraModelMapping: Sendable {
                                   contentRect: SIMD4(lowHalf: origin / model, highHalf: (origin + content) / model))
     }
 
+    /// Full sensor coverage, upright in the current interface orientation. Strip the
+    /// viewport crop/scale from ARKit's display transform before fitting the sensor.
+    /// The same immutable mapping is used by WebGPU preprocessing and Swift geometry.
+    static func fullFrame(imageSize: SIMD2<Int>, modelSize: SIMD2<Int>,
+                          displayTransform: CGAffineTransform) -> CameraModelMapping? {
+        let t = displayTransform
+        let x = SIMD2(Float(t.a), Float(t.b)), y = SIMD2(Float(t.c), Float(t.d))
+        guard simd_length(x) > 0.000001, simd_length(y) > 0.000001 else { return nil }
+        let u = simd_normalize(x), v = simd_normalize(y)
+        let origin = SIMD2<Float>(repeating: 0.5) - (u + v) * 0.5
+        let upright = simd_float3x3(columns: (SIMD3(u, 0), SIMD3(v, 0), SIMD3(origin, 1)))
+        return make(imageSize: imageSize, modelSize: modelSize, imageToDisplay: upright)
+    }
+
     /// Bounds in integer model-pixel-center coordinates, not normalized UV.
     func validPixelRect(modelSize: SIMD2<Int>) -> CGRect {
         let width = Float(modelSize.x), height = Float(modelSize.y)

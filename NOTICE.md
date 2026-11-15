@@ -9,6 +9,12 @@ The optional TypeGPU lighting look adapts the screen-space lighting algorithms
 from the same revision's [monocular light injection example](https://github.com/Eason-Ruan/TypeGPU-relighting/blob/e8ccdaa7/apps/typegpu-docs/src/examples/image-processing/monocular-light-injection/shaders.ts)
 to the native Metal renderer.
 
+The technical demo uses the TypeGPU inference implementation from the same
+example and revision with the converted DepthART relative-depth Small and Base
+weights. The [asset manifest](assets/depthart/manifest.json) pins the upstream
+bundles. Their [license](assets/depthart/LICENSE) and [conversion notice](assets/depthart/NOTICE)
+ship alongside the weights.
+
 The default Depth Anything V2 Small model uses Apple's published Float16 Core ML
 package. The [model manifest](modules/spatial-relight/ios/Resources/Models/DepthAnythingV2SmallF16.manifest.json)
 records the source revision and verified file hashes. The app bundles the

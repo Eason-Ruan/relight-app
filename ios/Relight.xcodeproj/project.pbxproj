@@ -243,6 +243,7 @@
 				800E24972A6A228C8D4807E9 /* [CP] Copy Pods Resources */,
 				C9D081BBF4F04D978B8B6559 /* [Expo Dev Launcher] Strip Local Network Keys for Release */,
 				5F4500A824BF8398681FDA69 /* [CP] Embed Pods Frameworks */,
+				BC04F534829E425B97FDBE5C /* Bundle verified DepthART models */,
 			);
 			buildRules = (
 			);
@@ -500,6 +501,32 @@
 			shellPath = /bin/sh;
 			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
 			showEnvVarsInLog = 0;
+		};
+		BC04F534829E425B97FDBE5C /* Bundle verified DepthART models */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/../tools/depthart_assets.py",
+				"$(SRCROOT)/../tools/fetch_model.py",
+				"$(SRCROOT)/../assets/depthart/depthart-relative-s-448-balanced.depthart",
+				"$(SRCROOT)/../assets/depthart/depthart-relative-b-448-balanced.depthart",
+				"$(SRCROOT)/../assets/depthart/manifest.json",
+				"$(SRCROOT)/../assets/depthart/LICENSE",
+				"$(SRCROOT)/../assets/depthart/NOTICE",
+			);
+			name = "Bundle verified DepthART models";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DepthART/depthart-relative-s-448-balanced.depthart",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DepthART/depthart-relative-b-448-balanced.depthart",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DepthART/manifest.json",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DepthART/LICENSE",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DepthART/NOTICE",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 \"$SRCROOT/../tools/depthart_assets.py\" bundle --output \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/DepthART\"";
 		};
 		BDE9E58700C50DE720C23FB1 /* [Expo] Configure project */ = {
 			isa = PBXShellScriptBuildPhase;

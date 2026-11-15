@@ -49,12 +49,29 @@ struct CalibrationPatch: Sendable {
 
 /// Models share the scheduler and renderer; their output semantics remain distinct.
 enum DepthModelKind: String, CaseIterable, Identifiable, Sendable {
-    case daV2Small, da3
+    case daV2Small, da3, depthartSmall, depthartBase
     static let defaultModel: Self = .daV2Small
     var id: String { rawValue }
-    var title: String { self == .da3 ? "DA3-Small · 336×252" : "Depth Anything V2 Small · 518×392" }
-    var resourceName: String { self == .da3 ? "DA3Small" : "DepthAnythingV2SmallF16" }
-    var inputSize: SIMD2<Int> { self == .da3 ? SIMD2(336, 252) : SIMD2(518, 392) }
+    var isDepthART: Bool { self == .depthartSmall || self == .depthartBase }
+    var usesAffineDisparity: Bool { self != .da3 }
+    var backend: String { isDepthART ? "TypeGPU/WebGPU" : "CoreML CPU+ANE" }
+    var title: String {
+        switch self {
+        case .daV2Small: return "Depth Anything V2 Small · 518×392"
+        case .da3: return "DA3-Small · 336×252"
+        case .depthartSmall: return "DepthART Small · 448×448"
+        case .depthartBase: return "DepthART Base · 448×448"
+        }
+    }
+    var resourceName: String {
+        switch self {
+        case .daV2Small: return "DepthAnythingV2SmallF16"
+        case .da3: return "DA3Small"
+        case .depthartSmall: return "depthart-relative-s-448-balanced"
+        case .depthartBase: return "depthart-relative-b-448-balanced"
+        }
+    }
+    var inputSize: SIMD2<Int> { isDepthART ? SIMD2(448, 448) : self == .da3 ? SIMD2(336, 252) : SIMD2(518, 392) }
 }
 
 enum DepthSemantics: Sendable {

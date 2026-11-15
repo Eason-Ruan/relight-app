@@ -35,7 +35,10 @@ flowchart TD
   Frames --> Renderer
   Frames --> ML
   ML --> Sensor[支持设备的原始 sceneDepth]
-  ML --> Mono[单目 Core ML / 自动或手选平面拟合]
+  ML --> CoreML[DA V2 / DA3 · Core ML]
+  ML --> WebGPU[Demo 的 DepthART Small / Base · TypeGPU]
+  CoreML --> Mono[自动或手选平面拟合]
+  WebGPU --> Mono
   Sensor --> Depth[最新有效米制几何]
   Mono --> Depth
   Depth --> Renderer
@@ -82,11 +85,11 @@ flowchart TD
 
 模块事件 `onStateChanged`、`onLightChanged`、`onGeometryState` 均携带完整 `SessionState`；`onError` 携带结构化 `code/message/recoverable` 及可选 session/epoch/request 标识。View 另有 `onPreviewReady({sessionId,viewportRevision})` 与 `onViewError`。预览就绪不代表模型、追踪、几何或保存就绪。
 
-状态包括 session/epoch、`eventSeq`、`stateRevision`、`appliedDraftSeq`、生命周期、预览与 viewport 版本、AR tracking/mapping、光源与 `canSave`。深度状态使用 `depthSource: sceneDepth | daV2Small | da3` 表示实际选择、`depthSelection: deviceDefault | forcedModel` 表示选择方式、`depthStatus: preparing | available | waiting` 表示准备/可用/等待恢复；`supportsSceneDepth` 是设备能力，不能用 `depthModel` 推断正在运行单目模型。`modelState/modelMessage` 与兼容的 `geometryStatus/geometryMessage` 继续提供来源准备和几何失败信息。区域状态有 `calibrationMode: automatic | manualLocked`、`calibrationSelected`、`candidateCount` 和可选 `calibrationRegionId`。
+状态包括 session/epoch、`eventSeq`、`stateRevision`、`appliedDraftSeq`、生命周期、预览与 viewport 版本、AR tracking/mapping、光源与 `canSave`。深度状态使用 `depthSource: sceneDepth | daV2Small | da3 | depthartSmall | depthartBase` 表示实际选择、`depthSelection: deviceDefault | forcedModel` 表示选择方式、`depthStatus: preparing | available | waiting` 表示准备/可用/等待恢复；`supportsSceneDepth` 是设备能力，不能用 `depthModel` 推断正在运行单目模型。`modelState/modelMessage` 与兼容的 `geometryStatus/geometryMessage` 继续提供来源准备和几何失败信息。区域状态有 `calibrationMode: automatic | manualLocked`、`calibrationSelected`、`candidateCount` 和可选 `calibrationRegionId`。
 
 JS 按 session/epoch 隔离会话，分别按 `eventSeq` 接受观察状态、按 `stateRevision/appliedDraftSeq` 接受灯光状态，避免旧返回覆盖更新的本地草稿。内部原生 `processingEpoch`、深度消费 revision 与来源 generation 使暂停、关闭、换模型和解锁之前的后台结果失效。自动选面、来源切换、几何状态与性能事件不增加灯光的 `stateRevision` 或 `appliedDraftSeq`。
 
-AR 和图片共用原生 Renderer。图片在 EXIF 转正后计算相对深度，用 imageUV 和独立的 zPreview 放灯，按原图和模型复用几何。灯光提交与锚点修正更新 stateRevision；状态事件另以 eventSeq 排序，降频的 onMetrics 通知 RN 当前性能。诊断包含 FPS、覆盖率、当前来源代际的 `successfulPredictionCount`（LiDAR 为 0），以及可选的 `firstDepthReadyMilliseconds` 和 `lastRegionSwitchMilliseconds`；未发生首次可用或换面时省略相应耗时。
+AR 和图片共用原生 Renderer。图片在 EXIF 转正后计算相对深度，用 imageUV 和独立的 zPreview 放灯，按原图和模型复用几何。灯光提交与锚点修正更新 stateRevision；状态事件另以 eventSeq 排序，降频的 onMetrics 通知 RN 当前性能。诊断包含 FPS、覆盖率、`inferenceBackend`、当前来源代际的 `successfulPredictionCount`（LiDAR 为 0），成功推理的 `inferenceMilliseconds` 独立于校准和网格是否通过，以及可选的 `firstDepthReadyMilliseconds` 和 `lastRegionSwitchMilliseconds`；未发生首次可用或换面时省略相应耗时。
 
 ## 光源、草稿与颜色
 
@@ -104,11 +107,15 @@ ViewModel 即时发布滑动草稿并合并短时更新，串行提交最新草�
 
 单目路径的相机预处理使用 Metal，把带色彩元数据的相机图像转换到模型 RGB 输入，保持完整视野和方向关系。`CameraModelMapping` 记录 model→image 变换与有效内容区域，补边不参与几何。相机空间、模型空间、预览方向与世界重投影使用各自明确的变换。
 
-深度引擎异步执行，至多一个处理任务在途并保留一个可替换的最新帧，按正常/温控状态限流。单目路径在输入 GPU 写入完成后开始 Core ML；后续显示不等待本次处理，直接使用最新完成且仍有效的几何。模型采用 `.cpuAndNeuralEngine` 策略，不构成全网实际运行在 ANE 或达到某帧率的证明。
+深度引擎异步执行，至多一个处理任务在途并保留一个可替换的最新帧，按正常/温控状态限流。DA V2 和 DA3 在输入 GPU 写入完成后开始 Core ML 推理，使用 `.cpuAndNeuralEngine` 策略。DepthART 在 WebGPU 计算通道内依次执行预处理和网络推理。显示端直接使用最新完成且仍有效的几何。
 
 AR 设备默认来源通过 `ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth)` 判断。支持设备启用原始 `sceneDepth`，不加载 Core ML、不做模型预处理或预测。后台读取与 RGB 同一 ARFrame 的深度和置信度，各自遵守实际行跨度，用同帧内参、图像方向和位姿直接重建米制网格。无数据时等待同一传感器恢复，不回退到单目。
 
-普通 AR 设备默认用 Apple DA V2 Small；显式 `depthModel` 或 `setDepthModel` 在任何设备强制所选单目模型。V2 从单通道 FP16 图像读取相对逆深度，用 AR 平面拟合 `1/Z = a·d + b`。DA3 depth 是相对直接深度，confidence 是 `exp(logit)+1`，其米制校准拟合 scale。自动路径筛选视野内、投影充足的 36 厘米区域；V2 需要远近跨度，DA3 允许正视平面。每次最多验证三块候选，共享同一次推理与全图准备，在投影包围框内拟合，仅胜者建立一次网格。首个成功即发布；当前区域拟合成功优先，替代区域连续两次通过才原子接替。手动选择后锁定，直到明确调用 `resumeAutomaticCalibration`。
+产品入口、照片与旧调用在普通 AR 设备默认用 Apple DA V2 Small；显式 `depthModel` 或 `setDepthModel` 在任何设备强制所选单目模型。V2 从单通道 FP16 图像读取相对逆深度，用 AR 平面拟合 `1/Z = a·d + b`。DA3 depth 是相对直接深度，confidence 是 `exp(logit)+1`，其米制校准拟合 scale。自动路径筛选视野内、投影充足的 36 厘米区域；V2 需要远近跨度，DA3 允许正视平面。每次最多验证三块候选，共享同一次推理与全图准备，在投影包围框内拟合，仅胜者建立一次网格。首个成功即发布；当前区域拟合成功优先，替代区域连续两次通过才原子接替。手动选择后锁定，直到明确调用 `resumeAutomaticCalibration`。
+
+技术 Demo 的根 `index.ts` 显式注册 TypeGPU loader，`openScene` 通过 `depthProfile: 'depthartDemo'` 选择普通设备默认 DepthART Small；支持 LiDAR 的设备默认仍为原始 sceneDepth。产品 LightStudioRN 的依赖图不导入 WebGPU runtime，默认和可见模型保持原样。技术 Demo 可分别切换 Small/Base/DA V2/DA3 与 classic/typegpu 外观；外观变化不切模型、不重跑推理或修改灯光文档。
+
+DepthART 固定使用 TypeGPU 0.12.6、unplugin-typegpu 0.12.4 与 react-native-webgpu 0.21.2（Dawn/Metal），Small/Base balanced 权重固定在 `913a7c13ddfbd48549279555d1db98172e8e5e0d`。相机输入只通过保留的同帧 CVPixelBuffer 原生句柄导入，JS 不接收 RGB 像素数组。原生 `CameraModelMapping.fullFrame` 移除 viewport crop 后按完整传感器方向 letterbox；同一变换和有效区用于 TypeGPU 预处理及 Swift 重建。GPU 输出 HWC4 二进制直接交给 Swift，保留 signed relative disparity，用 `1/Z = a·d + b` 自动校准；不使用网页显示用的百分位归一化或伪造置信度。设备/着色器不可用显示失败，用户可手动切回 CoreML。一个原生任务在途、一个最新帧等待，切换/暂停取消未借出的旧任务，已借出的同帧句柄保留到精确 work ID 回执；关闭时有专用 drain 回执通道，旧结果不能发布。
 
 切换来源失效旧几何，保留灯锚点和手动锁定；语义变化时更新 ARSession 配置但不重置追踪。来源选择只在当前会话生效，重开回到设备默认。照片保留原来的 DA V2 默认、两模型缓存与相对深度行为。Metal 用当前相机姿态重投影世界表面，再合成补光或显示深度/法线；最后有效 AR 深度按既有 500–650 毫秒时效淡出，过期后等待有效数据。详细来源、选面和诊断约定见[自动 AR 深度说明](automatic-ar-depth.md)。
 

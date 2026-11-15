@@ -95,7 +95,7 @@ enum Geometry {
         var support = [Float](repeating: 0, count: raw.values.count)
         if raw.semantics == .affineDisparity {
             for index in support.indices {
-                guard (raw.validity?[index] ?? (raw.confidence[index] > 0)), raw.values[index].isFinite, raw.values[index] >= 0,
+                guard (raw.validity?[index] ?? (raw.confidence[index] > 0)), raw.values[index].isFinite,
                       let pixel = imagePixel(x: index % raw.width, y: index / raw.width, transform: raw.modelToImage),
                       camera.contains(pixel: pixel) else { continue }
                 // Binary geometric support, never a fabricated model confidence score.
