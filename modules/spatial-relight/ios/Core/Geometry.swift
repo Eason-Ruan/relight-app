@@ -436,8 +436,15 @@ enum Geometry {
         for gy in 0..<(ys.count - 1) {
             for gx in 0..<(xs.count - 1) {
                 let a = gy * columns + gx, b = a + 1, c = a + columns, d = c + 1
+                let start = indices.count
                 appendTriangle(a, b, c)
                 appendTriangle(b, d, c)
+                // A missing corner on the shared diagonal rejects both faces, even
+                // when the other three vertices belong to one continuous surface.
+                if indices.count == start && continuous(a, d) {
+                    appendTriangle(a, b, d)
+                    appendTriangle(a, d, c)
+                }
             }
         }
         for index in vertices.indices where simd_length_squared(normalSums[index]) > 1e-14 {

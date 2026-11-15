@@ -189,7 +189,9 @@ final class TypeGPULookTests: XCTestCase {
                 let reference = gpu.read(flatImage, x: edge - 1, y: 32)
                 XCTAssertLessThan(simd_distance(edgeColor, reference), 0.01, "Edge at \(edge), background depth \(backgroundDepth)")
                 if backgroundDepth == 0 {
-                    XCTAssertLessThan(simd_distance(gpu.read(image, x: edge, y: 32), camera), 0.0001)
+                    let justOutside = gpu.read(image, x: edge, y: 32)
+                    XCTAssertLessThan(simd_distance(justOutside, reference), 0.015)
+                    XCTAssertLessThan(simd_distance(gpu.read(image, x: edge + 15, y: 32), camera), 0.0001)
                 }
             }
         }
@@ -203,6 +205,46 @@ final class TypeGPULookTests: XCTestCase {
             let pixel = gpu.read(image, x: coordinate, y: coordinate)
             let reference = gpu.read(flatImage, x: coordinate, y: coordinate)
             XCTAssertLessThan(simd_distance(pixel, reference), 0.015, "Isolated receiver at \(coordinate)")
+        }
+    }
+
+    func testDiagonalCrackHasContinuousLightingAndKeepsInvalidDepth() throws {
+        let gpu = try GPU(), size = 65
+        var values = plane(size: size)
+        var lamp = Lamp()
+        lamp.colorIntensity.w = 0.12 // Dim light makes exposed camera pixels stand out.
+        let full = try gpu.texture(size: size, values: values)
+        let reference = try gpu.composite(full, effects: gpu.effects(full, lamps: [lamp]), lamps: [lamp])
+        func edge(_ y: Int) -> Int { 12 + y / 3 }
+        for y in 0..<size {
+            for x in edge(y)..<(edge(y) + 3) { values[y * size + x] = .zero }
+        }
+        let positions = try gpu.texture(size: size, values: values)
+        let effects = try gpu.effects(positions, lamps: [lamp])
+        let output = try gpu.composite(positions, effects: effects, lamps: [lamp])
+        var depthMode = Frame(); depthMode.options.y = 2
+        let depth = try gpu.composite(positions, effects: effects, lamps: [lamp], frame: depthMode)
+        for y in 5..<(size - 5) {
+            for x in edge(y)..<(edge(y) + 3) {
+                XCTAssertLessThan(simd_distance(gpu.read(output, x: x, y: y), gpu.read(reference, x: x, y: y)), 0.012)
+                XCTAssertEqual(gpu.read(depth, x: x, y: y), SIMD4(0, 0, 0, 1))
+            }
+        }
+    }
+
+    func testIntermediatePixelInterpolatesNormalsOnlyOnItsOwnDepthLayer() throws {
+        let gpu = try GPU(), size = 6
+        let positions = try gpu.texture(size: size, values: plane(size: size))
+        var u = Frame(); u.options.y = 3
+        let left = SIMD4<Float>(0, 0, 1, 1), right = SIMD4<Float>(1, 0, 0, 1)
+        let normals = try gpu.texture(size: 3, values: (0..<9).map { $0 % 3 == 0 ? left : right })
+        let specular = try gpu.texture(size: 3)
+        for depth: Float in [1, 3] {
+            let light = try gpu.texture(size: 3, values: (0..<9).map { SIMD4(0, 0, 0, $0 % 3 == 0 ? 1 : depth) })
+            let image = try gpu.composite(positions, effects: [normals, light, specular], lamps: [], frame: u)
+            let pixel = gpu.read(image, x: 2, y: 1)
+            let n = depth == 1 ? simd_normalize(SIMD3<Float>(1, 0, 1)) : SIMD3<Float>(0, 0, 1)
+            XCTAssertLessThan(simd_distance(pixel, SIMD4(n * 0.5 + 0.5, 1)), 0.001)
         }
     }
 

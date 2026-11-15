@@ -414,28 +414,91 @@ bool matchesLookDepth(float sampleDepth, float receiverDepth) {
     return sampleDepth > 0 && abs(sampleDepth - receiverDepth) < max(0.025f, sampleDepth * 0.015f);
 }
 
-bool findLookTexel(texture2d<float, access::read> diffuse, uint2 pixel, float depth,
-                   thread uint2 &texel) {
-    texel = pixel / 2;
-    if (matchesLookDepth(diffuse.read(texel).w, depth)) return true;
+// The compute pass samples full-resolution texels (2i+1, 2j+1), clamping
+// the final representative when the drawable has an odd dimension.
+bool sampleReceiverLighting(uint2 pixel, uint2 size, float depth,
+                            texture2d<float, access::read> surfaces, texture2d<float, access::read> diffuse,
+                            texture2d<float, access::read> specular, thread LookLighting &look) {
+    int2 home = int2(pixel / 2);
+    bool2 between = ((pixel & 1u) == 0u) & (pixel > 0u) & (pixel + 1u < size);
+    float total = 0;
+    look = {float4(0), float3(0), float3(0)};
+    // Each in-between pixel is exactly halfway between its representatives.
+    // Renormalize bilinear weights after excluding taps on other depth layers.
+    for (int dy = 0; dy <= int(between.y); ++dy) {
+        for (int dx = 0; dx <= int(between.x); ++dx) {
+            uint2 tap = uint2(home - int2(dx, dy));
+            float4 light = diffuse.read(tap);
+            if (!matchesLookDepth(light.w, depth)) continue;
+            look.surface += surfaces.read(tap);
+            look.diffuse += light.rgb;
+            look.specular += specular.read(tap).rgb;
+            total += 1;
+        }
+    }
+    if (total == 0) return false;
+    look.surface /= total;
+    look.diffuse /= total;
+    look.specular /= total;
+    return true;
+}
 
-    // Only consider the other representatives touching this pixel. Never span a hole
-    // to find a distant sample. Among equidistant samples prefer the closest depth.
-    int2 home = int2(texel);
-    float best = INFINITY;
-    for (int dy = 0; dy <= int(1u - (pixel.y & 1u)); ++dy) {
-        for (int dx = 0; dx <= int(1u - (pixel.x & 1u)); ++dx) {
-            int2 candidate = home - int2(dx, dy);
-            if ((dx == 0 && dy == 0) || any(candidate < 0)) continue;
-            float sampleDepth = diffuse.read(uint2(candidate)).w;
-            float error = abs(sampleDepth - depth);
-            if (matchesLookDepth(sampleDepth, depth) && error < best) {
-                texel = uint2(candidate);
-                best = error;
+// Reprojection leaves a strip of uncovered pixels between foreground and background
+// meshes. Resolve only its lighting; the camera colour and the geometry mask stay sharp.
+float resolveGapLighting(uint2 pixel, float3 camera, texture2d<float> yTexture,
+                         texture2d<float> cbcrTexture, texture2d<float, access::read> positions,
+                         texture2d<float, access::read> surfaces, texture2d<float, access::read> diffuse,
+                         texture2d<float, access::read> specular, constant FrameUniforms &u,
+                         thread LookLighting &look) {
+    int2 size = int2(positions.get_width(), positions.get_height());
+    int2 halfSize = int2(diffuse.get_width(), diffuse.get_height());
+    int spacing = clamp(int(round(float(max(size.x, size.y)) / 480.0f)), 1, 4);
+    float radius = 7.0f * float(spacing);
+    float nearest[4] = {radius, radius, radius, radius};
+    int2 donors[4];
+    float weightSum = 0;
+    look = {float4(0), float3(0), float3(0)};
+    float3 guide = sqrt(camera);
+    // Sample a fixed lattice so adjacent hole pixels interpolate the same receivers.
+    int2 center = (int2(pixel / 2) + spacing / 2) / spacing;
+    for (int y = -3; y <= 3; ++y) {
+        for (int x = -3; x <= 3; ++x) {
+            int2 tap = (center + int2(x, y)) * spacing;
+            if (any(tap < 0) || any(tap >= halfSize)) continue;
+            int2 receiver = min(tap * 2 + 1, size - 1);
+            float distanceToTap = length(float2(receiver - int2(pixel)));
+            if (distanceToTap >= radius || positions.read(uint2(receiver)).w <= 0.5f) continue;
+
+            int quadrant = int(receiver.x >= int(pixel.x)) + 2 * int(receiver.y >= int(pixel.y));
+            if (distanceToTap < nearest[quadrant]) {
+                donors[quadrant] = tap;
+                nearest[quadrant] = distanceToTap;
             }
         }
     }
-    return isfinite(best);
+    float closest = radius;
+    for (int q = 0; q < 4; ++q) {
+        float distanceToTap = nearest[q];
+        if (distanceToTap >= radius) continue;
+        uint2 tap = uint2(donors[q]);
+        int2 receiver = min(int2(tap) * 2 + 1, size - 1);
+        float2 uv = (float2(receiver) + 0.5f) / float2(size);
+        float2 imageUV = (u.displayToImage * float3(uv, 1)).xy;
+        float3 difference = guide - sqrt(cameraLinear(yTexture, cbcrTexture, imageUV, u.color));
+        float similarity = 1.0f / (1.0f + 64.0f * dot(difference, difference));
+        float radial = 1.0f - distanceToTap / radius;
+        float weight = radial * radial * similarity * similarity / max(1.0f, distanceToTap * distanceToTap);
+        look.surface.w += weight * surfaces.read(tap).w;
+        look.diffuse += weight * diffuse.read(tap).rgb;
+        look.specular += weight * specular.read(tap).rgb;
+        weightSum += weight;
+        closest = min(closest, distanceToTap);
+    }
+    if (weightSum <= 0) return 0;
+    look.surface.w /= weightSum;
+    look.diffuse /= weightSum;
+    look.specular /= weightSum;
+    return 1.0f - smoothstep(0.5f * radius, radius, closest);
 }
 
 fragment float4 relightCompositeFragment(FullscreenVaryings input [[stage_in]],
@@ -468,19 +531,25 @@ fragment float4 relightCompositeFragment(FullscreenVaryings input [[stage_in]],
     }
     float3 normal = valid ? normalize(normals.read(pixel).xyz) : float3(0, 0, 1);
     uint lightCount = min(8u, uint(max(0.0f, uniforms.options.z)));
-    if (uniforms.look.x > 0.5f && valid && (mode == 3 || (mode == 1 && lightCount > 0))) {
-        uint2 texel;
-        bool cached = findLookTexel(lookDiffuse, pixel, viewDepth(surface.xyz, uniforms), texel);
-        if (mode == 3) {
-            normal = cached ? lookSurface.read(texel).xyz : lookNormal(positions, int2(pixel), surface.xyz, normal, uniforms);
-            return float4((normal * 0.5f + 0.5f) * freshness, 1);
-        }
+    if (uniforms.look.x > 0.5f && freshness > 0 && ((valid && mode == 3) || (mode == 1 && lightCount > 0))) {
         LookLighting look;
-        if (cached) {
-            look = {lookSurface.read(texel), lookDiffuse.read(texel).rgb, lookSpecular.read(texel).rgb};
+        if (!valid) {
+            float coverage = resolveGapLighting(pixel, baseline, yTexture, cbcrTexture, positions, lookSurface,
+                                               lookDiffuse, lookSpecular, uniforms, look);
+            if (coverage <= 0) return float4(encodeSRGB(baseline), 1);
+            freshness *= coverage;
         } else {
-            // Subpixel-wide receivers may have no representative on their depth layer.
-            look = shadeLookPixel(positions, int2(pixel), surface.xyz, normal, uniforms, lights);
+            bool cached = sampleReceiverLighting(pixel, uint2(positions.get_width(), positions.get_height()),
+                                                 viewDepth(surface.xyz, uniforms), lookSurface, lookDiffuse,
+                                                 lookSpecular, look);
+            if (mode == 3) {
+                normal = cached && dot(look.surface.xyz, look.surface.xyz) > 1e-6f
+                    ? normalize(look.surface.xyz) : lookNormal(positions, int2(pixel), surface.xyz, normal, uniforms);
+                return float4((normal * 0.5f + 0.5f) * freshness, 1);
+            }
+            if (!cached) {
+                look = shadeLookPixel(positions, int2(pixel), surface.xyz, normal, uniforms, lights);
+            }
         }
         float ao = mix(1.0f, look.surface.w, 0.55f);
         float3 ambient = baseline * float3(0.78f, 0.86f, 1.0f) * (0.5f * ao);

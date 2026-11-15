@@ -23,6 +23,22 @@ final class GeometryTests: XCTestCase {
                  confidence: confidence ?? Array(repeating: score, count: width * height), modelToImage: transform)
     }
 
+    func testOneDisconnectedCornerPreservesTheOtherThreeVertices() throws {
+        let sampledCorners = [0, 2, 6, 8]
+        for (vertex, index) in sampledCorners.enumerated() {
+            for disconnectedDepth: Float in [0, 3] {
+                var values = Array(repeating: Float(1), count: 9)
+                values[index] = disconnectedDepth
+                let raw = RawDepth(width: 3, height: 3, values: values, confidence: Array(repeating: 1, count: 9),
+                                   modelToImage: matrix_identity_float3x3, semantics: .metricDepth)
+                let snapshot = try Geometry.makeSnapshot(geometry: camera(width: 3, height: 3), calibration: nil,
+                                                         raw: raw, modelVersion: "test")
+                XCTAssertEqual(snapshot.indices.count, 3)
+                XCTAssertFalse(snapshot.indices.contains(UInt32(vertex)))
+            }
+        }
+    }
+
     func testProjectionRoundTripAndImageToARAxisSigns() throws {
         let geometry = camera()
         let center = try XCTUnwrap(Geometry.unproject(pixel: SIMD2(31.5, 23.5), axialDepth: 2, geometry: geometry))
