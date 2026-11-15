@@ -77,7 +77,8 @@ final class RuntimeIntegrationTests: XCTestCase {
         XCTAssertTrue(["mlmodelc", "mlpackage"].contains(try RelightResources.modelURL(in: bundle, model: .da3).pathExtension))
         XCTAssertTrue(["mlmodelc", "mlpackage"].contains(try RelightResources.modelURL(in: bundle, model: .daV2Small).pathExtension))
         let registry = RelightRegistry(resourceBundle: bundle, eventSink: { _, _ in })
-        XCTAssertEqual(registry.capabilities["models"] as? [String], ["daV2Small", "da3"])
+        XCTAssertEqual(Set(registry.capabilities["models"] as? [String] ?? []),
+                       Set(["daV2Small", "da3", "depthartSmall", "depthartBase"]))
         let state = try await registry.openScene(["projectId": "integration-resources", "mode": "ar"])
         XCTAssertEqual(state["depthModel"] as? String, "daV2Small")
         let runtime = try registry.runtime(sessionId: XCTUnwrap(state["sessionId"] as? String))

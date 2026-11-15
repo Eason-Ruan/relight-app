@@ -111,6 +111,10 @@ final class EditorLifecycleUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launch()
+        func readyModel(_ backend: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "深度模型：就绪 · " + backend)).firstMatch
+        }
+        let coreMLReady = readyModel("CoreML CPU+ANE")
         let open = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "打开演示")).firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 30))
         for index in 0..<3 {
@@ -136,10 +140,16 @@ final class EditorLifecycleUITests: XCTestCase {
             XCTAssertTrue(app.buttons["设备默认"].isSelected, "Every reopened editor starts with device default selection")
             XCTAssertFalse(app.buttons["DA V2 Small"].isSelected)
             XCTAssertTrue(app.buttons["DepthART Base"].exists)
-            // The simulator may lack shader-f16. Core ML must remain usable
-            // when the selected WebGPU backend cannot compile its pipelines.
+            if index == 0 {
+                for model in ["DepthART Base", "DepthART Small"] {
+                    app.buttons[model].tap()
+                    XCTAssertTrue(app.buttons[model].isSelected)
+                    XCTAssertTrue(readyModel("TypeGPU/WebGPU").waitForExistence(timeout: 60))
+                    XCTAssertTrue(app.buttons["TypeGPU"].isSelected)
+                }
+            }
             app.buttons["DA V2 Small"].tap()
-            XCTAssertTrue(app.staticTexts["深度来源：就绪"].waitForExistence(timeout: 60))
+            XCTAssertTrue(coreMLReady.waitForExistence(timeout: 60))
             XCUIDevice.shared.orientation = .landscapeLeft
             waitForPreview(app, landscape: true)
             app.buttons["原图"].tap() // An interaction also waits for rotation animations to settle.
@@ -150,7 +160,7 @@ final class EditorLifecycleUITests: XCTestCase {
                     for model in ["DA3", "DA V2 Small"] {
                         app.buttons[model].tap()
                         let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                            app.buttons[model].isSelected && app.staticTexts["深度来源：就绪"].exists
+                            app.buttons[model].isSelected && coreMLReady.exists
                         }, object: nil)
                         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 60), .completed)
                         XCTAssertFalse(app.buttons["设备默认"].isSelected, "Explicit models force the monocular source")
@@ -165,7 +175,7 @@ final class EditorLifecycleUITests: XCTestCase {
                 app.buttons["DA V2 Small"].tap()
                 app.buttons["原图"].tap()
             }
-            XCTAssertTrue(app.staticTexts["深度来源：就绪"].waitForExistence(timeout: 60))
+            XCTAssertTrue(coreMLReady.waitForExistence(timeout: 60))
             let landscape = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             landscape.name = "editor-landscape-\(index)"; landscape.lifetime = .keepAlways; add(landscape)
             XCUIDevice.shared.orientation = .portrait
@@ -173,7 +183,7 @@ final class EditorLifecycleUITests: XCTestCase {
             app.buttons["补光"].tap()
             XCTAssertTrue(app.buttons["补光"].isSelected)
             XCTAssertTrue(app.buttons["TypeGPU"].isSelected)
-            XCTAssertTrue(app.staticTexts["深度来源：就绪"].exists)
+            XCTAssertTrue(coreMLReady.exists)
             if index == 0 {
                 let portrait = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
                 portrait.name = "editor-portrait"; portrait.lifetime = .keepAlways; add(portrait)
