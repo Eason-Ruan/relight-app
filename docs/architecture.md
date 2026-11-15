@@ -117,7 +117,9 @@ AR 设备默认来源通过 `ARWorldTrackingConfiguration.supportsFrameSemantics
 
 DepthART 固定使用 TypeGPU 0.12.6、unplugin-typegpu 0.12.4 与 react-native-webgpu 0.21.2（Dawn/Metal），Small/Base balanced 权重固定在 `913a7c13ddfbd48549279555d1db98172e8e5e0d`。相机输入只通过保留的同帧 CVPixelBuffer 原生句柄导入，JS 不接收 RGB 像素数组。原生 `CameraModelMapping.fullFrame` 移除 viewport crop 后按完整传感器方向 letterbox；同一变换和有效区用于 TypeGPU 预处理及 Swift 重建。GPU 输出 HWC4 二进制直接交给 Swift，保留 signed relative disparity，用 `1/Z = a·d + b` 自动校准；不使用网页显示用的百分位归一化或伪造置信度。设备/着色器不可用显示失败，用户可手动切回 CoreML。一个原生任务在途、一个最新帧等待，切换/暂停取消未借出的旧任务，已借出的同帧句柄保留到精确 work ID 回执；关闭时有专用 drain 回执通道，旧结果不能发布。
 
-切换来源失效旧几何，保留灯锚点和手动锁定；语义变化时更新 ARSession 配置但不重置追踪。来源选择只在当前会话生效，重开回到设备默认。照片保留原来的 DA V2 默认、两模型缓存与相对深度行为。Metal 用当前相机姿态重投影世界表面，再合成补光或显示深度/法线；最后有效 AR 深度按既有 500–650 毫秒时效淡出，过期后等待有效数据。详细来源、选面和诊断约定见[自动 AR 深度说明](automatic-ar-depth.md)。
+单目输出在米制校准之后，按同帧内参和相机位姿重投影上一份深度。只在两帧同一表面、深度接近且支持完整时进行自适应历史混合，再生成网格法线。新遮挡、缺测、模型/会话/选面连续性变化及间隔超过 800 毫秒均拒绝旧历史。诊断事件带有深度年龄和当前有效强度。
+
+切换来源失效旧几何，保留灯锚点和手动锁定；语义变化时更新 ARSession 配置但不重置追踪。来源选择只在当前会话生效，重开回到设备默认。照片保留原来的 DA V2 默认、两模型缓存与相对深度行为。Metal 用当前相机姿态重投影世界表面，再合成补光或显示深度/法线；最后有效 AR 深度在正常温控下按 500–650 毫秒时效淡出，高温限流时按 800–950 毫秒淡出。推理调度、显示和状态回传共用这套时序，过期后等待有效数据。详细来源、选面和诊断约定见[自动 AR 深度说明](automatic-ar-depth.md)。
 
 ## 保存、恢复与生命周期
 

@@ -42,6 +42,8 @@ export interface SceneMetrics {
   fps: number;
   gpuMilliseconds: number;
   inferenceMilliseconds?: number;
+  depthAgeMilliseconds?: number;
+  depthFreshness?: number;
   coverage: number;
   p95FrameMilliseconds?: number;
   thermalState?: string;

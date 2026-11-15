@@ -1,6 +1,20 @@
 import Foundation
 import simd
 
+enum DepthTiming {
+    static func minimumUpdateInterval(thermalState: ProcessInfo.ThermalState) -> TimeInterval {
+        thermalState == .serious || thermalState == .critical ? 0.5 : 0.2
+    }
+
+    static func freshness(age: TimeInterval, thermalState: ProcessInfo.ThermalState = .nominal) -> Float {
+        guard age.isFinite, age >= 0 else { return 0 }
+        // Age starts at camera capture, before inference, fitting and mesh upload.
+        // Allow the scheduled interval plus processing time before fading.
+        let fadeStart = max(0.5, minimumUpdateInterval(thermalState: thermalState) + 0.3)
+        return Float(max(0, min(1, 1 - (age - fadeStart) / 0.15)))
+    }
+}
+
 enum GeometryError: Error, LocalizedError {
     case invalidInput
     case calibrationUnavailable
@@ -65,8 +79,7 @@ enum Geometry {
 
     /// Freeze full-strength geometry for 500 ms, then remove stale relighting by 650 ms.
     static func freshness(age: TimeInterval) -> Float {
-        guard age.isFinite, age >= 0 else { return 0 }
-        return Float(max(0, min(1, (0.65 - age) / 0.15)))
+        DepthTiming.freshness(age: age)
     }
 
     static func makeSnapshot(frame: FramePacket, raw: RawDepth, modelVersion: String,
@@ -210,7 +223,8 @@ enum Geometry {
     }
 
     static func finish(_ prepared: Prepared, fit: Fit, modelVersion: String,
-                       inferenceMilliseconds: Double, profiler: PipelineProfiler? = nil) throws -> DepthSnapshot {
+                       inferenceMilliseconds: Double, profiler: PipelineProfiler? = nil,
+                       previous: DepthSnapshot? = nil) throws -> DepthSnapshot {
         let geometry = prepared.geometry, raw = prepared.raw, camera = prepared.camera
         let scale = fit.scale, shift = fit.shift, residual = fit.residual
         var support = prepared.support
@@ -224,6 +238,9 @@ enum Geometry {
                 support[index] = 0
             }
         }
+        if let previous, previous.modelVersion == modelVersion {
+            stabilizeDepth(&metricDepth, prepared: prepared, previous: previous)
+        }
         let span = profiler?.begin(.mesh, frame: geometry)
         defer { if let span { profiler?.end(span) } }
         let mesh = makeMesh(depth: metricDepth, confidence: support, width: raw.width,
@@ -234,6 +251,54 @@ enum Geometry {
                              modelToImage: raw.modelToImage, scale: scale, calibrationResidual: residual,
                              vertices: mesh.vertices, indices: mesh.indices, modelVersion: modelVersion,
                              inferenceMilliseconds: inferenceMilliseconds, calibrationShift: shift)
+    }
+
+    /// Blend the same reprojected surface. Disocclusions and missing current
+    /// measurements retain the new frame; history never fills geometric holes.
+    static func stabilizeDepth(_ depth: inout [Float], prepared: Prepared, previous: DepthSnapshot) {
+        let geometry = prepared.geometry, raw = prepared.raw
+        let age = geometry.timestamp - previous.source.timestamp
+        guard geometry.epoch == previous.source.epoch, age > 0, age < 0.8,
+              previous.width == raw.width, previous.height == raw.height,
+              previous.metricDepth.count == depth.count, previous.confidence.count == depth.count,
+              finite(previous.modelToImage), abs(simd_determinant(previous.modelToImage)) > 0.000001,
+              let oldCamera = Camera(previous.source) else { return }
+        let oldFromCurrent = oldCamera.worldToCamera * geometry.cameraToWorld
+        let currentFromOld = simd_inverse(oldFromCurrent)
+        let oldModelFromImage = simd_inverse(previous.modelToImage)
+        for index in depth.indices where prepared.support[index] > 0 && depth[index] > 0 {
+            guard let pixel = imagePixel(x: index % raw.width, y: index / raw.width, transform: raw.modelToImage) else { continue }
+            let ray = prepared.camera.inverseIntrinsics * SIMD3(pixel, 1)
+            let current = SIMD4(ray.x / ray.z * depth[index], -ray.y / ray.z * depth[index], -depth[index], 1)
+            let old = oldFromCurrent * current
+            let expected = -old.z
+            guard expected > 0 else { continue }
+            let projected = previous.source.intrinsics * SIMD3(old.x, -old.y, expected)
+            let image = projected / projected.z
+            let model = oldModelFromImage * SIMD3(image.x, image.y, 1)
+            let x = model.x / model.z, y = model.y / model.z
+            guard x.isFinite, y.isFinite, x >= 0, y >= 0,
+                  x < Float(previous.width - 1), y < Float(previous.height - 1) else { continue }
+            let ix = Int(x), iy = Int(y), fx = x - Float(ix), fy = y - Float(iy)
+            var oldDepth: Float = 0, total: Float = 0
+            for dy in 0...1 { for dx in 0...1 {
+                let tap = (iy + dy) * previous.width + ix + dx
+                let z = previous.metricDepth[tap]
+                guard previous.confidence[tap] > 0, z.isFinite, z > 0,
+                      abs(z - expected) < max(0.025, expected * 0.04) else { continue }
+                let weight = (dx == 0 ? 1 - fx : fx) * (dy == 0 ? 1 - fy : fy)
+                oldDepth += weight * z; total += weight
+            } }
+            guard total > 0.99 else { continue }
+            oldDepth /= total
+            let oldRay = oldCamera.inverseIntrinsics * SIMD3(image.x, image.y, 1)
+            let oldPoint = SIMD4(oldRay.x / oldRay.z * oldDepth, -oldRay.y / oldRay.z * oldDepth, -oldDepth, 1)
+            let historicalDepth = -(currentFromOld * oldPoint).z
+            guard historicalDepth.isFinite, historicalDepth > 0 else { continue }
+            let motion = min(1, max(0, (abs(oldDepth - expected) / expected - 0.02) / 0.02))
+            let alpha: Float = 0.32 + 0.48 * motion * motion * (3 - 2 * motion)
+            depth[index] += (historicalDepth - depth[index]) * (1 - alpha)
+        }
     }
 
 

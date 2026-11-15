@@ -743,6 +743,10 @@ final class RelightRuntime {
             "inferenceBackend": usesSceneDepth ? "ARKit sceneDepth" : depthModel.backend,
             "thermalState":thermalDescription]
         value["successfulPredictionCount"] = engine.successfulPredictionCount
+        if let age = metric.depthAgeMilliseconds {
+            value["depthAgeMilliseconds"] = age
+            value["depthFreshness"] = DepthTiming.freshness(age: age / 1000, thermalState: ProcessInfo.processInfo.thermalState)
+        }
         if let valueMs = depthDiagnostics.firstReadyMilliseconds { value["firstDepthReadyMilliseconds"] = valueMs }
         if let valueMs = depthDiagnostics.lastSwitchMilliseconds { value["lastRegionSwitchMilliseconds"] = valueMs }
         if !metricIntervals.isEmpty {let sorted=metricIntervals.sorted();value["p95FrameMilliseconds"]=sorted[Int(Double(sorted.count-1)*0.95)]}
@@ -752,7 +756,8 @@ final class RelightRuntime {
         if sceneMode == "image" { submitImageIfNeeded(); return }
         guard lifecycle == "running", geometryStatus == "valid" else { return }
         let state = exchange.read()
-        if state.depth == nil || ProcessInfo.processInfo.systemUptime-(state.depth?.source.timestamp ?? 0) > 0.65 {
+        let age = ProcessInfo.processInfo.systemUptime - (state.depth?.source.timestamp ?? 0)
+        if state.depth == nil || DepthTiming.freshness(age: age, thermalState: ProcessInfo.processInfo.thermalState) == 0 {
             depthDiagnostics.lost(at: ProcessInfo.processInfo.systemUptime, generation: modelGeneration)
             geometryStatus = "stale"; event("onGeometryState")
         }

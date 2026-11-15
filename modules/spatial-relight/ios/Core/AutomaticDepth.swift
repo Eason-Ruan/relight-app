@@ -74,6 +74,7 @@ struct CalibrationSelection: Sendable {
 
 /// Worker-owned selection state. All candidate fits reuse one inference output.
 final class AutomaticGeometry {
+    private var previousDepth: DepthSnapshot?
     private var revision: UInt64?
     private var epoch: UInt64?
     private var selection = CalibrationSelection()
@@ -85,9 +86,11 @@ final class AutomaticGeometry {
     func makeSnapshot(frame: FramePacket, raw: RawDepth, version: String, milliseconds: Double,
                       revision: UInt64, profiler: PipelineProfiler?) throws -> (DepthSnapshot?, CalibrationPatch?) {
         if self.revision != revision || epoch != frame.geometry.epoch {
+            previousDepth = nil
             self.revision = revision; epoch = frame.geometry.epoch; selection = CalibrationSelection(); failures.removeAll(); attempt = 0; continuity = nil
         }
         if let continuity, continuity != frame.calibrationContinuity {
+            previousDepth = nil
             // The producer observed a gap even if the latest mailbox skipped all unusable frames.
             selection.breakContinuity(currentID: frame.calibration?.anchorID, replaceCurrent: true)
         }
@@ -125,7 +128,10 @@ final class AutomaticGeometry {
             if !successes.isEmpty { return (nil, nil) }
             throw failure
         }
-        let snapshot = try Geometry.finish(prepared, fit: accepted.1, modelVersion: version, inferenceMilliseconds: milliseconds, profiler: profiler)
+        let snapshot = try Geometry.finish(prepared, fit: accepted.1, modelVersion: version,
+                                          inferenceMilliseconds: milliseconds, profiler: profiler,
+                                          previous: selection.current == accepted.0.anchorID ? previousDepth : nil)
+        previousDepth = snapshot
         selection = proposed
         return (snapshot, accepted.0)
     }

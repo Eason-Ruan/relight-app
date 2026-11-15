@@ -4,8 +4,8 @@ import simd
 
 final class GeometryTests: XCTestCase {
     private func camera(width: Int = 64, height: Int = 48,
-                        transform: simd_float4x4 = matrix_identity_float4x4) -> FrameGeometry {
-        FrameGeometry(id: 42, timestamp: 100, epoch: 7, imageWidth: width, imageHeight: height,
+                        transform: simd_float4x4 = matrix_identity_float4x4, timestamp: TimeInterval = 100, epoch: UInt64 = 7) -> FrameGeometry {
+        FrameGeometry(id: 42, timestamp: timestamp, epoch: epoch, imageWidth: width, imageHeight: height,
                       intrinsics: simd_float3x3(columns: (SIMD3(80, 0, 0), SIMD3(0, 80, 0),
                                                           SIMD3(Float(width - 1) / 2, Float(height - 1) / 2, 1))),
                       cameraToWorld: transform)
@@ -36,6 +36,78 @@ final class GeometryTests: XCTestCase {
                 XCTAssertEqual(snapshot.indices.count, 3)
                 XCTAssertFalse(snapshot.indices.contains(UInt32(vertex)))
             }
+        }
+    }
+
+    func testScheduledDepthFramesDoNotFadeBetweenSuccessfulUpdates() {
+        for state in [ProcessInfo.ThermalState.nominal, .fair, .serious, .critical] {
+            let interval = DepthTiming.minimumUpdateInterval(thermalState: state)
+            // At a 120 ms pipeline delay the last source is interval + 120 ms old
+            // immediately before its replacement. Sweep the entire display cycle.
+            for step in 0...60 {
+                let age = 0.12 + interval * Double(step) / 60
+                XCTAssertEqual(DepthTiming.freshness(age: age, thermalState: state), 1, "Thermal state \(state), age \(age)")
+            }
+            XCTAssertEqual(DepthTiming.freshness(age: 2, thermalState: state), 0)
+            XCTAssertEqual(DepthTiming.freshness(age: .nan, thermalState: state), 0)
+        }
+        XCTAssertEqual(DepthTiming.freshness(age: 0.875, thermalState: .serious), 0.5, accuracy: 0.00001)
+        XCTAssertEqual(DepthTiming.freshness(age: 0.96, thermalState: .serious), 0)
+    }
+
+    func testDepthHistoryReducesSmallJitterAndReprojectsCameraTranslation() throws {
+        var input = raw(depth: 2)
+        input.semantics = .metricDepth
+        let previous = try Geometry.makeSnapshot(geometry: camera(timestamp: 99.5), calibration: nil,
+                                                 raw: input, modelVersion: "history")
+        for cameraTravel: Float in [0, 0.1] {
+            var pose = matrix_identity_float4x4
+            pose.columns.3.z = -cameraTravel
+            let inputDepth = 2 - cameraTravel + 0.02
+            var next = raw(depth: inputDepth)
+            next.semantics = .metricDepth
+            let prepared = try Geometry.prepare(geometry: camera(transform: pose), raw: next)
+            var filtered = next.values
+            Geometry.stabilizeDepth(&filtered, prepared: prepared, previous: previous)
+            XCTAssertEqual(filtered[24 * 64 + 32], 2 - cameraTravel + 0.0064, accuracy: 0.00002)
+        }
+    }
+
+    func testDepthHistoryReprojectsRotationBeforeBlending() throws {
+        var input = raw(depth: 2)
+        input.semantics = .metricDepth
+        let previous = try Geometry.makeSnapshot(geometry: camera(timestamp: 99.8), calibration: nil,
+                                                 raw: input, modelVersion: "history")
+        let pose = simd_float4x4(simd_quatf(angle: 0.1, axis: SIMD3(0, 1, 0)))
+        let moved = camera(transform: pose)
+        let surface = patch(halfExtent: 3)
+        let metric = try (0..<(64 * 48)).map {
+            try XCTUnwrap(Geometry.planeAxialDepth(pixel: SIMD2(Float($0 % 64), Float($0 / 64)), geometry: moved, patch: surface))
+        }
+        let noisy = raw(values: metric.map { $0 + 0.01 })
+        var filtered = noisy.values
+        Geometry.stabilizeDepth(&filtered, prepared: try Geometry.prepare(geometry: moved, raw: noisy), previous: previous)
+        XCTAssertEqual(filtered[24 * 64 + 32], metric[24 * 64 + 32] + 0.0032, accuracy: 0.00002)
+    }
+
+    func testDepthHistoryRejectsDisocclusionsHolesOldFramesAndOtherEpochs() throws {
+        var input = raw(depth: 2)
+        input.semantics = .metricDepth
+        let previous = try Geometry.makeSnapshot(geometry: camera(timestamp: 99.5), calibration: nil,
+                                                 raw: input, modelVersion: "history")
+        var values = Array(repeating: Float(2.02), count: 64 * 48)
+        values[24 * 64 + 32] = 1
+        values[24 * 64 + 33] = 0
+        let next = raw(values: values)
+        let prepared = try Geometry.prepare(geometry: camera(), raw: next)
+        var filtered = next.values
+        Geometry.stabilizeDepth(&filtered, prepared: prepared, previous: previous)
+        XCTAssertEqual(filtered[24 * 64 + 32], 1, "Moving foreground must immediately replace background")
+        XCTAssertEqual(filtered[24 * 64 + 33], 0, "Missing current depth must stay missing")
+        for geometry in [camera(timestamp: 101), camera(epoch: 8)] {
+            var filtered = next.values
+            Geometry.stabilizeDepth(&filtered, prepared: try Geometry.prepare(geometry: geometry, raw: next), previous: previous)
+            XCTAssertEqual(filtered, next.values)
         }
     }
 

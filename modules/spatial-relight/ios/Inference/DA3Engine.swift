@@ -259,7 +259,7 @@ final class DA3Engine: @unchecked Sendable {
         guard gate.isActive, thermalState != .critical else { clearMailbox(); return }
         guard !inFlight, !loading, selected.sceneDepth || selected.model.isDepthART || model != nil else { return }
         guard mailbox.hasPending else { return }
-        let interval: Double = thermalState == .serious ? 0.5 : 0.2
+        let interval = DepthTiming.minimumUpdateInterval(thermalState: thermalState)
         let remaining = interval - (CACurrentMediaTime() - lastStart)
         if remaining > 0 {
             guard wakeup == nil else { return }

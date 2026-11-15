@@ -656,7 +656,9 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
     private func makeUniforms(frame: FramePacket, state: RenderState,
                               age: TimeInterval?) throws -> FrameUniforms {
         let correctEpoch = state.depth?.source.epoch == frame.geometry.epoch && frame.geometry.epoch == state.epoch
-        let freshness: Float = frame.imageMode && state.depth != nil ? 1 : age.map { $0 <= 0.5 ? 1 : Float(max(0, 1 - ($0 - 0.5) / 0.15)) } ?? 0
+        let freshness: Float = frame.imageMode && state.depth != nil ? 1 : age.map {
+            DepthTiming.freshness(age: $0, thermalState: ProcessInfo.processInfo.thermalState)
+        } ?? 0
         let enabled = frame.trackingNormal && correctEpoch
         let inverseDisplay = frame.displayTransform.inverted()
         let displayToImage = simd_float3x3(columns: (
