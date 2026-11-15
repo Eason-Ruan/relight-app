@@ -332,34 +332,27 @@ void lookPoint(float3 source, float3 tint, float intensity, float softness,
     specular += tint * (lobe * fresnel * falloff * intensity * shadow);
 }
 
-kernel void relightTypeGPULook(texture2d<float, access::read> positions [[texture(0)]],
-                               texture2d<float, access::read> normals [[texture(1)]],
-                               texture2d<float, access::write> surfaceOut [[texture(2)]],
-                               texture2d<float, access::write> diffuseOut [[texture(3)]],
-                               texture2d<float, access::write> specularOut [[texture(4)]],
-                               constant FrameUniforms &u [[buffer(0)]],
-                               constant LightUniforms *lights [[buffer(1)]],
-                               uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= surfaceOut.get_width() || gid.y >= surfaceOut.get_height()) return;
-    int2 pixel = min(int2(gid * 2 + 1), int2(positions.get_width() - 1, positions.get_height() - 1));
-    float3 position;
-    if (!surfaceAt(positions, pixel, position)) {
-        surfaceOut.write(float4(0), gid); diffuseOut.write(float4(0), gid); specularOut.write(float4(0), gid);
-        return;
-    }
-    float3 baseNormal = normalize(normals.read(uint2(pixel)).xyz);
+struct LookLighting {
+    float4 surface; // enhanced normal and contact visibility
+    float3 diffuse;
+    float3 specular;
+};
+
+LookLighting shadeLookPixel(texture2d<float, access::read> positions, int2 pixel,
+                            float3 position, float3 baseNormal, constant FrameUniforms &u,
+                            constant LightUniforms *lights) {
     float3 normal = lookNormal(positions, pixel, position, baseNormal, u);
     // AO uses the original geometric normal so enhanced relief cannot shadow a plane.
     float ao = contactVisibility(positions, pixel, position, baseNormal);
     float3 diffuse = 0, specular = 0;
     uint count = min(8u, uint(max(0.0f, u.options.z)));
-    float jitter = fract(52.9829189f * fract(dot(float2(gid), float2(0.06711056f, 0.00583715f))));
+    float jitter = fract(52.9829189f * fract(dot(float2(pixel / 2), float2(0.06711056f, 0.00583715f))));
     float3 view = normalize(u.cameraPosition.xyz - position);
     for (uint index = 0; index < count; ++index) {
         constant LightUniforms &light = lights[index];
         int kind = int(light.position.w + 0.5f);
         uint samples = kind == 2 ? 9u : 1u;
-        // Bound shadow reads across all lights, at half resolution. Area sources
+        // Bound shadow reads across all lights. Area sources
         // retain the classic 3x3 symmetric source integration and independent visibility.
         uint steps = max(4u, 32u / max(1u, count * samples));
         float softness = kind == 0 ? 0.5f : saturate(light.options.x);
@@ -382,9 +375,29 @@ kernel void relightTypeGPULook(texture2d<float, access::read> positions [[textur
                       visibility, diffuse, specular);
         }
     }
-    surfaceOut.write(float4(normal, ao), gid);
-    diffuseOut.write(float4(diffuse, viewDepth(position, u)), gid);
-    specularOut.write(float4(specular, 1), gid);
+    return {float4(normal, ao), diffuse, specular};
+}
+
+kernel void relightTypeGPULook(texture2d<float, access::read> positions [[texture(0)]],
+                               texture2d<float, access::read> normals [[texture(1)]],
+                               texture2d<float, access::write> surfaceOut [[texture(2)]],
+                               texture2d<float, access::write> diffuseOut [[texture(3)]],
+                               texture2d<float, access::write> specularOut [[texture(4)]],
+                               constant FrameUniforms &u [[buffer(0)]],
+                               constant LightUniforms *lights [[buffer(1)]],
+                               uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= surfaceOut.get_width() || gid.y >= surfaceOut.get_height()) return;
+    int2 pixel = min(int2(gid * 2 + 1), int2(positions.get_width() - 1, positions.get_height() - 1));
+    float3 position;
+    if (!surfaceAt(positions, pixel, position)) {
+        surfaceOut.write(float4(0), gid); diffuseOut.write(float4(0), gid); specularOut.write(float4(0), gid);
+        return;
+    }
+    float3 baseNormal = normalize(normals.read(uint2(pixel)).xyz);
+    LookLighting look = shadeLookPixel(positions, pixel, position, baseNormal, u, lights);
+    surfaceOut.write(look.surface, gid);
+    diffuseOut.write(float4(look.diffuse, viewDepth(position, u)), gid);
+    specularOut.write(float4(look.specular, 1), gid);
 }
 
 float3 typeGPUTonemap(float3 color) {
@@ -393,6 +406,36 @@ float3 typeGPUTonemap(float3 color) {
     float mapped = luminance * (luminance / whiteSquared + 1.0f) / (luminance + 1.0f);
     float3 perChannel = color * (color / whiteSquared + 1.0f) / (color + 1.0f);
     return saturate(mix(color * (mapped / luminance), perChannel, pow(saturate(mapped), 2.0f)));
+}
+
+// A half-resolution texel represents the odd full-resolution pixel of its 2x2 block.
+// A zero stored depth is the compute pass's explicit hole marker.
+bool matchesLookDepth(float sampleDepth, float receiverDepth) {
+    return sampleDepth > 0 && abs(sampleDepth - receiverDepth) < max(0.025f, sampleDepth * 0.015f);
+}
+
+bool findLookTexel(texture2d<float, access::read> diffuse, uint2 pixel, float depth,
+                   thread uint2 &texel) {
+    texel = pixel / 2;
+    if (matchesLookDepth(diffuse.read(texel).w, depth)) return true;
+
+    // Only consider the other representatives touching this pixel. Never span a hole
+    // to find a distant sample. Among equidistant samples prefer the closest depth.
+    int2 home = int2(texel);
+    float best = INFINITY;
+    for (int dy = 0; dy <= int(1u - (pixel.y & 1u)); ++dy) {
+        for (int dx = 0; dx <= int(1u - (pixel.x & 1u)); ++dx) {
+            int2 candidate = home - int2(dx, dy);
+            if ((dx == 0 && dy == 0) || any(candidate < 0)) continue;
+            float sampleDepth = diffuse.read(uint2(candidate)).w;
+            float error = abs(sampleDepth - depth);
+            if (matchesLookDepth(sampleDepth, depth) && error < best) {
+                texel = uint2(candidate);
+                best = error;
+            }
+        }
+    }
+    return isfinite(best);
 }
 
 fragment float4 relightCompositeFragment(FullscreenVaryings input [[stage_in]],
@@ -424,27 +467,31 @@ fragment float4 relightCompositeFragment(FullscreenVaryings input [[stage_in]],
         return float4(ramp * freshness, 1);
     }
     float3 normal = valid ? normalize(normals.read(pixel).xyz) : float3(0, 0, 1);
-    uint2 lookPixel = min(pixel / 2, uint2(lookSurface.get_width() - 1, lookSurface.get_height() - 1));
     uint lightCount = min(8u, uint(max(0.0f, uniforms.options.z)));
-    bool enhanced = uniforms.look.x > 0.5f && valid && (mode == 3 || (mode == 1 && lightCount > 0));
-    float4 effect = enhanced ? lookSurface.read(lookPixel) : float4(0);
-    float4 diffuse = enhanced ? lookDiffuse.read(lookPixel) : float4(0);
-    // Half-resolution effects must never cross silhouettes, holes or depth layers.
-    enhanced = enhanced && dot(effect.xyz, effect.xyz) > 0.5f &&
-        abs(diffuse.w - viewDepth(surface.xyz, uniforms)) < max(0.025f, diffuse.w * 0.015f);
-    if (enhanced) normal = effect.xyz;
-    if (mode == 3) return valid ? float4((normal * 0.5f + 0.5f) * freshness, 1) : float4(0, 0, 0, 1);
-    // Classic ambient remains one. No enabled lights and invalid depth preserve camera bytes.
-    if (!valid) return float4(encodeSRGB(baseline), 1);
-    if (enhanced && lightCount > 0) {
-        float ao = mix(1.0f, effect.w, 0.55f);
+    if (uniforms.look.x > 0.5f && valid && (mode == 3 || (mode == 1 && lightCount > 0))) {
+        uint2 texel;
+        bool cached = findLookTexel(lookDiffuse, pixel, viewDepth(surface.xyz, uniforms), texel);
+        if (mode == 3) {
+            normal = cached ? lookSurface.read(texel).xyz : lookNormal(positions, int2(pixel), surface.xyz, normal, uniforms);
+            return float4((normal * 0.5f + 0.5f) * freshness, 1);
+        }
+        LookLighting look;
+        if (cached) {
+            look = {lookSurface.read(texel), lookDiffuse.read(texel).rgb, lookSpecular.read(texel).rgb};
+        } else {
+            // Subpixel-wide receivers may have no representative on their depth layer.
+            look = shadeLookPixel(positions, int2(pixel), surface.xyz, normal, uniforms, lights);
+        }
+        float ao = mix(1.0f, look.surface.w, 0.55f);
         float3 ambient = baseline * float3(0.78f, 0.86f, 1.0f) * (0.5f * ao);
-        float3 lit = ambient + baseline * diffuse.rgb + lookSpecular.read(lookPixel).rgb * (0.22f * ao);
+        float3 lit = ambient + baseline * look.diffuse + look.specular * (0.22f * ao);
         // Fade the complete look as geometry expires. Zero lamps bypass all tone/
         // ambient changes, preserving camera colour exactly like classic mode.
         float noise = fract(52.9829189f * fract(dot(float2(pixel), float2(0.06711056f, 0.00583715f))));
         return float4(saturate(encodeSRGB(mix(baseline, typeGPUTonemap(lit), freshness)) + (noise - 0.5f) / 255.0f * freshness), 1);
     }
+    if (mode == 3) return valid ? float4((normal * 0.5f + 0.5f) * freshness, 1) : float4(0, 0, 0, 1);
+    if (!valid) return float4(encodeSRGB(baseline), 1);
     float3 illumination = float3(0);
     for (uint i = 0; i < lightCount; ++i)
         illumination += lampContribution(lights[i], surface.xyz, normal);

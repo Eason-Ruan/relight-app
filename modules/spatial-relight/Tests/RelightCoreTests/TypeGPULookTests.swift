@@ -56,7 +56,7 @@ final class TypeGPULookTests: XCTestCase {
         }
         func effects(_ positions: MTLTexture, lamps: [Lamp], frame: Frame = Frame()) throws -> [MTLTexture] {
             let normals = try texture(size: positions.width, values: Array(repeating: SIMD4(0, 0, 1, 1), count: positions.width * positions.height))
-            let outputs = try (0..<3).map { _ in try texture(size: positions.width / 2) }
+            let outputs = try (0..<3).map { _ in try texture(size: (positions.width + 1) / 2) }
             let pipeline = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "relightTypeGPULook")))
             let c = try XCTUnwrap(queue.makeCommandBuffer()), encoder = try XCTUnwrap(c.makeComputeCommandEncoder())
             encoder.setComputePipelineState(pipeline)
@@ -162,6 +162,50 @@ final class TypeGPULookTests: XCTestCase {
         let holes = try gpu.texture(size: 64, values: Array(repeating: .zero, count: 64 * 64))
         XCTAssertEqual(gpu.read(try gpu.composite(holes, effects: effects, lamps: [Lamp()]), x: 32, y: 32), raw)
     }
+    func testValidSilhouettesKeepTheTypeGPULookAtHolesAndDepthSteps() throws {
+        let gpu = try GPU(), size = 65
+        let flat = plane(size: size)
+        var lamp = Lamp()
+        lamp.position = SIMD4(0, 0, -0.4, 0)
+        func render(_ values: [SIMD4<Float>]) throws -> MTLTexture {
+            let positions = try gpu.texture(size: size, values: values)
+            let effects = try gpu.effects(positions, lamps: [lamp])
+            return try gpu.composite(positions, effects: effects, lamps: [lamp])
+        }
+        let flatImage = try render(flat)
+        let camera = SIMD4<Float>(0.4, 0.3, 0.2, 1)
+        for edge in [32, 33] {
+            for backgroundDepth: Float in [0, 2] {
+                var values = flat
+                for y in 0..<size {
+                    for x in edge..<size {
+                        let i = y * size + x
+                        if backgroundDepth == 0 { values[i] = .zero }
+                        else { values[i].z = -backgroundDepth }
+                    }
+                }
+                let image = try render(values)
+                let edgeColor = gpu.read(image, x: edge - 1, y: 32)
+                let reference = gpu.read(flatImage, x: edge - 1, y: 32)
+                XCTAssertLessThan(simd_distance(edgeColor, reference), 0.01, "Edge at \(edge), background depth \(backgroundDepth)")
+                if backgroundDepth == 0 {
+                    XCTAssertLessThan(simd_distance(gpu.read(image, x: edge, y: 32), camera), 0.0001)
+                }
+            }
+        }
+
+        // Neither receiver has a cached sample: one is a single pixel, the other
+        // is at the corner where all but one half-resolution tap is out of bounds.
+        var isolated = Array(repeating: SIMD4<Float>.zero, count: flat.count)
+        for index in [0, 32 * size + 32] { isolated[index] = flat[index] }
+        let image = try render(isolated)
+        for coordinate in [0, 32] {
+            let pixel = gpu.read(image, x: coordinate, y: coordinate)
+            let reference = gpu.read(flatImage, x: coordinate, y: coordinate)
+            XCTAssertLessThan(simd_distance(pixel, reference), 0.015, "Isolated receiver at \(coordinate)")
+        }
+    }
+
     func testContactAOIsLocalAndAreaEmitterRetainsTwoDimensionalSymmetry() throws {
         let gpu = try GPU(); var values = plane()
         // A nearby ridge occupies the AO ring but is too close to the receiver
