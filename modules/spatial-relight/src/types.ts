@@ -43,6 +43,9 @@ export interface SceneMetrics {
   coverage: number;
   p95FrameMilliseconds?: number;
   thermalState?: string;
+  successfulPredictionCount?: number;
+  firstDepthReadyMilliseconds?: number;
+  lastRegionSwitchMilliseconds?: number;
 }
 export interface SessionState {
   mode?: 'ar' | 'image';
@@ -56,6 +59,16 @@ export interface SessionState {
   previewReady: boolean;
   viewportRevision: number;
   depthModel: DepthModel;
+  depthSource?: 'sceneDepth' | DepthModel;
+  depthSelection?: 'deviceDefault' | 'forcedModel';
+  depthStatus?: 'preparing' | 'available' | 'waiting';
+  supportsSceneDepth?: boolean;
+  calibrationMode?: 'automatic' | 'manualLocked';
+  calibrationRegionId?: string;
+  candidateCount?: number;
+  successfulPredictionCount?: number;
+  firstDepthReadyMilliseconds?: number;
+  lastRegionSwitchMilliseconds?: number;
   modelState: 'loading' | 'ready' | 'failed';
   tracking: 'initializing' | 'normal' | 'limited' | 'relocalizing' | 'unavailable' | 'notApplicable';
   mapping: 'notAvailable' | 'limited' | 'extending' | 'mapped' | 'notApplicable';
@@ -76,6 +89,7 @@ export interface Capabilities {
   parameterRanges?: Readonly<Record<'intensityScale' | 'areaSizeM' | 'areaSizeImage' | 'softness' | 'coneAngleDeg' | 'heightM', readonly [number, number]>>;
   temperatureRangeK?: readonly [number, number];
   arSupported: boolean;
+  supportsSceneDepth?: boolean;
   imageSupported: boolean;
   maxLights: number;
   supportedSpaces: LightDraft['space'][];
@@ -91,7 +105,7 @@ export interface OpenSceneRequest {
   sourceAssetId?: string;
   sourceUri?: string;
   mapId?: string;
-  /** Omitted: native defaults to daV2Small for every new scene. */
+  /** Omitted: AR uses raw sceneDepth when supported, otherwise DA V2. Images retain DA V2. */
   depthModel?: DepthModel;
 }
 export interface CapturedSnapshot {
@@ -121,6 +135,8 @@ export interface SpatialRelightAdapter {
   getState(context: SceneContext): Promise<SessionState>;
   setDepthModel(context: SceneContext, model: DepthModel): Promise<SessionState>;
   applyDraft(context: SceneContext, draftSeq: number, lights: LightDraft[]): Promise<{ status: 'applied' | 'superseded'; state: SessionState }>;
+  useDeviceDepth?(context: SceneContext): Promise<SessionState>;
+  resumeAutomaticCalibration?(context: SceneContext): Promise<SessionState>;
   selectCalibration(context: SceneContext, point: ViewportPoint, viewportRevision: number): Promise<SessionState>;
   placeOrMoveLight(context: SceneContext, lightId: string, point: ViewportPoint, viewportRevision: number): Promise<SessionState>;
   aimLight?(context: SceneContext, lightId: string, point: ViewportPoint, viewportRevision: number): Promise<SessionState>;

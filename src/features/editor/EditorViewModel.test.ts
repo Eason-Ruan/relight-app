@@ -34,6 +34,8 @@ function harness() {
       current = state({ ...current, eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1, appliedDraftSeq: seq, lights: lights.map((light) => ({ ...light, colorLinearRGB: light.colorInputRGB!, colorTransformVersion: 'linear-srgb-v1', basePositionM: current.lights[0]?.basePositionM, heightM: light.space === 'arWorld' ? light.pose.positionM.y - (current.lights[0]?.basePositionM?.y ?? 0) : 0 })) });
       return { status: 'applied' as const, state: current };
     }),
+    useDeviceDepth: vi.fn(async () => { current = state({...current, depthSelection:'deviceDefault',depthSource:'sceneDepth',modelState:'ready',eventSeq:current.eventSeq+1}); return current; }),
+    resumeAutomaticCalibration: vi.fn(async () => { current = state({...current,calibrationMode:'automatic',calibrationSelected:false,eventSeq:current.eventSeq+1}); return current; }),
     selectCalibration: vi.fn(async () => current),
     placeOrMoveLight: vi.fn(async () => current),
     captureSnapshot: vi.fn(async (_context, seq, revision) => ({ ...archived, appliedDraftSeq: seq, stateRevision: revision })),
@@ -52,11 +54,11 @@ afterEach(() => { cleanups.splice(0).forEach((cleanup) => cleanup()); vi.useReal
 async function connected() { const h = harness(); cleanups.push(h.vm.connect()); await settle(); h.ready(); await settle(); return h; }
 
 describe('EditorViewModel native lifecycle', () => {
-  it('routes the next tap to calibration while retaining the lamp after losing a plane', async () => {
+  it('retains placement mode and the lamp while depth waits for another plane', async () => {
     const h = await connected();
     h.vm.setInteractionMode('light');
     h.emit(state({ calibrationSelected: false, geometryStatus: 'waitingCalibration', eventSeq: 10, stateRevision: 10 }));
-    expect(h.vm.getSnapshot().interactionMode).toBe('calibrate');
+    expect(h.vm.getSnapshot().interactionMode).toBe('light');
     expect(h.vm.getSnapshot().session?.lights).toEqual(state().lights);
   });
   it('binds a real native preview but never starts an AR session on unsupported devices', async () => {
@@ -252,7 +254,7 @@ describe('EditorViewModel light draft and archives', () => {
     expect(h.engine.openScene).toHaveBeenLastCalledWith({ projectId: 'demo', mode: 'ar', mapId: 'map-1' });
     expect(h.vm.getSnapshot().session?.sessionId).toBe('restored');
     expect(h.vm.getSnapshot().session?.canSave).toBe(false);
-    expect(h.vm.getSnapshot().notice).toContain('重新选择校准面');
+    expect(h.vm.getSnapshot().notice).toContain('重定位后即可放灯');
   });
 });
 
@@ -292,7 +294,7 @@ describe('EditorViewModel business project handoff',()=>{
     expect(vm.getSnapshot().drafts[0].intensityScale).toBe(2);
     expect(vm.getSnapshot().savedRevisionId).toBeUndefined();
   });
-  it('waits for relocalization/calibration then applies historical lights before enabling save',async()=>{
+  it('applies historical lights after relocalization without waiting for calibration',async()=>{
     const desired={...state().lights[0],intensityScale:0.25};
     const {h,vm}=await projectHarness({projectId:'project-history',revisionId:'old-version',mapId:'map-old',lights:[desired]});
     // Native state in the harness is already normal/calibrated after start; restoration is flushed.
@@ -307,7 +309,7 @@ describe('EditorViewModel business project handoff',()=>{
     expect(vm.getSnapshot().restorationPending).toBe(true);
     expect(h.engine.applyDraft).not.toHaveBeenCalled();
     await vm.save();expect(h.engine.captureSnapshot).not.toHaveBeenCalled();
-    h.emit(state({eventSeq:2,stateRevision:2,tracking:'normal',calibrationSelected:true,canSave:true}));
+    h.emit(state({eventSeq:2,stateRevision:2,tracking:'normal',calibrationSelected:false,geometryStatus:'stale',canSave:true}));
     await settle();await vm.flushDrafts();
     expect(vm.getSnapshot().restorationPending).toBe(false);
     expect(vm.getSnapshot().drafts[0].intensityScale).toBe(0.4);
@@ -474,5 +476,37 @@ describe('EditorViewModel depth model selection', () => {
     expect(h.vm.getSnapshot().session?.lifecycle).toBe('suspended');
     expect(h.vm.getSnapshot().session?.depthModel).toBe('da3');
     expect(h.engine.resumeScene).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('automatic AR depth and placement', () => {
+  it('starts in light mode without calibration and retains a pending placement through depth failures', async () => {
+    const h = harness();
+    vi.mocked(h.engine.openScene).mockResolvedValue(state({lights:[],calibrationSelected:false,lifecycle:'created'}));
+    vi.mocked(h.engine.startScene).mockResolvedValue(state({lights:[],calibrationSelected:false,geometryStatus:'stale'}));
+    cleanups.push(h.vm.connect()); await settle(); h.ready(); await settle();
+    expect(h.vm.getSnapshot().interactionMode).toBe('light');
+    h.vm.beginPlacement('point');
+    const placement = h.vm.getSnapshot().placement;
+    expect(placement?.kind).toBe('point');
+    h.emit(state({lights:[],calibrationSelected:false,geometryStatus:'stale',eventSeq:10,stateRevision:1}));
+    h.emitError({code:'NO_PLANE',message:'Tap again',recoverable:true,sessionId:'session-1'});
+    expect(h.vm.getSnapshot().placement).toEqual(placement);
+    expect(h.vm.getSnapshot().interactionMode).toBe('light');
+    expect(h.engine.selectCalibration).not.toHaveBeenCalled();
+  });
+  it('unlocks automatic selection and device depth without changing lighting drafts or their version', async () => {
+    const h = await connected();
+    h.emit(state({eventSeq:2,stateRevision:1,calibrationMode:'manualLocked'}));
+    const drafts = h.vm.getSnapshot().drafts, seq = h.vm.getSnapshot().draftSeq;
+    await h.vm.resumeAutomaticCalibration();
+    expect(h.vm.getSnapshot().session?.calibrationMode).toBe('automatic');
+    await h.vm.useDeviceDepth();
+    expect(h.vm.getSnapshot().session?.depthSource).toBe('sceneDepth');
+    expect(h.vm.getSnapshot().drafts).toEqual(drafts);
+    expect(h.vm.getSnapshot().draftSeq).toBe(seq);
+    expect(h.vm.getSnapshot().session?.stateRevision).toBe(1);
+    expect(h.engine.applyDraft).not.toHaveBeenCalled();
   });
 });

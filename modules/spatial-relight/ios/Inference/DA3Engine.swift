@@ -19,6 +19,7 @@ final class DA3Engine: @unchecked Sendable {
     private let preprocessor: CameraPreprocessing
     private let resourceBundle: Bundle
     private let onRawDepth: (FramePacket, RawDepth, String, Double, UInt64) -> Void
+    private let onDepthFailure: (FramePacket, UInt64, Error) -> Void
     private let onStatus: (DepthModelSelection.Token, DA3ModelStatus) -> Void
     private let selection: DepthModelSelection
     private var loadedSelection: DepthModelSelection.Token?
@@ -34,16 +35,31 @@ final class DA3Engine: @unchecked Sendable {
     private var thermalState = ProcessInfo.processInfo.thermalState
     private var lastStart: CFTimeInterval = -.infinity
     private var wakeup: DispatchWorkItem?
+    private let predictionLock = NSLock()
+    private var predictionGeneration: UInt64 = 0
+    private var predictionCount = 0
+    var successfulPredictionCount: Int {
+        let token = selection.current
+        predictionLock.lock(); defer { predictionLock.unlock() }
+        return !token.sceneDepth && predictionGeneration == token.generation ? predictionCount : 0
+    }
+    private func countPrediction(_ token: DepthModelSelection.Token) {
+        predictionLock.lock(); defer { predictionLock.unlock() }
+        if predictionGeneration != token.generation { predictionGeneration = token.generation; predictionCount = 0 }
+        predictionCount += 1
+    }
 
-    init(model: DepthModelKind = .defaultModel, preprocessor: CameraPreprocessing, resourceBundle: Bundle, profiler: PipelineProfiler? = nil,
+    init(model: DepthModelKind = .defaultModel, sceneDepth: Bool = false, preprocessor: CameraPreprocessing, resourceBundle: Bundle, profiler: PipelineProfiler? = nil,
          onRawDepth: @escaping (FramePacket, RawDepth, String, Double, UInt64) -> Void,
-         onStatus: @escaping (DepthModelSelection.Token, DA3ModelStatus) -> Void) {
-        self.selection = DepthModelSelection(model: model)
+         onStatus: @escaping (DepthModelSelection.Token, DA3ModelStatus) -> Void,
+         onDepthFailure: @escaping (FramePacket, UInt64, Error) -> Void = { _, _, _ in }) {
+        self.selection = DepthModelSelection(model: model, sceneDepth: sceneDepth)
         self.profiler = profiler
         self.preprocessor = preprocessor
         self.resourceBundle = resourceBundle
         self.onRawDepth = onRawDepth
         self.onStatus = onStatus
+        self.onDepthFailure = onDepthFailure
         control.async { self.pump() }
     }
 
@@ -128,8 +144,8 @@ final class DA3Engine: @unchecked Sendable {
     }
 
     /// Invalidate predictions immediately, before the control queue can observe this switch.
-    func setModel(_ kind: DepthModelKind, generation: UInt64, consumerRevision: UInt64) {
-        selection.select(kind, generation: generation)
+    func setModel(_ kind: DepthModelKind, generation: UInt64, consumerRevision: UInt64, sceneDepth: Bool = false) {
+        selection.select(kind, generation: generation, sceneDepth: sceneDepth)
         gate.setRevision(consumerRevision)
         invalidatePending()
         control.async { [self] in pump() }
@@ -199,12 +215,15 @@ final class DA3Engine: @unchecked Sendable {
     private func pump() {
         guard !gate.isClosed else { return }
         let selected = selection.current
-        if loadedSelection != selected {
+        if selected.sceneDepth {
+            model = nil
+            if loadedSelection != selected { loadedSelection = selected; emit(.ready, selection: selected) }
+        } else if loadedSelection != selected {
             if !loading, !inFlight, attemptedSelection != selected { loadModel(selected) }
             return
         }
         guard gate.isActive, thermalState != .critical else { clearMailbox(); return }
-        guard !inFlight, !loading, let model else { return }
+        guard !inFlight, !loading, selected.sceneDepth || model != nil else { return }
         guard mailbox.hasPending else { return }
         let interval: Double = thermalState == .serious ? 0.5 : 0.2
         let remaining = interval - (CACurrentMediaTime() - lastStart)
@@ -223,6 +242,12 @@ final class DA3Engine: @unchecked Sendable {
         let frame = submission.frame
         let token = submission.token
         if frame.imageMode, completedStaticToken == token { return }
+        if !frame.imageMode {
+            guard frame.trackingNormal else { return }
+            if !selected.sceneDepth {
+                guard frame.calibrationLocked ? frame.calibration != nil : !frame.calibrationCandidates.isEmpty else { return }
+            }
+        }
         inFlight = true
         lastStart = CACurrentMediaTime()
         let version = modelVersion
@@ -230,6 +255,21 @@ final class DA3Engine: @unchecked Sendable {
         profiler?.latency(.depthInputAge, frame: frame.geometry)
         let pipeline = profiler?.begin(.depthPipeline, frame: frame.geometry)
         let preprocessing = profiler?.begin(.preprocessWall, frame: frame.geometry)
+        if modelToken.sceneDepth {
+            worker.async { [self] in
+                defer { if let pipeline { profiler?.end(pipeline) }; control.async { self.finish() } }
+                guard gate.accepts(token), selection.accepts(modelToken), frame.trackingNormal,
+                      let buffers = frame.sceneDepth else { return }
+                do {
+                    let raw = try SensorDepthReader.read(buffers, imageWidth: frame.geometry.imageWidth, imageHeight: frame.geometry.imageHeight)
+                    guard gate.accepts(token), selection.accepts(modelToken) else { return }
+                    onRawDepth(frame, raw, "ARKit sceneDepth", 0, token.revision)
+                } catch { /* Missing/invalid sensor data waits for a new frame; never invokes a monocular model. */ }
+            }
+            if let preprocessing { profiler?.end(preprocessing) }
+            return
+        }
+        guard let model else { inFlight = false; return }
         preprocessor.prepareInput(frame, modelSize: modelToken.model.inputSize) { [self] result in
             if let preprocessing { profiler?.end(preprocessing, succeeded: (try? result.get()) != nil) }
             worker.async { [self] in
@@ -292,6 +332,7 @@ final class DA3Engine: @unchecked Sendable {
                     guard selection.accepts(modelToken), gate.accepts(token), control.sync(execute: { thermalState != .critical }) else { return }
                     // The consumer also checks epoch/revision after its geometry work. It runs
                     // here so expensive reconstruction never blocks the control queue.
+                    countPrediction(modelToken)
                     onRawDepth(frame, raw, version, milliseconds, token.revision)
                     pipelineSuccess = true
                 } catch {
@@ -299,6 +340,7 @@ final class DA3Engine: @unchecked Sendable {
                     // samples. They must not turn a successfully loaded model into a fatal
                     // MODEL_FAILED state; the next newest frame remains eligible to run.
                     failureNote = error.localizedDescription
+                    if selection.accepts(modelToken), gate.accepts(token) { onDepthFailure(frame, token.revision, error) }
                 }
             }
         }

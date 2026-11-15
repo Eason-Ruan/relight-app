@@ -61,17 +61,18 @@ final class DepthWorkGate: @unchecked Sendable {
 final class DepthModelSelection: @unchecked Sendable {
     struct Token: Equatable, Sendable {
         let model: DepthModelKind
+        var sceneDepth = false
         let generation: UInt64
     }
     private let lock = NSLock()
     private var token: Token
     private var closed = false
-    init(model: DepthModelKind) { token = Token(model: model, generation: 0) }
+    init(model: DepthModelKind, sceneDepth: Bool = false) { token = Token(model: model, sceneDepth: sceneDepth, generation: 0) }
     var current: Token { lock.lock(); defer { lock.unlock() }; return token }
-    func select(_ model: DepthModelKind, generation: UInt64) {
+    func select(_ model: DepthModelKind, generation: UInt64, sceneDepth: Bool = false) {
         lock.lock(); defer { lock.unlock() }
         guard !closed, generation > token.generation else { return }
-        token = Token(model: model, generation: generation)
+        token = Token(model: model, sceneDepth: sceneDepth, generation: generation)
     }
     func accepts(_ candidate: Token) -> Bool {
         lock.lock(); defer { lock.unlock() }; return !closed && candidate == token

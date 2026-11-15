@@ -11,7 +11,7 @@ public final class SpatialRelightView: ExpoView {
     private var planeCoaching: ARCoachingOverlayView?
     private var runtime: RelightRuntime?
     private var renderMode = "relight"
-    var interactionMode = "calibrate" { didSet { if oldValue != interactionMode {gestureGeneration &+= 1;pendingDrag=nil} } }
+    var interactionMode = "light" { didSet { if oldValue != interactionMode {gestureGeneration &+= 1;pendingDrag=nil} } }
     var placementKind = "point"
     private var activeLightId: String?
     private var pendingDrag: CGPoint?
@@ -57,7 +57,7 @@ public final class SpatialRelightView: ExpoView {
     }
 
     private func updatePlaneCoaching() {
-        guard renderMode == "calibration", let runtime, runtime.sceneMode == "ar", window != nil,
+        guard renderMode == "calibration", let runtime, runtime.sceneMode == "ar", runtime.currentState()["depthSource"] as? String != "sceneDepth", window != nil,
               ARWorldTrackingConfiguration.isSupported else {
             removePlaneCoaching()
             return

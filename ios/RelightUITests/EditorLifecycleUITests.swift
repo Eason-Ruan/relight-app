@@ -103,15 +103,17 @@ final class EditorLifecycleUITests: XCTestCase {
             XCTAssertTrue(unavailable.exists)
             assertControlsFitHorizontally(app)
             app.buttons["校准"].tap()
-            XCTAssertTrue(app.staticTexts["校准可视化"].exists)
+            XCTAssertTrue(app.staticTexts["自动选面与手动锁定"].exists)
             waitForPreview(app, landscape: false)
             app.buttons["灯光"].tap()
             XCTAssertTrue(app.staticTexts["离地高度"].exists)
             app.buttons["存档"].tap()
             XCTAssertTrue(app.staticTexts["本机保存"].exists)
             app.buttons["对比"].tap()
-            XCTAssertTrue(app.staticTexts["深度模型：就绪"].waitForExistence(timeout: 60))
-            XCTAssertTrue(app.buttons["DA V2 Small"].isSelected, "Every reopened editor starts with native V2 default")
+            XCTAssertTrue(app.staticTexts["深度来源：就绪"].waitForExistence(timeout: 60))
+            XCTAssertTrue(app.buttons["设备默认"].isSelected, "Every reopened editor starts with device default selection")
+            XCTAssertFalse(app.buttons["DA V2 Small"].isSelected)
+            XCTAssertTrue(app.staticTexts["当前来源：DA V2 Small · 518×392"].exists, "Simulator default source remains DA V2")
             XCUIDevice.shared.orientation = .landscapeLeft
             waitForPreview(app, landscape: true)
             app.buttons["原图"].tap() // An interaction also waits for rotation animations to settle.
@@ -122,23 +124,27 @@ final class EditorLifecycleUITests: XCTestCase {
                     for model in ["DA3", "DA V2 Small"] {
                         app.buttons[model].tap()
                         let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                            app.buttons[model].isSelected && app.staticTexts["深度模型：就绪"].exists
+                            app.buttons[model].isSelected && app.staticTexts["深度来源：就绪"].exists
                         }, object: nil)
                         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 60), .completed)
+                        XCTAssertFalse(app.buttons["设备默认"].isSelected, "Explicit models force the monocular source")
                         XCTAssertTrue(app.buttons[mode].isSelected, "Switching models preserves preview mode")
                         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "spatial-relight-preview").firstMatch.exists)
                     }
                 }
+                app.buttons["设备默认"].tap()
+                XCTAssertTrue(app.buttons["设备默认"].isSelected)
+                XCTAssertFalse(app.buttons["DA V2 Small"].isSelected)
                 app.buttons["原图"].tap()
             }
-            XCTAssertTrue(app.staticTexts["深度模型：就绪"].exists)
+            XCTAssertTrue(app.staticTexts["深度来源：就绪"].exists)
             let landscape = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             landscape.name = "editor-landscape-\(index)"; landscape.lifetime = .keepAlways; add(landscape)
             XCUIDevice.shared.orientation = .portrait
             waitForPreview(app, landscape: false)
             app.buttons["补光"].tap()
             XCTAssertTrue(app.buttons["补光"].isSelected)
-            XCTAssertTrue(app.staticTexts["深度模型：就绪"].exists)
+            XCTAssertTrue(app.staticTexts["深度来源：就绪"].exists)
             if index == 0 {
                 let portrait = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
                 portrait.name = "editor-portrait"; portrait.lifetime = .keepAlways; add(portrait)

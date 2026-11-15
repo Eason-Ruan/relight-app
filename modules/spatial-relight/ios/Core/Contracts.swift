@@ -30,6 +30,10 @@ struct FramePacket: @unchecked Sendable {
     let trackingNormal: Bool
     let calibration: CalibrationPatch?
     var imageMode = false
+    var sceneDepth: SensorDepthBuffers? = nil
+    var calibrationCandidates: [CalibrationPatch] = []
+    var calibrationLocked = false
+    var calibrationContinuity: UInt64 = 0
     var selectableOutlines: [[SIMD3<Float>]] = []
     var planeOutlines: [[SIMD3<Float>]] = []
 }
@@ -54,7 +58,7 @@ enum DepthModelKind: String, CaseIterable, Identifiable, Sendable {
 }
 
 enum DepthSemantics: Sendable {
-    case relativeDepth, affineDisparity
+    case relativeDepth, affineDisparity, metricDepth
 }
 
 struct RawDepth: Sendable {
@@ -130,6 +134,16 @@ struct RenderState: @unchecked Sendable {
     var epoch: UInt64 = 0
     var lightingEnabled = true
     var depthRevision: UInt64 = 0
+    var selectedCalibration: CalibrationPatch?
+    var calibrationLocked = false
+    var calibrationContinuity: UInt64 = 0
+    var candidateCount = 0
+    var calibrationFailures: [UUID: UInt64] = [:]
+    var pendingCalibrationID: UUID?
+    func acceptsDepth(from frame: FramePacket, revision: UInt64) -> Bool {
+        epoch == frame.geometry.epoch && depthRevision == revision && lightingEnabled &&
+            (frame.imageMode || calibrationContinuity == frame.calibrationContinuity)
+    }
 }
 
 /// One lock protects small snapshots only. No inference/GPU work occurs under it.

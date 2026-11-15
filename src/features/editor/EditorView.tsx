@@ -55,7 +55,8 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
   const limit = state.capabilities?.maxLights ?? 1;
   const canManage = session?.lifecycle === 'running' && !state.busy && !state.restorationPending;
   const placing = panel === '放置' && !!state.placement;
-  const previewMode = panel === '校准' ? 'calibrate' : panel === '放置' ? state.interactionMode : 'none';
+  const sensorDepth = session?.depthSource === 'sceneDepth';
+  const previewMode = panel === '校准' ? sensorDepth ? 'none' : 'calibrate' : panel === '放置' ? state.interactionMode : 'none';
   const base = session?.lights.find((item) => item.lightId === light?.lightId)?.basePositionM;
   const lightHeight = light?.space === 'arWorld' && base ? Math.max(0, Math.min(3, light.pose.positionM.y - base.y)) : 0.6;
   const editable = !!light && session?.lifecycle === 'running' && !state.busy && !state.restorationPending;
@@ -75,7 +76,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
       <View style={[styles.previewColumn, { width: previewWidth }]}>
         <View pointerEvents={(panel === '放置' || panel === '校准') && session?.lifecycle === 'running' && !state.busy && session.appliedDraftSeq >= state.draftSeq ? 'auto' : 'none'} style={[styles.preview, { width: previewWidth, aspectRatio: landscape ? 4 / 3 : 3 / 4 }]}>
           {session ? <SpatialRelightView
-            key={session.sessionId} testID="spatial-relight-preview" sessionId={session.sessionId} renderMode={panel === '校准' ? 'calibration' : state.renderMode} interactionMode={previewMode}
+            key={session.sessionId} testID="spatial-relight-preview" sessionId={session.sessionId} renderMode={panel === '校准' ? sensorDepth ? 'depth' : 'calibration' : state.renderMode} interactionMode={previewMode}
             activeLightId={placing ? state.placement?.lightId : state.selectedLightId} placementKind={placing ? state.placement?.kind : undefined}
             style={StyleSheet.absoluteFill}
             onPreviewReady={(event) => viewModel.previewReady(event.nativeEvent.sessionId, event.nativeEvent.viewportRevision)}
@@ -83,7 +84,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
           /> : <View style={styles.previewEmpty}><Text style={styles.emptyIcon}>◉</Text><Text style={styles.emptyText}>{state.phase === 'unsupported' ? '此设备不支持 AR' : state.phase === 'error' ? '场景未就绪' : '正在启动相机…'}</Text></View>}
           {session && !session.previewReady && <View pointerEvents="none" style={styles.previewNotice}><Text style={styles.previewNoticeText}>等待原生相机预览</Text></View>}
         </View>
-        {session && <Text style={styles.status}>追踪：{trackingLabels[session.tracking]}　几何：{geometryLabels[session.geometryStatus]}{state.applying ? '　应用参数中' : ''}</Text>}
+        {session && <Text style={styles.status}>追踪：{trackingLabels[session.tracking]}　深度：{session.depthStatus === 'preparing' ? '准备中' : session.depthStatus === 'waiting' ? '等待恢复' : geometryLabels[session.geometryStatus]}　来源：{session.depthSource === 'sceneDepth' ? 'LiDAR' : depthModelLabels[session.depthModel]}{state.applying ? '　应用参数中' : ''}</Text>}
       </View>
       <ScrollView key={panel} testID="editor-scroll" style={{ flex: 1, alignSelf: 'stretch' }} contentContainerStyle={styles.panel} keyboardShouldPersistTaps="handled">
         <View testID="editor-controls" collapsable={false} style={styles.controls}>
@@ -93,39 +94,39 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
         {session?.geometryMessage && <Text style={styles.status}>{session.geometryMessage}</Text>}
         {session?.message && <Text style={styles.status}>{session.message}</Text>}
         {panel === '校准' && <View style={styles.card}>
-          <Text style={styles.sectionTitle}>校准可视化</Text>
-          <Text style={styles.helper}>斜拍桌边或地面的纹理，缓慢左右移动手机。青色虚线是已识别的边界；绿色区域内可以点选，选中后会出现黄色校准框。</Text>
-          <Text style={styles.label}>{!session?.calibrationSelected ? '等待选择平面' : session.geometryStatus === 'valid' ? '当前深度已校准，可用于补光' : '已选择区域，等待有效深度'}</Text>
+          <Text style={styles.sectionTitle}>{sensorDepth ? 'LiDAR 传感器深度' : '自动选面与手动锁定'}</Text>
+          <Text style={styles.helper}>{sensorDepth ? '当前显示原始 sceneDepth；没有传感器数据时等待恢复，不使用单目回退。此模式无需选择校准区域。' : `自动选择可见的 36 厘米区域${session?.depthModel === 'daV2Small' ? '，需要充足的远近跨度' : ''}。青色为边界，绿色为候选范围，黄色为当前区域。点选后手动锁定。`}</Text>
+          {!sensorDepth && <Text style={styles.label}>{session?.calibrationMode === 'manualLocked' ? '手动锁定' : '自动选面'} · {session?.candidateCount ?? 0} 个候选 · {session?.calibrationRegionId?.slice(0,8) ?? '等待区域'}</Text>}
+          {!sensorDepth && <Button label="恢复自动选面" disabled={!canManage} onPress={() => {void viewModel.resumeAutomaticCalibration();}} />}
         </View>}
         {panel === '对比' && <View style={styles.card}>
         {showCalibrationPanel && state.metrics && <Text style={styles.status}>
           {state.metrics.fps.toFixed(1)} FPS　GPU {state.metrics.gpuMilliseconds.toFixed(1)} ms　推理 {state.metrics.inferenceMilliseconds?.toFixed(1) ?? '—'} ms　覆盖 {Math.round(state.metrics.coverage * 100)}%
-          {'\n'}P95 帧间隔 {state.metrics.p95FrameMilliseconds?.toFixed(1) ?? '—'} ms　温控 {state.metrics.thermalState ?? '—'}
+          {'\n'}有效预测 {state.metrics.successfulPredictionCount ?? 0} 次 · 首次可用 {state.metrics.firstDepthReadyMilliseconds?.toFixed(0) ?? '—'} ms · 换面 {state.metrics.lastRegionSwitchMilliseconds?.toFixed(0) ?? '—'} ms{'\n'}P95 帧间隔 {state.metrics.p95FrameMilliseconds?.toFixed(1) ?? '—'} ms　温控 {state.metrics.thermalState ?? '—'}
         </Text>}
         <View style={styles.row}>{modes.map(([mode, label]) => <Button key={mode} label={label} selected={mode === state.renderMode} onPress={() => viewModel.setRenderMode(mode)} disabled={!session} />)}</View>
-        <View testID="depth-model-selector" style={styles.row}>{depthModels.filter(([model]) => state.capabilities?.models.includes(model)).map(([model, label]) =>
-          <Button key={model} label={label} selected={session?.depthModel === model}
+        <View testID="depth-model-selector" style={styles.row}><Button label="设备默认" selected={session?.depthSelection === 'deviceDefault'} disabled={!session || state.busy} onPress={() => {void viewModel.useDeviceDepth();}} />{depthModels.filter(([model]) => state.capabilities?.models.includes(model)).map(([model, label]) =>
+          <Button key={model} label={label} selected={session?.depthSelection !== 'deviceDefault' && session?.depthModel === model}
             onPress={() => { void viewModel.setDepthModel(model); }}
             disabled={!session || state.busy || session.lifecycle === 'closed' || session.lifecycle === 'failed'} />)}</View>
-        {session && <Text testID="selected-depth-model" style={styles.status}>当前模型：{depthModelLabels[session.depthModel]}</Text>}
-        {session && <Text style={styles.status}>深度模型：{modelLabels[session.modelState]}</Text>}
+        {session && <Text testID="selected-depth-model" style={styles.status}>当前来源：{session.depthSource === 'sceneDepth' ? '原始 LiDAR sceneDepth' : depthModelLabels[session.depthModel]}</Text>}
+        {session && <Text style={styles.status}>深度来源：{modelLabels[session.modelState]}</Text>}
         </View>}
         {panel === '放置' && <View testID="editor-placement-card" collapsable={false} style={styles.card}>
           <Text style={styles.sectionTitle}>{placing ? '点击平面添加' + kindLabels[state.placement!.kind] : previewMode === 'aim' ? '点击要照亮的位置' : '点击预览放置'}</Text>
           {(placing || previewMode === 'aim') && <Button label="取消" onPress={() => {viewModel.cancelPlacement(); setPanel('灯光');}} />}
           <View style={styles.row}>
-            <Button label="① 校准平面" selected={state.interactionMode === 'calibrate'} onPress={() => viewModel.setInteractionMode('calibrate')} disabled={session?.lifecycle !== 'running' || state.busy} />
-            <Button label="② 放置 / 移动灯" selected={state.interactionMode === 'light'} onPress={() => light ? viewModel.setInteractionMode('light') : viewModel.beginPlacement('point')} disabled={session?.lifecycle !== 'running' || !session.calibrationSelected || state.busy} />
+            <Button label="放置 / 移动灯" selected={state.interactionMode === 'light'} onPress={() => light ? viewModel.setInteractionMode('light') : viewModel.beginPlacement('point')} disabled={session?.lifecycle !== 'running' || state.busy} />
           </View>
-          <Text testID="editor-placement-help" style={styles.helper}>{showCalibrationPanel ? '打开底部「校准」查看可点选的绿色区域。选好后，回到这里点「放置 / 移动灯」。' : '先选择可识别的平面，再点击放灯。再次点击可移动现有灯光。'}</Text>
+          <Text testID="editor-placement-help" style={styles.helper}>{'缓慢移动设备扫描场景，直接点击目标放置点光源。再次点击可移动选中灯；未命中时继续点选。'}</Text>
         </View>}
         {panel === '灯光' && <View style={styles.card}>
           <Text style={styles.sectionTitle}>灯光</Text>
           <Text style={styles.helper}>{enabledCount} / {limit} 盏已启用{enabledCount >= limit ? ' · 请先关闭一盏再添加' : ''}</Text>
           <View style={styles.row}>{kinds.map(kind => <Button key={kind} label={'＋' + kindLabels[kind]}
-            disabled={!canManage || !session?.calibrationSelected || enabledCount >= limit}
+            disabled={!canManage || enabledCount >= limit}
             onPress={() => {viewModel.beginPlacement(kind); setPanel('放置');}} />)}</View>
-          {!session?.calibrationSelected && <Text style={styles.helper}>先在预览中校准平面，再选择灯型放置。</Text>}
+          <Text style={styles.helper}>点击目标放灯，深度就绪后自动显示补光。</Text>
           {state.drafts.map((item, index) => {
             const actual = session?.lights.find(saved => saved.lightId === item.lightId);
             const rgb = item.colorInputRGB ?? actual?.colorLinearRGB ?? [1,1,1];
@@ -138,8 +139,8 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
             </View>;
           })}
           {light && <View style={styles.row}>
-            <Button label="移动选中灯" disabled={!editable || !session?.calibrationSelected} onPress={() => {viewModel.setInteractionMode('light'); setPanel('放置');}} />
-            {light.kind && light.kind !== 'point' && <Button label="点选照向位置" disabled={!editable || !session?.calibrationSelected}
+            <Button label="移动选中灯" disabled={!editable} onPress={() => {viewModel.setInteractionMode('light'); setPanel('放置');}} />
+            {light.kind && light.kind !== 'point' && <Button label="点选照向位置" disabled={!editable}
               onPress={() => {viewModel.setInteractionMode('aim'); setPanel('放置');}} />}
           </View>}
           <View style={styles.labelRow}><Text style={styles.label}>离地高度</Text><Text style={styles.value}>{lightHeight.toFixed(2)} m</Text></View>

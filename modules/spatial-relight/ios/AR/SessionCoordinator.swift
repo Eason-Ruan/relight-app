@@ -11,6 +11,9 @@ struct SessionStatus: Equatable, Sendable {
     var restoring = false
     var restoreTimedOut = false
     var calibrationSelected = false
+    var calibrationLocked = false
+    var candidateCount = 0
+    var depthRevision: UInt64 = 0
 }
 
 /// Every AR operation, delegate callback and its completion uses this serial queue.
@@ -37,6 +40,11 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     private var calibrationAnchorID: UUID?
     private var selectedLocalPoint = SIMD3<Float>.zero
     private var patch: CalibrationPatch?
+    private var calibrationLocked = false
+    private var usesSceneDepth = false
+    private var requiresDepthVariation = true
+    private var continuity = CalibrationContinuity()
+    private var automaticCenters: [UUID: [(point: SIMD2<Float>, id: UUID)]] = [:]
     private var lampAnchors: [UUID: ARAnchor] = [:]
     private var restoreStart: TimeInterval?
     private var expectedLampNames: Set<String> = []
@@ -79,10 +87,12 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     func run(epoch: UInt64, map: ARWorldMap? = nil, light: LightState? = nil) async throws {
         try await run(epoch: epoch, map: map, lights: light.map { [$0] } ?? [])
     }
-    func run(epoch: UInt64, map: ARWorldMap? = nil, lights: [LightState]) async throws {
+    func run(epoch: UInt64, map: ARWorldMap? = nil, lights: [LightState], sceneDepth: Bool = false, model: DepthModelKind = .defaultModel) async throws {
         try await perform {
             guard !self.isClosed else { throw RelightError(code: "SESSION_CLOSED", message: "This scene is closed.") }
             self.epoch = epoch; self.isPaused = false; self.patch = nil; self.selectedPlane = nil
+            self.calibrationLocked = false; self.usesSceneDepth = sceneDepth; self.requiresDepthVariation = model == .daV2Small
+            self.automaticCenters.removeAll()
             self.footprintCache.removeAll()
             self.calibrationAnchorID = nil; self.lampAnchors.removeAll(); self.stableSince = nil; self.lastStatusTime = 0
             self.minimumFrameTime = ProcessInfo.processInfo.systemUptime
@@ -91,6 +101,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             self.restoredLampNames.removeAll(); self.restoreTimedOut = false
             let configuration = ARWorldTrackingConfiguration()
             configuration.planeDetection = [.horizontal, .vertical]
+            if sceneDepth && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { configuration.frameSemantics.insert(.sceneDepth) }
             configuration.worldAlignment = .gravity; configuration.isLightEstimationEnabled = false
             configuration.videoHDRAllowed = false
             if let format = ARWorldTrackingConfiguration.supportedVideoFormats
@@ -107,16 +118,42 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             self.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
         }
     }
+    func setDepthSource(sceneDepth: Bool, model: DepthModelKind, epoch: UInt64) async throws {
+        try await perform {
+            try self.requireActive(epoch)
+            self.usesSceneDepth = sceneDepth; self.requiresDepthVariation = model == .daV2Small
+            guard let configuration = self.session.configuration as? ARWorldTrackingConfiguration else { return }
+            if sceneDepth && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { configuration.frameSemantics.insert(.sceneDepth) }
+            else { configuration.frameSemantics.remove(.sceneDepth) }
+            self.session.run(configuration)
+        }
+    }
+    func resumeAutomaticCalibration(epoch: UInt64) async throws {
+        try await perform {
+            try self.requireActive(epoch)
+            self.calibrationLocked = false; self.patch = nil; self.selectedPlane = nil
+            if let id = self.calibrationAnchorID, let anchor = self.session.currentFrame?.anchors.first(where: { $0.identifier == id }) {
+                self.session.remove(anchor: anchor)
+            }
+            self.calibrationAnchorID = nil
+            self.exchange.update { $0.depth = nil; $0.depthRevision += 1; $0.calibrationLocked = false; $0.selectedCalibration = nil; $0.calibrationFailures = [:]; $0.pendingCalibrationID = nil }
+        }
+    }
     func pause(epoch: UInt64) async throws {
         try await perform {
             self.isPaused = true; self.epoch = epoch; self.session.pause(); self.stableSince = nil
             self.exchange.update { $0.epoch = epoch; $0.frame = nil; $0.depth = nil; $0.lightingEnabled = false }
         }
     }
-    func resume(epoch: UInt64) async throws {
+    func resume(epoch: UInt64, sceneDepth: Bool, model: DepthModelKind) async throws {
         try await perform {
             guard !self.isClosed, let configuration = self.session.configuration else {
                 throw RelightError(code: "NOT_STARTED", message: "Start the AR scene before resuming it.")
+            }
+            self.usesSceneDepth = sceneDepth; self.requiresDepthVariation = model == .daV2Small
+            if let world = configuration as? ARWorldTrackingConfiguration {
+                if sceneDepth && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { world.frameSemantics.insert(.sceneDepth) }
+                else { world.frameSemantics.remove(.sceneDepth) }
             }
             self.epoch = epoch; self.isPaused = false; self.stableSince = nil
             self.minimumFrameTime = ProcessInfo.processInfo.systemUptime
@@ -148,6 +185,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             guard let center = CalibrationFootprint.center(near: tap, in: footprint.centers) else {
                 throw RelightError(code: "CALIBRATION_PATCH_TOO_SMALL", message: "请点平面靠内的位置；如果可见范围较小，请沿平面缓慢横移，扫出能放下 36 厘米方框的区域。")
             }
+            self.calibrationLocked = true
             self.selectedPlane = plane.identifier
             self.selectedLocalPoint = SIMD3(center.x, local.y, center.y)
             self.updatePatch(plane)
@@ -161,7 +199,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             }
             self.calibrationAnchorID = reference.identifier
             self.session.add(anchor: reference)
-            self.exchange.update { $0.depth = nil; $0.depthRevision += 1 }
+            self.exchange.update { $0.depth = nil; $0.depthRevision += 1; $0.calibrationLocked = true; $0.selectedCalibration = self.patch; $0.calibrationFailures = [:]; $0.pendingCalibrationID = nil }
         }
     }
     func placeLight(at point: CGPoint, epoch: UInt64) async throws -> LightState {
@@ -172,9 +210,6 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     func placeLight(at point: CGPoint, epoch: UInt64, lightId: String, kind: String) async throws -> LightState {
         try await perform {
             try self.requireActive(epoch)
-            guard self.patch != nil else {
-                throw RelightError(code: "CALIBRATION_REQUIRED", message: "请先点击桌面重新校准，再移动灯。")
-            }
             guard self.restoreStart == nil, !self.restoreTimedOut,
                   let frame = self.session.currentFrame, case .normal = frame.camera.trackingState,
                   let hit = self.raycast(point) else {
@@ -342,7 +377,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         if let restore = restoreStart {
             if normal && expectedLampNames.isSubset(of: restoredLampNames) {
                 restoreStart = nil; expectedLampNames.removeAll(); restoredLampNames.removeAll(); exchange.update { $0.lightingEnabled = true }
-                onMessage(epoch, "Map and lights restored. Select an unobstructed plane to recalibrate depth.")
+                onMessage(epoch, "Map and lights restored. Depth preparation resumes automatically.")
             } else if ProcessInfo.processInfo.systemUptime - restore >= 30 {
                 restoreTimedOut = true; restoreStart = nil
                 exchange.update { $0.lightingEnabled = false; $0.depth = nil }
@@ -364,8 +399,64 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             * frame.camera.viewMatrix(for: orientation) * frame.camera.transform
         var packet = FramePacket(geometry: geometry, image: frame.capturedImage,
             displayTransform: frame.displayTransform(for: orientation, viewportSize: viewport), projection: projection,
-            trackingNormal: normal && restoreStart == nil && !restoreTimedOut, calibration: patch)
+            trackingNormal: normal && restoreStart == nil && !restoreTimedOut, calibration: calibrationLocked ? patch : exchange.read().selectedCalibration)
+        packet.calibrationLocked = calibrationLocked
+        if usesSceneDepth, let sensor = frame.sceneDepth {
+            packet.sceneDepth = SensorDepthBuffers(depth: sensor.depthMap, confidence: sensor.confidenceMap)
+        }
+        let display = packet.displayTransform
+        if !calibrationLocked && !usesSceneDepth && packet.trackingNormal {
+            var ranked: [RankedCalibrationCandidate] = []
+            let feedback = exchange.read()
+            let current = feedback.selectedCalibration?.anchorID
+            for case let plane as ARPlaneAnchor in frame.anchors {
+                let region = footprint(for: plane).centers
+                guard !region.isEmpty else { continue }
+                func makeCandidate(_ center: SIMD2<Float>, id: UUID) -> CalibrationPatch {
+                    let p = plane.transform * SIMD4(center.x,0,center.y,1)
+                    return CalibrationPatch(anchorID: id, center: SIMD3(p.x,p.y,p.z),
+                        normal: SIMD3(plane.transform.columns.1.x,plane.transform.columns.1.y,plane.transform.columns.1.z),
+                        tangent: SIMD3(plane.transform.columns.0.x,plane.transform.columns.0.y,plane.transform.columns.0.z),
+                        bitangent: SIMD3(plane.transform.columns.2.x,plane.transform.columns.2.y,plane.transform.columns.2.z), halfExtent: CalibrationFootprint.halfExtent)
+                }
+                func score(_ candidate: CalibrationPatch) -> Float? {
+                    CalibrationCandidateRanking.score(candidate, geometry: geometry, displayTransform: display, requiresDepthVariation: requiresDepthVariation)
+                }
+                let visible = CalibrationCandidateRanking.visibleCenters(in: region, planeToWorld: plane.transform,
+                    geometry: geometry, displayTransform: display)
+                guard !visible.isEmpty else { continue }
+                var pool: [(point: SIMD2<Float>, candidate: RankedCalibrationCandidate)] = []
+                for cached in automaticCenters[plane.identifier] ?? [] {
+                    guard let inside = CalibrationFootprint.center(near: cached.point, in: region),
+                          simd_distance_squared(inside,cached.point) < 0.00000001 else { continue }
+                    let candidate = makeCandidate(cached.point,id:cached.id)
+                    if let value = score(candidate) { pool.append((cached.point,RankedCalibrationCandidate(patch:candidate,planeID:plane.identifier,score:value))) }
+                }
+                let centroid = visible.reduce(SIMD2<Float>.zero,+) / Float(visible.count)
+                let centers = [centroid] + visible.prefix(8).map { $0 * 0.8 + centroid * 0.2 }
+                for center in centers where !pool.contains(where: {simd_distance_squared($0.point,center) < 0.0144}) {
+                    let candidate = makeCandidate(center,id:UUID())
+                    if let value = score(candidate) { pool.append((center,RankedCalibrationCandidate(patch:candidate,planeID:plane.identifier,score:value))) }
+                }
+                // Bounded stable identities survive partial occlusion; failed blocks are retried fairly.
+                let retained = CalibrationCandidateRanking.choose(pool.map(\.candidate),currentID:current,
+                    pendingID:feedback.pendingCalibrationID,failures:feedback.calibrationFailures,limit:12)
+                let ids = Set(retained.map(\.anchorID))
+                let keep = pool.filter {ids.contains($0.candidate.patch.anchorID)}
+                automaticCenters[plane.identifier] = keep.map {($0.point,$0.candidate.patch.anchorID)}
+                ranked += keep.map(\.candidate)
+            }
+            packet.calibrationCandidates = CalibrationCandidateRanking.choose(ranked,currentID:current,
+                pendingID:feedback.pendingCalibrationID,failures:feedback.calibrationFailures)
+        }
+        let usable = packet.trackingNormal && (usesSceneDepth ? packet.sceneDepth != nil : (calibrationLocked ? packet.calibration != nil : !packet.calibrationCandidates.isEmpty))
+        packet.calibrationContinuity = continuity.observe(usable: usable)
+        exchange.update { $0.candidateCount = packet.calibrationCandidates.count; $0.calibrationContinuity = packet.calibrationContinuity }
         if exchange.read().mode == .calibration {
+            for candidate in packet.calibrationCandidates {
+                let u = candidate.tangent * candidate.halfExtent, v = candidate.bitangent * candidate.halfExtent, c = candidate.center
+                packet.selectableOutlines.append([c-u-v,c+u-v,c+u+v,c-u+v])
+            }
             for case let plane as ARPlaneAnchor in frame.anchors {
                 let footprint = footprint(for: plane)
                 func worldPoint(_ local: SIMD2<Float>) -> SIMD3<Float> {
@@ -391,7 +482,8 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             }
             onStatus(SessionStatus(epoch: epoch, tracking: restoreStart == nil ? tracking : "relocalizing", mapping: mapping,
                 canSave: normal && frame.worldMappingStatus == .mapped && restoreStart == nil && !restoreTimedOut,
-                restoring: restoreStart != nil, restoreTimedOut: restoreTimedOut, calibrationSelected: patch != nil))
+                restoring: restoreStart != nil, restoreTimedOut: restoreTimedOut, calibrationSelected: calibrationLocked ? patch != nil : exchange.read().selectedCalibration != nil,
+                calibrationLocked: calibrationLocked, candidateCount: packet.calibrationCandidates.count, depthRevision: exchange.read().depthRevision))
         }
     }
     func session(_ session: ARSession, didAdd anchors: [ARAnchor]) { updateAnchors(anchors) }
@@ -422,6 +514,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         guard !isPaused, !isClosed else { return }
         for anchor in anchors {
             footprintCache.removeValue(forKey: anchor.identifier)
+            automaticCenters.removeValue(forKey: anchor.identifier)
             if let id = lampAnchors.first(where: { $0.value.identifier == anchor.identifier })?.key {
                 lampAnchors.removeValue(forKey: id)
                 if let name = anchor.name { restoredLampNames.remove(name) }
@@ -431,8 +524,8 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         if anchors.contains(where: { $0.identifier == calibrationAnchorID }) { calibrationAnchorID = nil }
         if patch != nil, selectedPlane == nil, calibrationAnchorID == nil {
             patch = nil; selectedPlane = nil
-            exchange.update { $0.depth = nil; $0.depthRevision += 1 }
-            onMessage(epoch, "校准位置已丢失。请斜拍并点击桌面重新校准，灯位已保留。")
+            exchange.update { $0.depth = nil; $0.depthRevision += 1; $0.selectedCalibration = nil }
+            onMessage(epoch, "手动区域已丢失。重新点选，或恢复自动选面；灯位已保留。")
         }
     }
     func sessionWasInterrupted(_ session: ARSession) {

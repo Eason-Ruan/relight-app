@@ -25,7 +25,7 @@ python3 tools/fetch_model.py --model da3 --destination /tmp/DA3Small.mlpackage
 
 默认无参命令等价于 `--model all`；兼容旧 CLI：仅提供 `--destination /path/model.mlpackage` 而省略 `--model` 时仍下载 DA3。显式 `--model all` 不能和 `--destination` 混用。V2 公开下载使用 Python 3 标准库和系统 `curl`（验证 HTTPS 与重定向，使用系统信任证书，不关闭 TLS 校验）；DA3 私有发布需要已登录并有仓库读取权限的 GitHub CLI。两者均在临时目录验证全部 SHA256，再在目标同卷的私有临时目录复制和复验，最后用 exclusive rename 原子发布；失败不会留下目标半成品，并发安装若已发布相同校验包则接受，错误包（含空目录）始终保留并报错。已有正确包只校验，已有错误包保留并报错，网络失败不会使用占位模型。权重由 Git 忽略，podspec 同时打包两个模型、清单和许可；安装后重新执行对应宿主的 Pods 安装再构建。
 
-原生 `openScene` 省略 `depthModel` 时每次默认 `daV2Small`，显式 `da3` 保持对照。`setDepthModel(ctx, model)` 通过完整 native state 发布 `depthModel`、`modelState` 及 `modelMessage`，不重新运行 ARSession，不修改校准平面、灯光、预览模式或 scene identity。新场景重新默认 V2，不持久化上个编辑器的选择。加载失败保留选择并报告真实错误，不自动回退。
+原生 `openScene` 省略 `depthModel` 时，AR 在支持设备优先使用原始 `sceneDepth`，普通设备默认 `daV2Small`；照片仍默认 `daV2Small`。显式 `depthModel` 或 `setDepthModel` 强制所选单目模型。设备默认、自动选面和诊断约定见[自动 AR 深度说明](../../../../../docs/automatic-ar-depth.md)。`setDepthModel(ctx, model)` 通过完整 native state 发布 `depthModel`、`modelState` 及 `modelMessage`，切换传感器语义时会更新 ARSession 配置但不重置追踪；不修改手动锁定、灯光、预览模式或 scene identity。新场景重新使用设备默认，不持久化上个编辑器的选择。加载失败保留选择并报告真实错误，不自动回退。
 
 ## DA3 固定私有发布
 

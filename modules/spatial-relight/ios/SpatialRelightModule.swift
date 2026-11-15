@@ -64,7 +64,13 @@ public final class SpatialRelightModule: Module {
             self.perform(promise, context: context) { try self.host().runtime(for: context).getState(context) }
         }
         AsyncFunction("setDepthModel") { (context: [String: Any], model: String, promise: Promise) in
-            self.perform(promise, context: context) { try self.host().runtime(for: context).setDepthModel(context, model: model) }
+            self.perform(promise, context: context) { try await self.host().runtime(for: context).setDepthModel(context, model: model) }
+        }
+        AsyncFunction("useDeviceDepth") { (context: [String: Any], promise: Promise) in
+            self.perform(promise, context: context) { try await self.host().runtime(for: context).useDeviceDepth(context) }
+        }
+        AsyncFunction("resumeAutomaticCalibration") { (context: [String: Any], promise: Promise) in
+            self.perform(promise, context: context) { try await self.host().runtime(for: context).resumeAutomaticCalibration(context) }
         }
         AsyncFunction("applyDraft") { (context: [String: Any], sequence: Double, lights: [[String: Any]], promise: Promise) in
             self.perform(promise, context: context) {

@@ -87,9 +87,9 @@ final class RuntimeIntegrationTests: XCTestCase {
         _ = try await runtime.setViewport(size: view.bounds.size, orientation: .portrait)
         try runtime.setRenderMode("normals")
         let context = runtime.currentContext(), viewport = runtime.currentState()["viewportRevision"] as? UInt64
-        _ = try runtime.setDepthModel(context, model: "daV2Small")
-        _ = try runtime.setDepthModel(context, model: "da3")
-        let selected = try runtime.setDepthModel(context, model: "daV2Small")
+        _ = try await runtime.setDepthModel(context, model: "daV2Small")
+        _ = try await runtime.setDepthModel(context, model: "da3")
+        let selected = try await runtime.setDepthModel(context, model: "daV2Small")
         XCTAssertEqual(selected["depthModel"] as? String, "daV2Small")
         XCTAssertEqual(selected["modelState"] as? String, "loading")
         XCTAssertEqual(selected["sessionId"] as? String, opened["sessionId"] as? String)
@@ -102,14 +102,34 @@ final class RuntimeIntegrationTests: XCTestCase {
         XCTAssertEqual(runtime.currentState()["depthModel"] as? String, "daV2Small")
         XCTAssertEqual(runtime.currentState()["modelState"] as? String, "ready", runtime.currentState()["modelMessage"] as? String ?? "Timed out")
         XCTAssertFalse(states.contains { $0["modelState"] as? String == "failed" })
-        _ = try runtime.setDepthModel(context, model: "da3")
+        _ = try await runtime.setDepthModel(context, model: "da3")
         await registry.closeScene(try XCTUnwrap(opened["sessionId"] as? String))
         let closedEvents = states.count
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(states.count, closedEvents, "Late model callbacks must not publish after close")
-        XCTAssertThrowsError(try runtime.setDepthModel(context, model: "daV2Small"))
+        await expectError("SESSION_CLOSED") { _ = try await runtime.setDepthModel(context, model: "daV2Small") }
         let next = try await registry.openScene(["projectId": "fresh-default", "mode": "ar"])
         XCTAssertEqual(next["depthModel"] as? String, "daV2Small")
+        await registry.closeAll()
+    }
+
+    func testDeviceDefaultAndForcedSourcesNeverMutateLightingDocumentVersions() async throws {
+        let registry = RelightRegistry(resourceBundle: try resources(), eventSink: { _, _ in })
+        let opened = try await registry.openScene(["projectId":"sources","mode":"ar"])
+        let runtime = try registry.runtime(sessionId: XCTUnwrap(opened["sessionId"] as? String))
+        let sensor = RelightRuntime.supportsSceneDepth
+        XCTAssertEqual(registry.capabilities["supportsSceneDepth"] as? Bool,sensor)
+        XCTAssertEqual(opened["depthSource"] as? String,sensor ? "sceneDepth" : "daV2Small")
+        XCTAssertEqual(opened["depthSelection"] as? String,"deviceDefault")
+        let context = runtime.currentContext()
+        let forced = try await runtime.setDepthModel(context,model:"daV2Small")
+        XCTAssertEqual(forced["depthSource"] as? String,"daV2Small")
+        XCTAssertEqual(forced["depthSelection"] as? String,"forcedModel")
+        let reset = try await runtime.useDeviceDepth(context)
+        XCTAssertEqual(reset["depthSource"] as? String,sensor ? "sceneDepth" : "daV2Small")
+        XCTAssertEqual(reset["stateRevision"] as? UInt64,0)
+        XCTAssertEqual(reset["appliedDraftSeq"] as? UInt64,0)
+        XCTAssertEqual(reset["successfulPredictionCount"] as? Int,0)
         await registry.closeAll()
     }
 
@@ -123,9 +143,9 @@ final class RuntimeIntegrationTests: XCTestCase {
         }
         let opened = try await registry.openScene(["projectId": "valid", "mode": "ar"])
         let runtime = try registry.runtime(sessionId: XCTUnwrap(opened["sessionId"] as? String))
-        await expectError("UNSUPPORTED_DEPTH_MODEL") { _ = try runtime.setDepthModel(runtime.currentContext(), model: "unknown") }
+        await expectError("UNSUPPORTED_DEPTH_MODEL") { _ = try await runtime.setDepthModel(runtime.currentContext(), model: "unknown") }
         var stale = runtime.currentContext(); stale["sceneEpoch"] = 0
-        await expectError("STALE_SESSION") { _ = try runtime.setDepthModel(stale, model: "da3") }
+        await expectError("STALE_SESSION") { _ = try await runtime.setDepthModel(stale, model: "da3") }
         XCTAssertEqual(runtime.currentState()["depthModel"] as? String, "daV2Small")
         await registry.closeAll()
     }
@@ -343,9 +363,9 @@ final class RuntimeIntegrationTests: XCTestCase {
         XCTAssertEqual(savedLights[1]["kind"] as? String, "area")
         XCTAssertEqual(savedLights[1]["colorTemperatureK"] as? Float, 2700)
         XCTAssertEqual(savedLights[8]["enabled"] as? Bool, false)
-        _ = try runtime.setDepthModel(context, model: "da3"); try await waitForGeometry(runtime)
+        _ = try await runtime.setDepthModel(context, model: "da3"); try await waitForGeometry(runtime)
         XCTAssertEqual(inferenceCount(), 2, "Selecting a second model needs one prediction for that model")
-        _ = try runtime.setDepthModel(context, model: "daV2Small"); try await waitForGeometry(runtime)
+        _ = try await runtime.setDepthModel(context, model: "daV2Small"); try await waitForGeometry(runtime)
         try await Task.sleep(nanoseconds: 600_000_000)
         XCTAssertEqual(inferenceCount(), 2, "Returning to an already-inferred model must reuse its cached geometry")
         let cleared = try await runtime.applyDraft(context, draftSeq: 2, lights: [])

@@ -34,6 +34,8 @@ final class RelightRuntime {
     private var lifecycle = "created"
     private var previewReady = false
     private var depthModel: DepthModelKind
+    private var deviceDefault: Bool
+    private var usesSceneDepth: Bool
     private var modelGeneration: UInt64 = 0
     private var modelState = "loading"
     private var modelMessage: String?
@@ -41,6 +43,9 @@ final class RelightRuntime {
     private var status = SessionStatus()
     private var geometryStatus = "waitingCalibration"
     private var geometryMessage: String?
+    private var geometryEventRevision: UInt64 = 0
+    private var geometryEventFrame: UInt64 = 0
+    private var depthDiagnostics = DepthTransitionDiagnostics()
     private var publishedLights: [LightState] = []
     private var viewportRevision: UInt64 = 0
     private var viewport = CGSize.zero
@@ -56,11 +61,13 @@ final class RelightRuntime {
     var onPreviewReady: (([String: Any]) -> Void)?
 
     init(sessionId: String, sceneEpoch: UInt64, projectId: String, resourceBundle: Bundle,
-         store: SceneStore, restored: LoadedScene?, mode: String = "ar", sourceAssetId: String? = nil, image: CVPixelBuffer? = nil, imageIdentity: String? = nil, imageDepthCache: ImageDepthCache = ImageDepthCache(), depthModel: DepthModelKind = .defaultModel, eventSink: @escaping EventSink) throws {
+         store: SceneStore, restored: LoadedScene?, mode: String = "ar", sourceAssetId: String? = nil, image: CVPixelBuffer? = nil, imageIdentity: String? = nil, imageDepthCache: ImageDepthCache = ImageDepthCache(), depthModel: DepthModelKind = .defaultModel, deviceDefault: Bool = true, eventSink: @escaping EventSink) throws {
         if mode == "image", image == nil || sourceAssetId?.isEmpty != false {throw RelightError(code:"INVALID_SOURCE",message:"Image scenes require decoded pixels and a sourceAssetId.")}
         self.imageDepthCache=imageDepthCache
         self.sceneMode = mode; self.sourceAssetId = sourceAssetId; self.sourceImage = image
         self.depthModel = depthModel
+        self.deviceDefault = deviceDefault
+        self.usesSceneDepth = mode == "ar" && deviceDefault && Self.supportsSceneDepth
         self.sessionId = sessionId; self.projectId = projectId
         versions = RuntimeVersions(sessionId: sessionId, sceneEpoch: sceneEpoch)
         self.store = store; self.restore = restored; self.eventSink = eventSink
@@ -80,28 +87,61 @@ final class RelightRuntime {
         renderer = try RelightRenderer(exchange: exchange, resourceBundle: resourceBundle, profiler: profiler,
             onMetrics: { [weak self] value in Task { @MainActor [weak self] in self?.metricsChanged(value) } })
         let isImage = mode == "image"
-        engine = DA3Engine(model: depthModel, preprocessor: renderer, resourceBundle: resourceBundle, profiler: profiler,
+        let automatic = AutomaticGeometry()
+        engine = DA3Engine(model: depthModel, sceneDepth: usesSceneDepth, preprocessor: renderer, resourceBundle: resourceBundle, profiler: profiler,
             onRawDepth: { [weak self] frame, raw, version, milliseconds, revision in
                 let state = exchange.read()
-                guard state.epoch == frame.geometry.epoch, state.depthRevision == revision, state.lightingEnabled else { return }
+                guard state.acceptsDepth(from: frame, revision: revision) else { return }
+                defer {
+                    if !isImage {
+                        exchange.update {
+                            guard $0.epoch == frame.geometry.epoch, $0.depthRevision == revision,
+                                  $0.calibrationContinuity == frame.calibrationContinuity else { return }
+                            $0.calibrationFailures = automatic.failures; $0.pendingCalibrationID = automatic.pendingCandidateID
+                        }
+                    }
+                }
                 do {
-                    let snapshot = try isImage
-                        ? ImageGeometry.makeSnapshot(frame: frame, raw: raw, modelVersion: version, inferenceMilliseconds: milliseconds)
-                        : Geometry.makeSnapshot(frame: frame, raw: raw, modelVersion: version, inferenceMilliseconds: milliseconds, profiler: profiler)
+                    let snapshot: DepthSnapshot
+                    var selected: CalibrationPatch?
+                    if isImage {
+                        snapshot = try ImageGeometry.makeSnapshot(frame: frame, raw: raw, modelVersion: version, inferenceMilliseconds: milliseconds)
+                    } else {
+                        let result = try automatic.makeSnapshot(frame: frame, raw: raw, version: version, milliseconds: milliseconds,
+                                                                revision: revision, profiler: profiler)
+                        guard let ready = result.0 else {
+                            Task { @MainActor [weak self] in self?.geometryFailed(epoch: frame.geometry.epoch, revision: revision, frameID: frame.geometry.id, continuity: frame.calibrationContinuity,
+                                error: RelightError(code: "VERIFYING_CANDIDATE", message: "等待同一区域再次通过验证后切换。")) }
+                            return
+                        }
+                        snapshot = ready; selected = result.1
+                    }
                     var accepted = false
                     exchange.update {
-                        guard $0.epoch == snapshot.source.epoch, $0.depthRevision == revision, $0.lightingEnabled else { return }
-                        $0.depth = snapshot; accepted = true
+                        guard $0.acceptsDepth(from: frame, revision: revision) else { return }
+                        $0.depth = snapshot; $0.selectedCalibration = selected; accepted = true
                     }
                     guard accepted else { return }
                     profiler.latency(.depthReadyAge, frame: frame.geometry)
-                    Task { @MainActor [weak self] in self?.geometryReady(epoch: frame.geometry.epoch, revision: revision) }
+                    Task { @MainActor [weak self] in self?.geometryReady(epoch: frame.geometry.epoch, revision: revision, frameID: frame.geometry.id, continuity: frame.calibrationContinuity) }
                 } catch {
                     Task { @MainActor [weak self] in
-                        self?.geometryFailed(epoch: frame.geometry.epoch, revision: revision, error: error)
+                        self?.geometryFailed(epoch: frame.geometry.epoch, revision: revision, frameID: frame.geometry.id, continuity: frame.calibrationContinuity, error: error)
                     }
                 }
-            }, onStatus: { [weak self] token, status in Task { @MainActor [weak self] in self?.modelChanged(status, selection: token) } })
+            }, onStatus: { [weak self] token, status in Task { @MainActor [weak self] in self?.modelChanged(status, selection: token) } },
+            onDepthFailure: { [weak self] frame, revision, error in
+                guard !isImage else { return }
+                let state = exchange.read()
+                guard state.epoch == frame.geometry.epoch, state.depthRevision == revision,
+                      isImage || state.calibrationContinuity == frame.calibrationContinuity else { return }
+                automatic.invalidateChallenge()
+                exchange.update {
+                    if $0.acceptsDepth(from: frame, revision: revision) { $0.pendingCalibrationID = nil }
+                }
+                Task { @MainActor [weak self] in self?.geometryFailed(epoch: frame.geometry.epoch, revision: revision,
+                    frameID: frame.geometry.id, continuity: frame.calibrationContinuity, error: error) }
+            })
         let engine = self.engine
         if mode == "ar" { coordinator = SessionCoordinator(exchange: exchange, profiler: profiler, onFrame: { engine?.submit($0) },
             onStatus: { [weak self] status in Task { @MainActor [weak self] in self?.sessionChanged(status) } },
@@ -155,12 +195,24 @@ final class RelightRuntime {
     }
     func currentState() -> [String: Any] {
         let lights = publishedLights.map { $0.snapshot(lightId: $0.lightId).dictionary }
+        let renderState = exchange.read()
         var value: [String: Any] = ["sessionId": sessionId, "sceneEpoch": versions.sceneEpoch,
             "mode": sceneMode, "eventSeq": versions.eventSeq, "stateRevision": versions.stateRevision, "appliedDraftSeq": versions.appliedDraftSeq,
             "lifecycle": lifecycle, "previewReady": previewReady, "viewportRevision": viewportRevision,
-            "depthModel": depthModel.rawValue, "modelState": modelState, "tracking": sceneMode == "image" ? "notApplicable" : status.tracking, "mapping": sceneMode == "image" ? "notApplicable" : status.mapping,
-            "calibrationSelected": status.calibrationSelected, "geometryStatus": geometryStatus,
+            "depthModel": depthModel.rawValue, "depthSource": usesSceneDepth ? "sceneDepth" : depthModel.rawValue,
+            "depthSelection": deviceDefault ? "deviceDefault" : "forcedModel", "supportsSceneDepth": Self.supportsSceneDepth,
+            "calibrationMode": renderState.calibrationLocked ? "manualLocked" : "automatic",
+            "candidateCount": renderState.candidateCount,
+            "depthStatus": geometryStatus == "valid" ? "available" : (lifecycle == "created" || modelState == "loading" ? "preparing" : "waiting"),
+            "modelState": modelState, "tracking": sceneMode == "image" ? "notApplicable" : status.tracking, "mapping": sceneMode == "image" ? "notApplicable" : status.mapping,
+            "calibrationSelected": renderState.selectedCalibration != nil, "geometryStatus": geometryStatus,
             "lights": lights, "canSave": lifecycle == "running" && (sceneMode == "image" || status.canSave) && !closing]
+        value["successfulPredictionCount"] = engine?.successfulPredictionCount ?? 0
+        if let valueMs = depthDiagnostics.firstReadyMilliseconds { value["firstDepthReadyMilliseconds"] = valueMs }
+        if let valueMs = depthDiagnostics.lastSwitchMilliseconds { value["lastRegionSwitchMilliseconds"] = valueMs }
+        if let patch = renderState.selectedCalibration {
+            value["calibrationRegionId"] = patch.anchorID.uuidString.lowercased()
+        }
         if let sourceAssetId { value["sourceAssetId"] = sourceAssetId }
         if let message { value["message"] = message }
         if let modelMessage { value["modelMessage"] = modelMessage }
@@ -225,27 +277,64 @@ final class RelightRuntime {
         case "relight": selected = .relight
         case "depth": selected = .depth
         case "normals": selected = .normals
-        case "calibration": selected = .calibration
+        case "calibration": selected = usesSceneDepth ? .depth : .calibration
         default: throw RelightError(code: "UNSUPPORTED_RENDER_MODE", message: "Unknown render mode: \(mode)")
         }
         exchange.update { $0.mode = selected }
     }
-    func setDepthModel(_ context: [String: Any], model value: String) throws -> [String: Any] {
+    func setDepthModel(_ context: [String: Any], model value: String) async throws -> [String: Any] {
         let command = try validate(context)
+        await acquireMutation(); defer { releaseMutation() }
+        try versions.validate(command)
         guard let selected = DepthModelKind(rawValue: value) else {
             throw RelightError(code: "UNSUPPORTED_DEPTH_MODEL", message: "Unknown depth model: \(value)")
         }
-        if selected == depthModel, modelState != "failed" { return currentState() }
-        depthModel = selected; modelGeneration += 1
+        if selected == depthModel, !deviceDefault, !usesSceneDepth, modelState != "failed" { return currentState() }
+        depthModel = selected; deviceDefault = false; usesSceneDepth = false; modelGeneration += 1
+        depthDiagnostics.begin(at: ProcessInfo.processInfo.systemUptime, generation: modelGeneration)
         modelState = "loading"; modelMessage = nil; geometryMessage = nil
         geometryStatus = sceneMode == "image" || status.calibrationSelected ? "stale" : "waitingCalibration"
         var revision: UInt64 = 0
-        exchange.update { $0.depth = nil; $0.depthRevision += 1; revision = $0.depthRevision }
+        exchange.update { $0.depth = nil; $0.depthRevision += 1; $0.calibrationFailures = [:]; $0.pendingCalibrationID = nil; revision = $0.depthRevision }
         engine.setModel(selected, generation: modelGeneration, consumerRevision: revision)
+        if sceneMode == "ar", lifecycle == "running" {
+            let epoch = versions.processingEpoch
+            try await coordinator.setDepthSource(sceneDepth: false, model: selected, epoch: epoch); try ensureEpoch(epoch)
+        }
         event(source: "command", requestId: command.requestId)
         return currentState()
     }
 
+    func useDeviceDepth(_ context: [String: Any]) async throws -> [String: Any] {
+        let command = try validate(context)
+        await acquireMutation(); defer { releaseMutation() }
+        try versions.validate(command)
+        deviceDefault = true; usesSceneDepth = sceneMode == "ar" && Self.supportsSceneDepth
+        depthModel = .defaultModel; modelGeneration += 1; modelMessage = nil; geometryMessage = nil
+        depthDiagnostics.begin(at: ProcessInfo.processInfo.systemUptime, generation: modelGeneration)
+        modelState = usesSceneDepth ? "ready" : "loading"; geometryStatus = "stale"
+        var revision: UInt64 = 0
+        exchange.update { $0.depth = nil; $0.depthRevision += 1; $0.calibrationFailures = [:]; $0.pendingCalibrationID = nil; revision = $0.depthRevision }
+        engine.setModel(depthModel, generation: modelGeneration, consumerRevision: revision, sceneDepth: usesSceneDepth)
+        if sceneMode == "ar", lifecycle == "running" {
+            let epoch = versions.processingEpoch
+            try await coordinator.setDepthSource(sceneDepth: usesSceneDepth, model: depthModel, epoch: epoch); try ensureEpoch(epoch)
+        }
+        event("onGeometryState", source: "command", requestId: command.requestId)
+        return currentState()
+    }
+    func resumeAutomaticCalibration(_ context: [String: Any]) async throws -> [String: Any] {
+        let command = try validate(context)
+        await acquireMutation(); defer { releaseMutation() }
+        try versions.validate(command); try requireRunning()
+        guard sceneMode == "ar" else { throw RelightError(code: "UNSUPPORTED_MODE", message: "Image scenes do not use calibration regions.") }
+        let epoch = versions.processingEpoch
+        try await coordinator.resumeAutomaticCalibration(epoch: epoch); try ensureEpoch(epoch)
+        engine.setConsumerRevision(exchange.read().depthRevision)
+        status.calibrationSelected = false; status.calibrationLocked = false; geometryStatus = "stale"; geometryMessage = nil
+        event("onGeometryState", source: "command", requestId: command.requestId)
+        return currentState()
+    }
     func startScene(_ context: [String: Any]) async throws -> [String: Any] {
         let command = try validate(context)
         await acquireMutation(); defer { releaseMutation() }
@@ -267,17 +356,19 @@ final class RelightRuntime {
             throw RelightError(code: "AR_UNSUPPORTED", message: message!, recoverable: false)
         }
         let epoch = versions.processingEpoch
+        depthDiagnostics.begin(at: ProcessInfo.processInfo.systemUptime, generation: modelGeneration)
         let authorized = await AVCaptureDevice.requestAccess(for: .video)
         try ensureEpoch(epoch)
         guard authorized else { throw RelightError(code: "CAMERA_PERMISSION_DENIED", message: "Allow camera access in Settings to start the AR scene.") }
         let saved = restore
-        try await coordinator.run(epoch: epoch, map: saved?.map, lights: saved?.lights ?? []); try ensureEpoch(epoch)
+        try await coordinator.run(epoch: epoch, map: saved?.map, lights: saved?.lights ?? [], sceneDepth: usesSceneDepth, model: depthModel); try ensureEpoch(epoch)
         restore = nil; lifecycle = "running"; status = SessionStatus(epoch: epoch)
         if saved != nil { status.tracking = "relocalizing"; status.restoring = true }
         geometryStatus = "waitingCalibration"; renderer.resume(); engine.resume(epoch: epoch)
         event(source: saved == nil ? "command" : "restore", requestId: command.requestId)
         return currentState()
     }
+    static var supportsSceneDepth: Bool { ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) }
     static var arSupported: Bool {
         #if targetEnvironment(simulator)
         return false
@@ -302,9 +393,10 @@ final class RelightRuntime {
         await acquireMutation(); defer { releaseMutation() }
         try versions.validate(command); try requireRunning()
         guard sceneMode == "ar" else { throw RelightError(code: "UNSUPPORTED_MODE", message: "Still images do not require plane calibration.") }
+        guard !usesSceneDepth else { throw RelightError(code: "SENSOR_DEPTH_NO_CALIBRATION", message: "LiDAR 使用原始传感器深度，无需选择校准区域。") }
         let point = try normalizedPoint(point, revision: viewportRevision), epoch = versions.processingEpoch
         try await coordinator.calibrate(at: point, epoch: epoch); try ensureEpoch(epoch)
-        status.calibrationSelected = true; geometryStatus = "waitingCalibration"; geometryMessage = nil
+        status.calibrationSelected = true; status.calibrationLocked = true; geometryStatus = "waitingCalibration"; geometryMessage = nil
         engine.setConsumerRevision(exchange.read().depthRevision)
         event("onGeometryState", source: source, requestId: command.requestId)
         return currentState()
@@ -468,7 +560,7 @@ final class RelightRuntime {
         if lifecycle == "running" { return currentState() }
         guard lifecycle == "suspended" else { throw RelightError(code: "INVALID_LIFECYCLE", message: "Only a suspended scene can be resumed.") }
         let epoch = versions.processingEpoch
-        if sceneMode == "ar" { try await coordinator.resume(epoch: epoch); try ensureEpoch(epoch) }
+        if sceneMode == "ar" { try await coordinator.resume(epoch: epoch, sceneDepth: usesSceneDepth, model: depthModel); try ensureEpoch(epoch) }
         else { updateImageFrame(epoch: epoch); exchange.update { $0.lightingEnabled = true } }
         metricIntervals.removeAll(); lastMetricTime = 0; metricMinimumTimestamp=ProcessInfo.processInfo.systemUptime
         lifecycle = "running"; status.tracking = "initializing"
@@ -496,7 +588,7 @@ final class RelightRuntime {
     }
 
     private func modelChanged(_ value: DA3ModelStatus, selection: DepthModelSelection.Token) {
-        guard !versions.closed, selection.model == depthModel, selection.generation == modelGeneration else { return }
+        guard !versions.closed, selection.model == depthModel, selection.generation == modelGeneration, selection.sceneDepth == usesSceneDepth else { return }
         switch value {
         case .loading: modelState = "loading"; modelMessage = nil
         case .ready: modelState = "ready"; modelMessage = nil
@@ -507,9 +599,12 @@ final class RelightRuntime {
         if case .failed(let text) = value { emitError(RelightError(code: "MODEL_FAILED", message: text)) }
     }
     private func sessionChanged(_ newStatus: SessionStatus) {
-        guard versions.accepts(newStatus.epoch), lifecycle == "running", newStatus != status else { return }
-        let lostCalibration = status.calibrationSelected && !newStatus.calibrationSelected
+        guard versions.accepts(newStatus.epoch), lifecycle == "running", newStatus != status, newStatus.depthRevision == exchange.read().depthRevision else { return }
+        let lostCalibration = newStatus.calibrationLocked && status.calibrationSelected && !newStatus.calibrationSelected
         status = newStatus
+        if !usesSceneDepth, !status.calibrationLocked, status.candidateCount == 0, status.tracking == "normal", geometryStatus != "valid" {
+            geometryMessage = depthModel == .daV2Small ? "等待可见、投影足够且有远近跨度的 36 厘米平面；请斜拍并缓慢移动。" : "等待完整可见的 36 厘米平面；请缓慢移动设备。"
+        }
         if lostCalibration { geometryStatus = "waitingCalibration"; geometryMessage = nil; engine.setConsumerRevision(exchange.read().depthRevision) }
         if status.tracking != "normal", geometryStatus == "valid" { geometryStatus = "stale" }
         event()
@@ -533,18 +628,31 @@ final class RelightRuntime {
         if !error.recoverable { lifecycle = "failed"; engine.suspend(epoch: epoch); renderer.suspend() }
         event(); emitError(error)
     }
-    private func geometryReady(epoch: UInt64, revision: UInt64) {
+    private func acceptGeometryEvent(revision: UInt64, frameID: UInt64) -> Bool {
+        if revision != geometryEventRevision { geometryEventRevision = revision; geometryEventFrame = 0 }
+        guard frameID >= geometryEventFrame else { return false }
+        geometryEventFrame = frameID; return true
+    }
+    private func geometryReady(epoch: UInt64, revision: UInt64, frameID: UInt64, continuity: UInt64) {
         guard versions.accepts(epoch), lifecycle == "running", exchange.read().depthRevision == revision else { return }
+        guard sceneMode == "image" || exchange.read().calibrationContinuity == continuity,
+              acceptGeometryEvent(revision: revision, frameID: frameID) else { return }
+        depthDiagnostics.ready(at: ProcessInfo.processInfo.systemUptime,
+                               regionID: exchange.read().selectedCalibration?.anchorID, generation: modelGeneration)
         if sceneMode == "image",let snapshot=exchange.read().depth,let key=imageCacheKeys[depthModel] {imageDepthCache.insert(snapshot,for:key)}
         if geometryStatus != "valid" || geometryMessage != nil {
             geometryStatus = "valid"; geometryMessage = nil; event("onGeometryState")
         }
     }
-    private func geometryFailed(epoch: UInt64, revision: UInt64, error: Error) {
+    private func geometryFailed(epoch: UInt64, revision: UInt64, frameID: UInt64, continuity: UInt64, error: Error) {
         guard versions.accepts(epoch), lifecycle == "running", exchange.read().depthRevision == revision else { return }
-        let status = sceneMode == "image" || self.status.calibrationSelected ? "failed" : "waitingCalibration"
-        if geometryStatus != status || geometryMessage != error.localizedDescription {
-            geometryStatus = status; geometryMessage = error.localizedDescription; event("onGeometryState")
+        guard sceneMode == "image" || exchange.read().calibrationContinuity == continuity,
+              acceptGeometryEvent(revision: revision, frameID: frameID) else { return }
+        if sceneMode == "ar" { depthDiagnostics.lost(at: ProcessInfo.processInfo.systemUptime, generation: modelGeneration) }
+        let status = sceneMode == "image" ? "failed" : "stale"
+        let guidance = sceneMode == "ar" ? (error as? GeometryError)?.guidance(manualLocked: exchange.read().calibrationLocked, sensorDepth: usesSceneDepth) ?? error.localizedDescription : error.localizedDescription
+        if geometryStatus != status || geometryMessage != guidance {
+            geometryStatus = status; geometryMessage = guidance; event("onGeometryState")
         }
     }
     private func updateImageFrame(epoch: UInt64) {
@@ -595,6 +703,9 @@ final class RelightRuntime {
             "gpuMilliseconds":metric.gpuMilliseconds,"coverage":metric.coverage,
             "inferenceMilliseconds":exchange.read().depth?.inferenceMilliseconds ?? 0,
             "thermalState":thermalDescription]
+        value["successfulPredictionCount"] = engine.successfulPredictionCount
+        if let valueMs = depthDiagnostics.firstReadyMilliseconds { value["firstDepthReadyMilliseconds"] = valueMs }
+        if let valueMs = depthDiagnostics.lastSwitchMilliseconds { value["lastRegionSwitchMilliseconds"] = valueMs }
         if !metricIntervals.isEmpty {let sorted=metricIntervals.sorted();value["p95FrameMilliseconds"]=sorted[Int(Double(sorted.count-1)*0.95)]}
         eventSink("onMetrics",value)
     }
@@ -602,7 +713,8 @@ final class RelightRuntime {
         if sceneMode == "image" { submitImageIfNeeded(); return }
         guard lifecycle == "running", geometryStatus == "valid" else { return }
         let state = exchange.read()
-        if state.depth == nil || ProcessInfo.processInfo.systemUptime-(state.depth?.source.timestamp ?? 0) > 1 {
+        if state.depth == nil || ProcessInfo.processInfo.systemUptime-(state.depth?.source.timestamp ?? 0) > 0.65 {
+            depthDiagnostics.lost(at: ProcessInfo.processInfo.systemUptime, generation: modelGeneration)
             geometryStatus = "stale"; event("onGeometryState")
         }
     }

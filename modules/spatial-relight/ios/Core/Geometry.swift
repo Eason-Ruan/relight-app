@@ -9,6 +9,20 @@ enum GeometryError: Error, LocalizedError {
     case emptySurface
     case insufficientDepthVariation
 
+    func guidance(manualLocked: Bool, sensorDepth: Bool = false) -> String {
+        let reason: String
+        switch self {
+        case .invalidInput: reason = "深度数据或同帧相机参数无效。"
+        case .calibrationUnavailable: reason = "当前没有可验证的可见平面。"
+        case .insufficientCalibration: reason = "该区域的可靠深度或投影支持不足。"
+        case .inconsistentCalibration: reason = "模型深度与 AR 平面拟合不一致。"
+        case .insufficientDepthVariation: reason = "V2 校准区域的远近跨度不足。"
+        case .emptySurface: reason = "当前深度没有连续可用表面。"
+        }
+        if sensorDepth { return reason + "等待传感器数据恢复。" }
+        return reason + (manualLocked ? "请对准锁定区域并避开遮挡，或在校准页解除锁定。" : "正在自动寻找其他可见平面，请缓慢扫向有纹理、无遮挡的区域。")
+    }
+
     var errorDescription: String? {
         switch self {
         case .invalidInput: return "深度数据或相机参数无效。"
@@ -62,22 +76,22 @@ enum Geometry {
                          modelVersion: modelVersion, inferenceMilliseconds: inferenceMilliseconds, profiler: profiler)
     }
 
-    /// Separate from pixel buffers so geometric invariants can be tested on macOS.
-    static func makeSnapshot(geometry: FrameGeometry, calibration: CalibrationPatch?,
-                             trackingNormal: Bool = true, raw: RawDepth, modelVersion: String,
-                             inferenceMilliseconds: Double = 0, profiler: PipelineProfiler? = nil) throws -> DepthSnapshot {
-        var active = profiler?.begin(.calibration, frame: geometry)
-        var succeeded = false
-        defer { if let active { profiler?.end(active, succeeded: succeeded) } }
+    struct Prepared {
+        let geometry: FrameGeometry
+        let raw: RawDepth
+        fileprivate let camera: Camera
+        let support: [Float]
+        let disparityRange: Float
+    }
+    struct Fit { let scale: Float; let shift: Float; let residual: Float }
+
+    /// Full-image support and range statistics run once per inference, independent of candidate count.
+    static func prepare(geometry: FrameGeometry, raw: RawDepth) throws -> Prepared {
         guard raw.width >= 3, raw.height >= 3, raw.width <= 4096, raw.height <= 4096,
               raw.values.count == raw.width * raw.height,
               (raw.semantics == .affineDisparity ? (raw.validity?.count ?? raw.confidence.count) == raw.values.count : raw.confidence.count == raw.values.count),
               finite(raw.modelToImage), abs(simd_determinant(raw.modelToImage)) > 0.000001,
               let camera = Camera(geometry) else { throw GeometryError.invalidInput }
-        guard trackingNormal, let patch = calibration, valid(patch) else {
-            throw GeometryError.calibrationUnavailable
-        }
-
         var support = [Float](repeating: 0, count: raw.values.count)
         if raw.semantics == .affineDisparity {
             for index in support.indices {
@@ -110,12 +124,6 @@ enum Geometry {
             }
         }
 
-        struct Sample {
-            let ratio: Float
-            let relativeDepth: Float
-            let target: Float
-            let bin: Int
-        }
         var disparityRange: Float = 0
         if raw.semantics == .affineDisparity {
             // Bound range estimation independently of image resolution. DA3 never pays
@@ -124,10 +132,27 @@ enum Geometry {
                 .filter { support[$0] > 0 }.map { raw.values[$0] }.sorted()
             if !disparities.isEmpty { disparityRange = percentile(disparities, 0.95) - percentile(disparities, 0.05) }
         }
+        return Prepared(geometry: geometry, raw: raw, camera: camera, support: support, disparityRange: disparityRange)
+    }
+
+    static func fit(_ prepared: Prepared, patch: CalibrationPatch, trackingNormal: Bool = true,
+                    profiler: PipelineProfiler? = nil) throws -> Fit {
+        let span = profiler?.begin(.calibration, frame: prepared.geometry)
+        defer { if let span { profiler?.end(span) } }
+        guard trackingNormal, valid(patch) else { throw GeometryError.calibrationUnavailable }
+        let raw = prepared.raw, camera = prepared.camera, support = prepared.support
+        struct Sample {
+            let ratio: Float
+            let relativeDepth: Float
+            let target: Float
+            let bin: Int
+        }
+        let disparityRange = prepared.disparityRange
         var samples: [Sample] = []
         var projectedSamples = 0
-        for y in 1..<(raw.height - 1) {
-            for x in 1..<(raw.width - 1) {
+        let bounds = calibrationBounds(patch: patch, geometry: prepared.geometry, raw: raw)
+        for y in bounds.y {
+            for x in bounds.x {
                 guard let pixel = imagePixel(x: x, y: y, transform: raw.modelToImage),
                       let plane = planeSample(pixel: pixel, camera: camera, patch: patch) else { continue }
                 projectedSamples += 1
@@ -159,6 +184,36 @@ enum Geometry {
             }
         }
 
+        return Fit(scale: scale, shift: shift, residual: residual)
+    }
+
+    /// Conservative projected patch bounds; perspective extrema are corners when all corners are in front.
+    static func calibrationBounds(patch: CalibrationPatch, geometry: FrameGeometry, raw: RawDepth)
+        -> (x: Range<Int>, y: Range<Int>) {
+        let imageToModel = simd_inverse(raw.modelToImage)
+        var points: [SIMD2<Float>] = []
+        for u: Float in [-1,1] { for v: Float in [-1,1] {
+            let world = patch.center + patch.tangent * (u * patch.halfExtent) + patch.bitangent * (v * patch.halfExtent)
+            guard let pixel = project(world: world, geometry: geometry) else { return (1..<(raw.width-1),1..<(raw.height-1)) }
+            let mapped = imageToModel * SIMD3(pixel.x,pixel.y,1)
+            guard finite(mapped), abs(mapped.z) > 0.00001 else { return (1..<(raw.width-1),1..<(raw.height-1)) }
+            points.append(SIMD2(mapped.x,mapped.y)/mapped.z)
+        }}
+        func range(_ values: [Float], limit: Int) -> Range<Int> {
+            let minimum = max(1,min(Float(limit-1),values.min()!-1))
+            let maximum = max(1,min(Float(limit-1),values.max()!+2))
+            let low = Int(floor(minimum))
+            let high = max(low,Int(ceil(maximum)))
+            return low..<high
+        }
+        return (range(points.map(\.x),limit:raw.width),range(points.map(\.y),limit:raw.height))
+    }
+
+    static func finish(_ prepared: Prepared, fit: Fit, modelVersion: String,
+                       inferenceMilliseconds: Double, profiler: PipelineProfiler? = nil) throws -> DepthSnapshot {
+        let geometry = prepared.geometry, raw = prepared.raw, camera = prepared.camera
+        let scale = fit.scale, shift = fit.shift, residual = fit.residual
+        var support = prepared.support
         var metricDepth = [Float](repeating: 0, count: support.count)
         for index in metricDepth.indices where support[index] > 0 {
             let mapped = raw.values[index] * scale + shift
@@ -169,17 +224,44 @@ enum Geometry {
                 support[index] = 0
             }
         }
-        if let span = active { profiler?.end(span) }
-        active = profiler?.begin(.mesh, frame: geometry)
+        let span = profiler?.begin(.mesh, frame: geometry)
+        defer { if let span { profiler?.end(span) } }
         let mesh = makeMesh(depth: metricDepth, confidence: support, width: raw.width,
                             height: raw.height, modelToImage: raw.modelToImage, camera: camera)
         guard !mesh.indices.isEmpty else { throw GeometryError.emptySurface }
-        succeeded = true
         return DepthSnapshot(source: geometry, width: raw.width, height: raw.height,
                              metricDepth: metricDepth, confidence: support,
                              modelToImage: raw.modelToImage, scale: scale, calibrationResidual: residual,
                              vertices: mesh.vertices, indices: mesh.indices, modelVersion: modelVersion,
                              inferenceMilliseconds: inferenceMilliseconds, calibrationShift: shift)
+    }
+
+
+    /// Separate from pixel buffers so geometric invariants can be tested on macOS.
+    static func makeSnapshot(geometry: FrameGeometry, calibration: CalibrationPatch?,
+                             trackingNormal: Bool = true, raw: RawDepth, modelVersion: String,
+                             inferenceMilliseconds: Double = 0, profiler: PipelineProfiler? = nil) throws -> DepthSnapshot {
+        if raw.semantics == .metricDepth {
+        guard raw.width >= 3, raw.height >= 3, raw.width <= 4096, raw.height <= 4096,
+              raw.values.count == raw.width * raw.height,
+              (raw.semantics == .affineDisparity ? (raw.validity?.count ?? raw.confidence.count) == raw.values.count : raw.confidence.count == raw.values.count),
+              finite(raw.modelToImage), abs(simd_determinant(raw.modelToImage)) > 0.000001,
+              let camera = Camera(geometry) else { throw GeometryError.invalidInput }
+            guard trackingNormal else { throw GeometryError.calibrationUnavailable }
+            var depths = raw.values, support = raw.confidence
+            for i in depths.indices where !depths[i].isFinite || !(0.05...50).contains(depths[i]) || !support[i].isFinite || support[i] <= 0 {
+                depths[i] = 0; support[i] = 0
+            }
+            let mesh = makeMesh(depth: depths, confidence: support, width: raw.width, height: raw.height, modelToImage: raw.modelToImage, camera: camera)
+            guard !mesh.indices.isEmpty else { throw GeometryError.emptySurface }
+            return DepthSnapshot(source: geometry, width: raw.width, height: raw.height, metricDepth: depths,
+                confidence: support, modelToImage: raw.modelToImage, scale: 1, calibrationResidual: 0,
+                vertices: mesh.vertices, indices: mesh.indices, modelVersion: modelVersion, inferenceMilliseconds: inferenceMilliseconds)
+        }
+        guard let patch = calibration else { throw GeometryError.calibrationUnavailable }
+        let prepared = try prepare(geometry: geometry, raw: raw)
+        let fitted = try fit(prepared, patch: patch, trackingNormal: trackingNormal, profiler: profiler)
+        return try finish(prepared, fit: fitted, modelVersion: modelVersion, inferenceMilliseconds: inferenceMilliseconds, profiler: profiler)
     }
 
     /// Fit 1/Z = a * disparity + b. A frontal constant-depth plane cannot identify both a and b.
@@ -233,7 +315,7 @@ enum Geometry {
         return (a, b, residual)
     }
 
-    private struct Camera {
+    fileprivate struct Camera {
         let inverseIntrinsics: simd_float3x3
         let cameraToWorld: simd_float4x4
         let worldToCamera: simd_float4x4

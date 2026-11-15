@@ -31,7 +31,7 @@ export interface EditorSnapshot {
 }
 const initialSnapshot = (): EditorSnapshot => ({
   phase: 'idle', capabilities: null, session: null, drafts: [], draftSeq: 0,
-  renderMode: 'relight', interactionMode: 'calibrate', busy: false, applying: false,
+  renderMode: 'relight', interactionMode: 'light', busy: false, applying: false,
   error: null, notice: null, colorHex: '#FFE0B8', lastSnapshot: null, restoring: false, restorationPending: false,
 });
 function draftsFrom(state: SessionState): LightDraft[] {
@@ -159,7 +159,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     this.colorInputDirty = false;
     this.viewReadySessionId = null;
     this.startingSessionId = null;
-    this.patch({ session: null, drafts: [], draftSeq: 0, selectedLightId: undefined, placement: undefined, metrics: undefined, applying: false, busy: true, phase: 'loading', error: null, notice: null, restoring: !!mapId, interactionMode: 'calibrate' });
+    this.patch({ session: null, drafts: [], draftSeq: 0, selectedLightId: undefined, placement: undefined, metrics: undefined, applying: false, busy: true, phase: 'loading', error: null, notice: null, restoring: !!mapId, interactionMode: 'light' });
     try {
       // The native host runs one opener at a time. An abandoned open must close
       // its late result before a StrictMode remount can create another runtime.
@@ -251,7 +251,6 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       session: next, drafts, selectedLightId, draftSeq,
       ...(epochChanged ? {metrics: undefined} : {}),
       ...(placed ? {placement: undefined, error: null} : {}),
-      ...(!next.calibrationSelected ? { interactionMode: 'calibrate' as const, placement: undefined } : {}),
       ...(draftsAccepted && !this.colorInputDirty && rgb ? { colorHex: linearRGBToHex(rgb) } : {}),
       ...(next.lifecycle === 'failed' ? { phase: 'error' as const, busy: false, error: next.message ?? '原生场景运行失败。' } : {}),
     });
@@ -262,7 +261,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
   }
   private applyRestoredLightsIfReady(): void {
     const state=this.snapshot.session;
-    if(!this.restorationLights || state?.lifecycle!=='running' || state.tracking!=='normal' || !state.calibrationSelected)return;
+    if(!this.restorationLights || state?.lifecycle!=='running' || state.tracking!=='normal')return;
     const lights=this.restorationLights;this.restorationLights=null;
     const draftSeq=Math.max(this.snapshot.draftSeq,state.appliedDraftSeq)+1;
     this.restorationTargetSeq=draftSeq;
@@ -305,7 +304,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       const started = await this.engine.startScene(this.context());
       if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
       this.receive(started);
-      this.patch({ phase: 'ready', busy: false, notice: this.snapshot.restoring ? '请对准参考图中的原场景，等待重定位后重新选择校准面。' : '移动 iPhone 扫描场景，点击平面校准，再切换到放灯。' });
+      this.patch({ phase: 'ready', busy: false, notice: this.snapshot.restoring ? '请对准参考图中的原场景，等待重定位后即可放灯。' : '缓慢移动 iPhone 扫描场景，点击目标即可放置点光源。深度会自动准备。' });
       if (!this.active) await this.updateActivity();
     } catch (error) {
       if (generation === this.generation && sceneGeneration === this.sceneGeneration) this.patch({ phase: 'error', busy: false, error: errorMessage(error) });
@@ -328,6 +327,20 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
         sceneGeneration === this.sceneGeneration && this.matches(context)) this.patch({ error: errorMessage(error) });
     }
   };
+  readonly useDeviceDepth = async (): Promise<void> => { await this.depthCommand('useDeviceDepth'); };
+  readonly resumeAutomaticCalibration = async (): Promise<void> => { await this.depthCommand('resumeAutomaticCalibration'); };
+  private async depthCommand(name: 'useDeviceDepth' | 'resumeAutomaticCalibration'): Promise<void> {
+    const method = this.engine[name];
+    if (!this.snapshot.session || !method || this.snapshot.busy) return;
+    const context = this.context(), generation = this.generation, sceneGeneration = this.sceneGeneration;
+    const request = ++this.modelRequestSequence;
+    try {
+      const state = await method.call(this.engine, context);
+      if (generation === this.generation && sceneGeneration === this.sceneGeneration && this.matches(context)) this.receive(state);
+    } catch (error) {
+      if (request === this.modelRequestSequence && generation === this.generation && sceneGeneration === this.sceneGeneration && this.matches(context)) this.patch({error: errorMessage(error)});
+    }
+  }
   readonly setRenderMode = (renderMode: RenderMode): void => this.patch({ renderMode });
   readonly setInteractionMode = (interactionMode: InteractionMode): void => this.patch({ interactionMode, placement: undefined });
 
@@ -339,7 +352,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     this.patch({selectedLightId: id, placement: undefined, error: null, ...(rgb ? {colorHex: linearRGBToHex(rgb)} : {})});
   };
   readonly beginPlacement = (kind: LightKind): void => {
-    if (!this.canEdit() || !this.snapshot.session?.calibrationSelected) return;
+    if (!this.canEdit()) return;
     if (!this.hasFreeSlot()) return;
     const lightId = 'lamp-' + Date.now().toString(36) + '-' + (++this.requestSequence).toString(36);
     this.patch({placement: {lightId, kind}, interactionMode: 'light', error: null});

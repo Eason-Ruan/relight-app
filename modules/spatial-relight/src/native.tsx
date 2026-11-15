@@ -42,6 +42,16 @@ export const spatialRelight: SpatialRelightAdapter = {
   startScene: async (ctx) => moduleOrThrow().startScene(ctx),
   getState: async (ctx) => moduleOrThrow().getState(ctx),
   setDepthModel: async (ctx, model) => moduleOrThrow().setDepthModel(ctx, model),
+  useDeviceDepth: async (ctx) => {
+    const method = moduleOrThrow().useDeviceDepth;
+    if (!method) throw new Error('请更新原生补光模块后使用设备默认深度');
+    return method(ctx);
+  },
+  resumeAutomaticCalibration: async (ctx) => {
+    const method = moduleOrThrow().resumeAutomaticCalibration;
+    if (!method) throw new Error('请更新原生补光模块后恢复自动选面');
+    return method(ctx);
+  },
   applyDraft: async (ctx, seq, lights) => moduleOrThrow().applyDraft(ctx, seq, lights),
   selectCalibration: async (ctx, point, revision) => moduleOrThrow().selectCalibration(ctx, point, revision),
   placeOrMoveLight: async (ctx, id, point, revision) => moduleOrThrow().placeOrMoveLight(ctx, id, point, revision),

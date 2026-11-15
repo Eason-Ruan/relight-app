@@ -16,7 +16,7 @@ final class RelightRegistry {
         self.resourceBundle = resourceBundle; self.eventSink = eventSink; self.store = SceneStore()
     }
     var capabilities: [String: Any] {
-        ["apiVersion":2,"supportedModes":["ar","image"],"arSupported": RelightRuntime.arSupported, "imageSupported": true, "maxLights": 8,
+        ["apiVersion":2,"supportedModes":["ar","image"],"arSupported": RelightRuntime.arSupported, "supportsSceneDepth": RelightRuntime.supportsSceneDepth, "imageSupported": true, "maxLights": 8,
          "supportedSpaces": ["arWorld","imageUV"], "supportedColorModes": ["rgb","temperature"], "orientationSupported": true, "supportedLightKinds": ["point","area","spot"], "temperatureRangeK":[2700,8000],
          "parameterRanges":["intensityScale":[0,4],"areaSizeM":[0.05,2],"areaSizeImage":[0.02,1],"softness":[0,1],"coneAngleDeg":[5,120],"heightM":[0,10]],
          "models": DepthModelKind.allCases.map(\.rawValue), "renderModes": ["camera", "relight", "depth", "normals"],
@@ -71,7 +71,7 @@ final class RelightRegistry {
         nextEpoch += 1
         let id = UUID().uuidString.lowercased()
         let runtime = try RelightRuntime(sessionId: id, sceneEpoch: nextEpoch, projectId: project,
-            resourceBundle: resourceBundle, store: store, restored: restored, mode: mode, sourceAssetId: sourceAssetId, image: image?.image, imageIdentity: image?.identity, imageDepthCache:imageDepthCache, depthModel: depthModel, eventSink: eventSink)
+            resourceBundle: resourceBundle, store: store, restored: restored, mode: mode, sourceAssetId: sourceAssetId, image: image?.image, imageIdentity: image?.identity, imageDepthCache:imageDepthCache, depthModel: depthModel, deviceDefault: options["depthModel"] == nil, eventSink: eventSink)
         runtimes[id] = runtime
         return runtime.currentState()
     }

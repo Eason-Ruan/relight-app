@@ -28,13 +28,16 @@ flowchart TD
   NativeView --> Registry
   Registry --> Runtime[RelightRuntime]
   Runtime --> AR[SessionCoordinator / ARKit]
-  Runtime --> ML[深度推理 / Core ML]
+  Runtime --> ML[深度调度 / 最新帧后台工作]
   Runtime --> Renderer[RelightRenderer / Metal]
   Runtime --> Store[SceneStore / ImmutableSceneArchives]
   AR --> Frames[最新相机帧 / FrameExchange]
   Frames --> Renderer
   Frames --> ML
-  ML --> Depth[最新完成的校准几何]
+  ML --> Sensor[支持设备的原始 sceneDepth]
+  ML --> Mono[单目 Core ML / 自动或手选平面拟合]
+  Sensor --> Depth[最新有效米制几何]
+  Mono --> Depth
   Depth --> Renderer
 ```
 
@@ -60,25 +63,30 @@ flowchart TD
 
 | API | 契约与效果 |
 | --- | --- |
-| `getCapabilities()` | 报告实际 AR 支持、模式、光源/颜色限制与计算策略 |
-| `openScene({projectId, mode, sourceAssetId?, sourceUri?, mapId?, depthModel?})` | AR 恢复传原生存档 `mapId`；图片模式传原图资产 ID，也可以提供资产层已经解析的本机 URI |
-| `setDepthModel(ctx, model)` | 同一会话切换 `daV2Small` / `da3`；从完整状态读取 `depthModel` 和 `modelState` |
+| `getCapabilities()` | 报告实际 AR 支持、`supportsSceneDepth`、模式、光源/颜色限制与模型计算策略 |
+| `openScene({projectId, mode, sourceAssetId?, sourceUri?, mapId?, depthModel?})` | AR 恢复传原生存档 `mapId`；省略 `depthModel` 时支持设备用原始 `sceneDepth`，普通设备用 DA V2。显式模型强制单目。图片模式传原图资产 ID，可提供已解析的本机 URI，默认仍用 DA V2 |
+| `setDepthModel(ctx, model)` | 同一会话强制使用 `daV2Small` / `da3`，包括支持 LiDAR 的设备；清除旧深度，从完整状态读取实际来源与加载状态 |
+| `useDeviceDepth(ctx)` | 恢复设备默认来源：AR 优先原始 `sceneDepth`，不支持时用 DA V2；图片仍用 DA V2 |
+| `resumeAutomaticCalibration(ctx)` | AR 解除手动区域锁定，失效旧深度并恢复自动选面；图片不使用区域校准 |
 | `startScene(ctx)` / `getState(ctx)` | 启动场景 / 读取权威完整状态；读取用于恢复调用方的状态认知 |
 | `applyDraft(ctx, draftSeq, lights)` | 返回 `applied` 或 `superseded` 及完整状态；顺序号阻止旧草稿覆盖新草稿 |
-| `selectCalibration(ctx, point, viewportRevision)` | 使用指定预览版本中的归一化点选择校准平面 |
-| `placeOrMoveLight(ctx, lightId, point, viewportRevision)` | 使用预览坐标放置或移动指定 ID 的光源 |
+| `selectCalibration(ctx, point, viewportRevision)` | 单目 AR 使用指定预览版本中的归一化点选择并锁定区域，丢失后也不自动解锁；原始传感器模式返回 `SENSOR_DEPTH_NO_CALIBRATION` |
+| `placeOrMoveLight(ctx, lightId, point, viewportRevision)` | AR 在追踪正常、恢复完成且 raycast 命中时放置或移动指定 ID 的光源，无需等待校准或深度；未命中保留放置意图 |
+| `aimLight(ctx, lightId, point, viewportRevision)` | 按命中目标调整指定光源方向，AR 同样不依赖深度校准 |
 | `captureSnapshot(ctx, expectedDraftSeq, expectedStateRevision)` | 检查捕获条件与版本；AR 归档地图和灯，照片返回含原图资产 ID 的灯光快照 |
 | `suspendScene(ctx)` / `resumeScene(ctx)` | 暂停 / 恢复相机、推理与渲染工作 |
 | `closeScene(sessionId)` | 关闭并释放该 session；可重复调用 |
 | `getLastDemoSnapshot()` | 读取本机最近演示存档或返回 `null` |
 
-`ctx = {sessionId, sceneEpoch, requestId}`。点击点为 `{x, y}`，范围 0–1；`viewportRevision` 防止旋转/布局变更后的旧点击落到错误坐标。View 可显示原图、补光、深度、法线与 Demo 校准视图。手势按 `interactionMode` 和 `activeLightId` 校准、移动或瞄准，新增时由 `placementKind` 指定灯型。原生 View 的点击直接进入相同运行时，随后用完整状态通知 JS。
+`ctx = {sessionId, sceneEpoch, requestId}`。点击点为 `{x, y}`，范围 0–1；`viewportRevision` 防止旋转/布局变更后的旧点击落到错误坐标。View 可显示原图、补光、深度、法线与 Demo 校准视图。手势按 `interactionMode` 和 `activeLightId` 选择区域、放置/移动或瞄准，新增时由 `placementKind` 指定灯型。AR 首次进入默认使用 `light` 交互，首次点击目标即可放置点光源。手动区域入口与解锁留在 Demo 单目校准页；LiDAR 该页显示传感器深度且不把点击用作校准。原生 View 的点击直接进入相同运行时，随后用完整状态通知 JS。
 
 模块事件 `onStateChanged`、`onLightChanged`、`onGeometryState` 均携带完整 `SessionState`；`onError` 携带结构化 `code/message/recoverable` 及可选 session/epoch/request 标识。View 另有 `onPreviewReady({sessionId,viewportRevision})` 与 `onViewError`。预览就绪不代表模型、追踪、几何或保存就绪。
 
-状态包括 session/epoch、`eventSeq`、`stateRevision`、`appliedDraftSeq`、生命周期、预览与 viewport 版本、模型状态、AR tracking/mapping、校准选择、几何状态、光源与 `canSave`。JS 丢弃其他 session、旧 epoch、旧 revision 或旧事件；内部原生 `processingEpoch` 还会使暂停/关闭前排队的帧、推理和渲染完成回调失效。
+状态包括 session/epoch、`eventSeq`、`stateRevision`、`appliedDraftSeq`、生命周期、预览与 viewport 版本、AR tracking/mapping、光源与 `canSave`。深度状态使用 `depthSource: sceneDepth | daV2Small | da3` 表示实际选择、`depthSelection: deviceDefault | forcedModel` 表示选择方式、`depthStatus: preparing | available | waiting` 表示准备/可用/等待恢复；`supportsSceneDepth` 是设备能力，不能用 `depthModel` 推断正在运行单目模型。`modelState/modelMessage` 与兼容的 `geometryStatus/geometryMessage` 继续提供来源准备和几何失败信息。区域状态有 `calibrationMode: automatic | manualLocked`、`calibrationSelected`、`candidateCount` 和可选 `calibrationRegionId`。
 
-AR 和图片共用原生 Renderer。图片在 EXIF 转正后计算相对深度，用 imageUV 和独立的 zPreview 放灯，按原图和模型复用几何。灯光提交与锚点修正更新 stateRevision；状态事件另以 eventSeq 排序，降频的 onMetrics 通知 RN 当前性能。
+JS 按 session/epoch 隔离会话，分别按 `eventSeq` 接受观察状态、按 `stateRevision/appliedDraftSeq` 接受灯光状态，避免旧返回覆盖更新的本地草稿。内部原生 `processingEpoch`、深度消费 revision 与来源 generation 使暂停、关闭、换模型和解锁之前的后台结果失效。自动选面、来源切换、几何状态与性能事件不增加灯光的 `stateRevision` 或 `appliedDraftSeq`。
+
+AR 和图片共用原生 Renderer。图片在 EXIF 转正后计算相对深度，用 imageUV 和独立的 zPreview 放灯，按原图和模型复用几何。灯光提交与锚点修正更新 stateRevision；状态事件另以 eventSeq 排序，降频的 onMetrics 通知 RN 当前性能。诊断包含 FPS、覆盖率、当前来源代际的 `successfulPredictionCount`（LiDAR 为 0），以及可选的 `firstDepthReadyMilliseconds` 和 `lastRegionSwitchMilliseconds`；未发生首次可用或换面时省略相应耗时。
 
 ## 光源、草稿与颜色
 
@@ -94,11 +102,15 @@ ViewModel 即时发布滑动草稿并合并短时更新，串行提交最新草�
 
 `ARSessionDelegate` 发布最新相机帧及姿态/平面状态。`MTKView.draw(in:)` 在显示回调读取 `FrameExchange` 的最新状态并提交 Metal 工作；AR 回调不承担显示渲染。共享锁只保护小型快照，推理与 GPU 工作在锁外进行。
 
-相机预处理使用 Metal，把带色彩元数据的相机图像转换到模型 RGB 输入，保持完整视野和方向关系。`CameraModelMapping` 记录 model→image 变换与有效内容区域，补边不参与几何。相机空间、模型空间、预览方向与世界重投影使用各自明确的变换。
+单目路径的相机预处理使用 Metal，把带色彩元数据的相机图像转换到模型 RGB 输入，保持完整视野和方向关系。`CameraModelMapping` 记录 model→image 变换与有效内容区域，补边不参与几何。相机空间、模型空间、预览方向与世界重投影使用各自明确的变换。
 
-深度引擎异步执行，至多一个推理在途，使用最新帧策略而不积压整段视频。输入 GPU 写入完成后开始 Core ML；后续显示不等待本次推理，直接使用最新完成且仍有效的几何。默认 `.cpuAndNeuralEngine` 为计算策略，不构成全网实际运行在 ANE 或达到某帧率的证明。
+深度引擎异步执行，至多一个处理任务在途并保留一个可替换的最新帧，按正常/温控状态限流。单目路径在输入 GPU 写入完成后开始 Core ML；后续显示不等待本次处理，直接使用最新完成且仍有效的几何。模型采用 `.cpuAndNeuralEngine` 策略，不构成全网实际运行在 ANE 或达到某帧率的证明。
 
-原生 `openScene` 的默认模型是 Apple DA V2 Small。V2 从单通道 FP16 图像读取相对逆深度，在有效图像范围内逐帧用 AR 平面拟合 `1/Z = a·d + b`。DA3 depth 是相对直接深度，confidence 是 `exp(logit)+1`。切换模型保留选中的平面和灯锚点，清除上一模型的几何，等待当前模型的结果重新校准。几何层利用选中 AR 平面的对应点进行米制深度校准，发布有效表面。Metal 用当前相机姿态重投影世界表面，再合成补光或显示深度/法线；追踪、校准或深度失效时不能继续使用过期几何冒充有效补光。
+AR 设备默认来源通过 `ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth)` 判断。支持设备启用原始 `sceneDepth`，不加载 Core ML、不做模型预处理或预测。后台读取与 RGB 同一 ARFrame 的深度和置信度，各自遵守实际行跨度，用同帧内参、图像方向和位姿直接重建米制网格。无数据时等待同一传感器恢复，不回退到单目。
+
+普通 AR 设备默认用 Apple DA V2 Small；显式 `depthModel` 或 `setDepthModel` 在任何设备强制所选单目模型。V2 从单通道 FP16 图像读取相对逆深度，用 AR 平面拟合 `1/Z = a·d + b`。DA3 depth 是相对直接深度，confidence 是 `exp(logit)+1`，其米制校准拟合 scale。自动路径筛选视野内、投影充足的 36 厘米区域；V2 需要远近跨度，DA3 允许正视平面。每次最多验证三块候选，共享同一次推理与全图准备，在投影包围框内拟合，仅胜者建立一次网格。首个成功即发布；当前区域拟合成功优先，替代区域连续两次通过才原子接替。手动选择后锁定，直到明确调用 `resumeAutomaticCalibration`。
+
+切换来源失效旧几何，保留灯锚点和手动锁定；语义变化时更新 ARSession 配置但不重置追踪。来源选择只在当前会话生效，重开回到设备默认。照片保留原来的 DA V2 默认、两模型缓存与相对深度行为。Metal 用当前相机姿态重投影世界表面，再合成补光或显示深度/法线；最后有效 AR 深度按既有 500–650 毫秒时效淡出，过期后等待有效数据。详细来源、选面和诊断约定见[自动 AR 深度说明](automatic-ar-depth.md)。
 
 ## 保存、恢复与生命周期
 
@@ -106,7 +118,7 @@ ViewModel 即时发布滑动草稿并合并短时更新，串行提交最新草�
 
 正式项目通过 ProjectEditorSession 在捕获后提交 LocalStore；资产、地图、版本、head 和可选队列处于同一 SQLite 事务。演示入口仍只保存原生演示存档。
 
-恢复操作先关闭旧 session，用存档 mapId 创建新 session，呈现原场景参考图，等待 AR 重定位并重新选择校准面。地图能解码不代表当前环境已匹配；保存可用性以原生 `canSave` 和捕获时版本检查为准。
+恢复操作先关闭旧 session，用存档 mapId 创建新 session，呈现原场景参考图并等待 AR 重定位和灯锚点恢复。恢复完成后可放置/移动灯，深度按设备默认来源自动准备；历史灯光应用与保存不等待手选区域或几何校准。地图能解码不代表当前环境已匹配；保存仍要求地图、追踪及版本屏障满足条件，以原生 `canSave` 和捕获时版本检查为准。
 
 Editor 的挂载订阅与未完成的 `openScene` 属于同一代生命周期。StrictMode 重新挂载或用户返回时会取消订阅、清理定时草稿并关闭 session；较晚创建成功的孤立 session 也会被关闭。前后台操作串行暂停/恢复，退出时原生关闭相机和后续工作。所有运行错误向界面展示，生产层不存在假相机帧或伪成功实现。
 
