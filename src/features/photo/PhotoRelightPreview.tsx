@@ -1,7 +1,7 @@
 import React, {forwardRef, useEffect, useImperativeHandle, useRef, useState} from 'react';
 import {ActivityIndicator, AppState, Pressable, Text, View} from 'react-native';
 import {SpatialRelightView, spatialRelight} from '../../../modules/spatial-relight';
-import type {SessionState} from '../../../modules/spatial-relight';
+import type {RelightLook, SessionState} from '../../../modules/spatial-relight';
 import type {PhotoLight} from '../../integration/PhotoLighting';
 import type {LightingSnapshotDTO} from '../../core/models/lighting';
 import {PhotoPreviewSession} from './PhotoPreviewSession';
@@ -10,6 +10,7 @@ export interface PhotoRelightPreviewHandle {capture(): Promise<LightingSnapshotD
 interface Props {
   workspaceId: string; projectId: string; sourceAssetId: string; sourceUri: string; lights: readonly PhotoLight[];
   activeLightId: string | null; interactionMode?: 'light' | 'aim' | 'none';
+  relightLook?: RelightLook;
   renderMode?: 'camera' | 'relight' | 'depth' | 'normals';
   onLightsChange(lights: PhotoLight[]): void;
   onReadyChange?(ready: boolean): void;
@@ -60,7 +61,7 @@ export const PhotoRelightPreview = forwardRef<PhotoRelightPreviewHandle, Props>(
   }
   const selected = props.lights.find(light => light.id === props.activeLightId);
   return <View style={{flex: 1, minHeight: 0, backgroundColor: '#171D20'}}>
-    {state ? <SpatialRelightView testID="photo-relight-preview" style={{flex: 1}} sessionId={state.sessionId} renderMode={props.renderMode ?? 'relight'} interactionMode={props.renderMode === 'camera' || !props.activeLightId ? 'none' : props.interactionMode ?? 'light'} activeLightId={props.activeLightId ?? undefined} placementKind={selected?.kind ?? 'area'} onPreviewReady={event => controller.current?.previewReady(event.nativeEvent.sessionId)} onViewError={event => controller.current?.viewError(event.nativeEvent)} /> : <ActivityIndicator style={{flex: 1}} color="#DDFB73" />}
+    {state ? <SpatialRelightView testID="photo-relight-preview" style={{flex: 1}} sessionId={state.sessionId} relightLook={props.relightLook} renderMode={props.renderMode ?? 'relight'} interactionMode={props.renderMode === 'camera' || !props.activeLightId ? 'none' : props.interactionMode ?? 'light'} activeLightId={props.activeLightId ?? undefined} placementKind={selected?.kind ?? 'area'} onPreviewReady={event => controller.current?.previewReady(event.nativeEvent.sessionId)} onViewError={event => controller.current?.viewError(event.nativeEvent)} /> : <ActivityIndicator style={{flex: 1}} color="#DDFB73" />}
     <View pointerEvents="box-none" style={{position: 'absolute', top: 9, left: 9, right: 9, flexDirection: 'row', gap: 6}}>
       {(['daV2Small', 'da3'] as const).map(model => <Pressable key={model} disabled={working || state?.lifecycle !== 'running'} onPress={() => {void changeModel(model);}} accessibilityRole="button" accessibilityState={{selected: state?.depthModel === model, disabled: working || state?.lifecycle !== 'running'}} accessibilityLabel={`切换照片深度模型 ${model}`} style={{backgroundColor: state?.depthModel === model ? '#DDFB73' : '#FFFFFFDD', padding: 8, borderRadius: 12}}><Text style={{fontSize: 10, color: '#202A24'}}>{model === 'da3' ? 'DA3' : 'DA V2'}</Text></Pressable>)}
     </View>

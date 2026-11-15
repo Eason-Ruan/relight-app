@@ -47,6 +47,30 @@ final class RuntimeIntegrationTests: XCTestCase {
             "orientationQuat": orientation], "colorMode": "rgb", "colorInputRGB": color, "intensityScale": 1]
     }
 
+    func testLookSwitchIsTransientAndDoesNotMutateDocumentDepthOrSessionVersions() async throws {
+        var events = 0
+        let registry = RelightRegistry(resourceBundle: try resources(), eventSink: { _, _ in events += 1 })
+        let opened = try await registry.openScene(["projectId": "transient-look", "mode": "ar"])
+        let runtime = try registry.runtime(sessionId: XCTUnwrap(opened["sessionId"] as? String))
+        let before = runtime.currentState(), epoch = runtime.versions.processingEpoch, eventCount = events
+        for look in ["typegpu", "classic", "typegpu"] { try runtime.setRelightLook(look) }
+        let after = runtime.currentState()
+        for key in ["stateRevision", "appliedDraftSeq", "eventSeq", "sceneEpoch", "viewportRevision"] {
+            XCTAssertEqual(after[key] as? UInt64, before[key] as? UInt64, key)
+        }
+        XCTAssertEqual(runtime.versions.processingEpoch, epoch, "Appearance cannot invalidate in-flight depth")
+        XCTAssertEqual(events, eventCount, "Appearance does not publish a document mutation")
+        XCTAssertNil(after["look"]); XCTAssertNil(after["relightLook"])
+        XCTAssertThrowsError(try runtime.setRelightLook("unknown")) {
+            XCTAssertEqual(($0 as? RelightError)?.code, "UNSUPPORTED_RELIGHT_LOOK")
+        }
+        await registry.closeAll()
+        XCTAssertThrowsError(try runtime.setRelightLook("classic")) {
+            XCTAssertEqual(($0 as? RelightError)?.code, "SESSION_CLOSED")
+        }
+        XCTAssertEqual(RenderState().look, .classic)
+    }
+
     func testInstalledBundleInitializesMetalLoadsDefaultV2AndReadiesPreviewWithoutCamera() async throws {
         let bundle = try resources()
         XCTAssertEqual(try RelightResources.shaderLibraryURL(in: bundle).pathExtension, "metallib")

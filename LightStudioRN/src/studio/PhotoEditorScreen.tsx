@@ -48,6 +48,9 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
   const [headId, setHeadId] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
   const [viewMode, setViewMode] = useState<ViewMode>('effect');
+  const [lookSelection, setLookSelection] = useState<{source: string; value: 'classic' | 'typegpu'} | null>(null);
+  const lookSource = `${id}:${sourceAssetId}`;
+  const relightLook = lookSelection?.source === lookSource ? lookSelection.value : 'classic';
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -209,9 +212,17 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
           </Pressable>)}
       </View>
 
+      <View testID="photo-product-relight-look-selector" style={{marginHorizontal: 16, marginBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 6}}>
+        <Text style={{color: muted, fontSize: 10}}>同组灯光</Text>
+        {([['classic', '经典'], ['typegpu', 'TypeGPU']] as const).map(([look, label]) =>
+          <Pressable key={look} accessibilityRole="button" accessibilityState={{selected: relightLook === look}} onPress={() => setLookSelection({source: lookSource, value: look})} style={{paddingVertical: 6, paddingHorizontal: 12, borderRadius: 14, backgroundColor: relightLook === look ? ink : surface}}>
+            <Text style={{color: relightLook === look ? surface : ink, fontSize: 11}}>{label}</Text>
+          </Pressable>)}
+      </View>
+
       <View style={{flex: 1, minHeight: 250, marginHorizontal: 16, borderRadius: 19, overflow: 'hidden'}}>
         {focused ? <PhotoRelightPreview ref={preview} workspaceId={localStore.workspace.workspaceId} projectId={id} sourceAssetId={sourceAssetId} sourceUri={uri} lights={lights}
-          activeLightId={selectedId} interactionMode={saving ? 'none' : interactionMode} renderMode={viewMode === 'original' ? 'camera' : 'relight'}
+          activeLightId={selectedId} interactionMode={saving ? 'none' : interactionMode} renderMode={viewMode === 'original' ? 'camera' : 'relight'} relightLook={relightLook}
           onReadyChange={setPreviewReady} onLightsChange={value => {setLights(value); setDirty(true);}} /> : <View style={{flex: 1, backgroundColor: '#171D20'}} />}
         {viewMode !== 'original' ? <View style={{position: 'absolute', right: 12, top: 52, backgroundColor: '#F6F8F0F2', borderRadius: 21, padding: 5, alignItems: 'center', gap: 4}}>
           {(['area', 'point', 'spot'] as const).map(kind => <Pressable key={kind} onPress={() => addLight(kind)} accessibilityLabel={'添加' + kindLabel[kind]} style={{width: 32, height: 32, borderRadius: 16, backgroundColor: selected?.kind === kind ? lime : '#E8EDE3', alignItems: 'center', justifyContent: 'center'}}><Ionicons name={kindIcon[kind]} size={17} color={ink} /></Pressable>)}

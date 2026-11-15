@@ -5,6 +5,10 @@ Selected Swift algorithms, tests and DA3 conversion/validation tools derive from
 baseline commit `e8ccdaa7`. This repository starts a new Git history. The source
 repository's MIT license is preserved in [LICENSE](LICENSE).
 
+The optional TypeGPU lighting look adapts the screen-space lighting algorithms
+from the same revision's [monocular light injection example](https://github.com/Eason-Ruan/TypeGPU-relighting/blob/e8ccdaa7/apps/typegpu-docs/src/examples/image-processing/monocular-light-injection/shaders.ts)
+to the native Metal renderer.
+
 The default Depth Anything V2 Small model uses Apple's published Float16 Core ML
 package. The [model manifest](modules/spatial-relight/ios/Resources/Models/DepthAnythingV2SmallF16.manifest.json)
 records the source revision and verified file hashes. The app bundles the

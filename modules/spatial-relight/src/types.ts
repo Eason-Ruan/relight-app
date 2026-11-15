@@ -1,4 +1,6 @@
 export type DepthModel = 'daV2Small' | 'da3';
+/** Transient preview appearance; never part of light drafts or persisted scenes. */
+export type RelightLook = 'classic' | 'typegpu';
 export type RenderMode = 'camera' | 'relight' | 'depth' | 'normals';
 export type InteractionMode = 'calibrate' | 'light' | 'aim' | 'none';
 export type LightKind = 'point' | 'area' | 'spot';

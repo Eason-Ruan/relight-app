@@ -13,6 +13,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
     private let meshPipeline: MTLRenderPipelineState
     private let compositePipeline: MTLRenderPipelineState
     private let preprocessPipeline: MTLComputePipelineState
+    private let lookPipeline: MTLComputePipelineState
     private let coveragePipeline: MTLComputePipelineState
     private let depthState: MTLDepthStencilState
     private let textureCache: CVMetalTextureCache
@@ -26,6 +27,9 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
     private var previousPresentedTime: TimeInterval?
     private var positionTexture: MTLTexture?
     private var normalTexture: MTLTexture?
+    private var lookSurfaceTexture: MTLTexture?
+    private var lookDiffuseTexture: MTLTexture?
+    private var lookSpecularTexture: MTLTexture?
     private var depthTexture: MTLTexture?
     private var vertexBuffer: MTLBuffer?
     private var indexBuffer: MTLBuffer?
@@ -69,11 +73,13 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         composite.colorAttachments[0].pixelFormat = .bgra8Unorm
         compositePipeline = try device.makeRenderPipelineState(descriptor: composite)
         guard let preprocess = library.makeFunction(name: "relightPrepareCamera"),
-              let coverage = library.makeFunction(name: "relightCountCoverage") else {
+              let coverage = library.makeFunction(name: "relightCountCoverage"),
+              let look = library.makeFunction(name: "relightTypeGPULook") else {
             throw RenderError.unavailable
         }
         preprocessPipeline = try device.makeComputePipelineState(function: preprocess)
         coveragePipeline = try device.makeComputePipelineState(function: coverage)
+        lookPipeline = try device.makeComputePipelineState(function: look)
         let depth = MTLDepthStencilDescriptor()
         depth.depthCompareFunction = .less
         depth.isDepthWriteEnabled = true
@@ -194,6 +200,9 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         indexBuffer = nil
         positionTexture = nil
         normalTexture = nil
+        lookSurfaceTexture = nil
+        lookDiffuseTexture = nil
+        lookSpecularTexture = nil
         depthTexture = nil
     }
 
@@ -258,9 +267,11 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
             let encoding = profiler.begin(.renderEncoding, frame: frame.geometry)
             defer { profiler.end(encoding) }
             command.label = "Relight preview"
-            try resizeGBuffer(width: drawable.texture.width, height: drawable.texture.height)
+            try resizeGBuffer(width: drawable.texture.width, height: drawable.texture.height,
+                              needsLook: state.look == .typegpu && (state.mode == .relight || state.mode == .normals))
             guard let positions = positionTexture, let normals = normalTexture,
-                  let depths = depthTexture else { throw RenderError.unavailable }
+                  let depths = depthTexture, let lookSurface = lookSurfaceTexture,
+                  let lookDiffuse = lookDiffuseTexture, let lookSpecular = lookSpecularTexture else { throw RenderError.unavailable }
             let camera = try cameraTextures(frame.image)
             var uniforms = try makeUniforms(frame: frame, state: state, age: age)
             let usable = uniforms.options.x > 0
@@ -294,6 +305,22 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
                                               indexBufferOffset: 0)
             }
             surface.endEncoding()
+
+            if state.look == .typegpu && usable &&
+                (state.mode == .normals || (state.mode == .relight && uniforms.options.z > 0)) {
+                guard let look = command.makeComputeCommandEncoder() else { throw RenderError.unavailable }
+                look.label = "TypeGPU half-resolution relief, contact AO and projected shadows"
+                look.setComputePipelineState(lookPipeline)
+                look.setTexture(positions, index: 0)
+                look.setTexture(normals, index: 1)
+                look.setTexture(lookSurface, index: 2)
+                look.setTexture(lookDiffuse, index: 3)
+                look.setTexture(lookSpecular, index: 4)
+                look.setBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 0)
+                lights.withUnsafeBytes { look.setBytes($0.baseAddress!, length: $0.count, index: 1) }
+                dispatch(look, pipeline: lookPipeline, width: lookSurface.width, height: lookSurface.height)
+                look.endEncoding()
+            }
 
             let counter = takeCounter()
             guard let counter else { throw RenderError.busy }
@@ -332,6 +359,9 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
             composite.setFragmentTexture(camera.cbcr, index: 1)
             composite.setFragmentTexture(positions, index: 2)
             composite.setFragmentTexture(normals, index: 3)
+            composite.setFragmentTexture(lookSurface, index: 4)
+            composite.setFragmentTexture(lookDiffuse, index: 5)
+            composite.setFragmentTexture(lookSpecular, index: 6)
             composite.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             composite.endEncoding()
             // Matches the shader's center-sampled [0.2, 0.8) ROI, excluding preview borders.
@@ -640,7 +670,9 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
                              options: SIMD4(enabled ? freshness : 0,
                                 Float(state.mode == .calibration ? RenderMode.camera.rawValue : state.mode.rawValue),
                                 Float(state.lightingEnabled ? min(8, state.lights.filter { $0.enabled && $0.intensity > 0 }.count) : 0),
-                                frame.imageMode ? 1 : 0))
+                                frame.imageMode ? 1 : 0),
+                             worldToCamera: simd_inverse(frame.geometry.cameraToWorld),
+                             look: SIMD4(state.look == .typegpu ? 1 : 0, 0, 0, 0))
     }
 
     private func updateMesh(_ snapshot: DepthSnapshot) throws {
@@ -664,9 +696,9 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         meshKey = key
     }
 
-    private func resizeGBuffer(width: Int, height: Int) throws {
-        guard positionTexture?.width != width || positionTexture?.height != height else { return }
-        func texture(_ format: MTLPixelFormat, usage: MTLTextureUsage) throws -> MTLTexture {
+    private func resizeGBuffer(width: Int, height: Int, needsLook: Bool) throws {
+        func texture(_ format: MTLPixelFormat, width: Int, height: Int,
+                     usage: MTLTextureUsage) throws -> MTLTexture {
             let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width,
                                                                  height: height, mipmapped: false)
             desc.storageMode = .private
@@ -674,9 +706,21 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
             guard let result = device.makeTexture(descriptor: desc) else { throw RenderError.unavailable }
             return result
         }
-        positionTexture = try texture(.rgba16Float, usage: [.renderTarget, .shaderRead])
-        normalTexture = try texture(.rgba16Float, usage: [.renderTarget, .shaderRead])
-        depthTexture = try texture(.depth32Float, usage: [.renderTarget])
+        // Classic binds legal 1x1 placeholders; full effects allocate on first use.
+        let lookWidth = needsLook ? (width + 1) / 2 : 1
+        let lookHeight = needsLook ? (height + 1) / 2 : 1
+        if lookSurfaceTexture == nil || (needsLook &&
+            (lookSurfaceTexture?.width != lookWidth || lookSurfaceTexture?.height != lookHeight)) {
+            let surface = try texture(.rgba16Float, width: lookWidth, height: lookHeight, usage: [.shaderRead, .shaderWrite])
+            let diffuse = try texture(.rgba16Float, width: lookWidth, height: lookHeight, usage: [.shaderRead, .shaderWrite])
+            let specular = try texture(.rgba16Float, width: lookWidth, height: lookHeight, usage: [.shaderRead, .shaderWrite])
+            lookSurfaceTexture = surface; lookDiffuseTexture = diffuse; lookSpecularTexture = specular
+        }
+        guard positionTexture?.width != width || positionTexture?.height != height else { return }
+        let positions = try texture(.rgba16Float, width: width, height: height, usage: [.renderTarget, .shaderRead])
+        let normals = try texture(.rgba16Float, width: width, height: height, usage: [.renderTarget, .shaderRead])
+        let depth = try texture(.depth32Float, width: width, height: height, usage: [.renderTarget])
+        positionTexture = positions; normalTexture = normals; depthTexture = depth
     }
 
     private func cameraTextures(_ image: CVPixelBuffer) throws -> CameraTextures {
@@ -908,6 +952,8 @@ private struct FrameUniforms {
     var lightPosition: SIMD4<Float>
     var lightColorIntensity: SIMD4<Float>
     var options: SIMD4<Float> // freshness, RenderMode, enabled light count, image mode
+    var worldToCamera: simd_float4x4
+    var look: SIMD4<Float> // TypeGPU enabled, reserved
 }
 
 private struct LightUniforms {

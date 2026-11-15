@@ -3,7 +3,7 @@ import { AppState, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, us
 import Slider from '@react-native-community/slider';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SpatialRelightView } from '../../../modules/spatial-relight';
-import type { DepthModel, LightKind, RenderMode } from '../../../modules/spatial-relight/src/types';
+import type { DepthModel, LightKind, RelightLook, RenderMode } from '../../../modules/spatial-relight/src/types';
 import {lightAngles, lightQuaternion} from '../../shared/lightOrientation';
 import {linearRGBToHex} from '../../shared/color';
 import type { EditorViewModel } from './EditorViewModel';
@@ -38,6 +38,9 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
   const insets = useSafeAreaInsets();
   const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const landscape = width > height;
+  const [lookSelection, setLookSelection] = useState<{sessionId: string; look: RelightLook} | null>(null);
+  const relightLook = lookSelection && lookSelection.sessionId === state.session?.sessionId ? lookSelection.look : 'classic';
+  const setRelightLook = (look: RelightLook) => { if (state.session) setLookSelection({sessionId: state.session.sessionId, look}); };
   const [panel, setPanel] = useState<'放置' | '灯光' | '对比' | '存档' | '校准'>('放置');
   useEffect(() => {
     return viewModel.connect();
@@ -76,7 +79,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
       <View style={[styles.previewColumn, { width: previewWidth }]}>
         <View pointerEvents={(panel === '放置' || panel === '校准') && session?.lifecycle === 'running' && !state.busy && session.appliedDraftSeq >= state.draftSeq ? 'auto' : 'none'} style={[styles.preview, { width: previewWidth, aspectRatio: landscape ? 4 / 3 : 3 / 4 }]}>
           {session ? <SpatialRelightView
-            key={session.sessionId} testID="spatial-relight-preview" sessionId={session.sessionId} renderMode={panel === '校准' ? sensorDepth ? 'depth' : 'calibration' : state.renderMode} interactionMode={previewMode}
+            key={session.sessionId} relightLook={relightLook} testID="spatial-relight-preview" sessionId={session.sessionId} renderMode={panel === '校准' ? sensorDepth ? 'depth' : 'calibration' : state.renderMode} interactionMode={previewMode}
             activeLightId={placing ? state.placement?.lightId : state.selectedLightId} placementKind={placing ? state.placement?.kind : undefined}
             style={StyleSheet.absoluteFill}
             onPreviewReady={(event) => viewModel.previewReady(event.nativeEvent.sessionId, event.nativeEvent.viewportRevision)}
@@ -100,6 +103,12 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
           {!sensorDepth && <Button label="恢复自动选面" disabled={!canManage} onPress={() => {void viewModel.resumeAutomaticCalibration();}} />}
         </View>}
         {panel === '对比' && <View style={styles.card}>
+        <Text style={styles.sectionTitle}>补光外观 · 同一组灯光</Text>
+        <View testID="relight-look-selector" style={styles.row}>
+          <Button label="经典" selected={relightLook === 'classic'} disabled={!session} onPress={() => setRelightLook('classic')} />
+          <Button label="TypeGPU" selected={relightLook === 'typegpu'} disabled={!session} onPress={() => setRelightLook('typegpu')} />
+        </View>
+        <Text style={styles.helper}>切换外观后选择补光或法线查看差异；阴影仅来自当前画面内可见几何。</Text>
         {showCalibrationPanel && state.metrics && <Text style={styles.status}>
           {state.metrics.fps.toFixed(1)} FPS　GPU {state.metrics.gpuMilliseconds.toFixed(1)} ms　推理 {state.metrics.inferenceMilliseconds?.toFixed(1) ?? '—'} ms　覆盖 {Math.round(state.metrics.coverage * 100)}%
           {'\n'}有效预测 {state.metrics.successfulPredictionCount ?? 0} 次 · 首次可用 {state.metrics.firstDepthReadyMilliseconds?.toFixed(0) ?? '—'} ms · 换面 {state.metrics.lastRegionSwitchMilliseconds?.toFixed(0) ?? '—'} ms{'\n'}P95 帧间隔 {state.metrics.p95FrameMilliseconds?.toFixed(1) ?? '—'} ms　温控 {state.metrics.thermalState ?? '—'}

@@ -269,6 +269,14 @@ final class RelightRuntime {
         }
         return currentState()
     }
+    func setRelightLook(_ value: String) throws {
+        guard !versions.closed else { throw RelightError(code: "SESSION_CLOSED", message: "This scene is closed.") }
+        guard let look = RelightLook(rawValue: value) else {
+            throw RelightError(code: "UNSUPPORTED_RELIGHT_LOOK", message: "Unknown relight look: \(value)")
+        }
+        // No event(), revision, inference invalidation, light/anchor mutation or archive write.
+        exchange.update { $0.look = look }
+    }
     func setRenderMode(_ mode: String) throws {
         guard !versions.closed else { throw RelightError(code: "SESSION_CLOSED", message: "This scene is closed.") }
         let selected: RenderMode

@@ -2,6 +2,8 @@
 // xcrun swiftc modules/spatial-relight/ios/Rendering/CameraModelMapping.swift \
 //   tools/validate_renderer.swift -o /tmp/validate-relight-renderer
 // /tmp/validate-relight-renderer [absolute/path/to/RelightShaders.metal] [--mapping-only]
+// Classic checks bind the same legal 1x1 look placeholders as the production renderer.
+// TypeGPU metric lighting/occlusion fixtures live in TypeGPULookTests.swift.
 // GPU checks require access to a Metal device. No AR session or model weights are needed.
 import Foundation
 import CoreGraphics
@@ -9,7 +11,7 @@ import Metal
 import simd
 
 struct ColorUniforms { var red: SIMD4<Float>; var green: SIMD4<Float>; var blue: SIMD4<Float>; var sourceToSRGB: simd_float3x3; var transfer: SIMD4<Float> }
-struct FrameUniforms { var viewProjection: simd_float4x4; var cameraPosition: SIMD4<Float>; var displayToImage: simd_float3x3; var color: ColorUniforms; var lightPosition: SIMD4<Float>; var lightColorIntensity: SIMD4<Float>; var options: SIMD4<Float> }
+struct FrameUniforms { var viewProjection: simd_float4x4; var cameraPosition: SIMD4<Float>; var displayToImage: simd_float3x3; var color: ColorUniforms; var lightPosition: SIMD4<Float>; var lightColorIntensity: SIMD4<Float>; var options: SIMD4<Float>; var worldToCamera = matrix_identity_float4x4; var look = SIMD4<Float>.zero }
 struct LightUniforms {
     var position: SIMD4<Float>
     var colorIntensity: SIMD4<Float>
@@ -83,7 +85,7 @@ func bytes(_ texture: MTLTexture) -> [UInt8] { var result = [UInt8](repeating: 0
 func finish(_ command: MTLCommandBuffer) { command.commit(); command.waitUntilCompleted(); require(command.status == .completed, "GPU command completed") }
 let ys: Float = 1; let rc: Float = 1.5748; let bc: Float = 1.8556; let gb: Float = -0.187324; let gr: Float = -0.468124; let c: Float = 128 / 255
 let color = ColorUniforms(red: SIMD4(ys, 0, rc, -rc*c), green: SIMD4(ys, gb, gr, -(gb+gr)*c), blue: SIMD4(ys,bc,0,-bc*c), sourceToSRGB: matrix_identity_float3x3, transfer: .zero)
-require(MemoryLayout<ColorUniforms>.stride == 112 && MemoryLayout<FrameUniforms>.stride == 288 && MemoryLayout<PreprocessUniforms>.stride == 192, "Swift and Metal uniform strides")
+require(MemoryLayout<ColorUniforms>.stride == 112 && MemoryLayout<FrameUniforms>.stride == 368 && MemoryLayout<PreprocessUniforms>.stride == 192, "Swift and Metal uniform strides")
 require(MemoryLayout<LightUniforms>.stride == 96, "six float4 light buffer stride is 96 bytes")
 let y = texture(.r8Unorm, 4, 4), cbcr = texture(.rg8Unorm, 2, 2)
 fill(y, [UInt8](repeating: 100, count: 16), row: 4)
@@ -113,6 +115,8 @@ require(coverage(1) == 36, "central 60% ROI GPU coverage counts 36 of 100")
 require(coverage(0) == 0, "disabled relighting cannot count as coverage")
 let descriptor = MTLRenderPipelineDescriptor(); descriptor.vertexFunction = library.makeFunction(name:"relightFullscreenVertex"); descriptor.fragmentFunction = library.makeFunction(name:"relightCompositeFragment"); descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
 let compositePipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+let lookPlaceholder = texture(.rgba32Float, 1, 1)
+floats(lookPlaceholder, [0, 0, 0, 0])
 func renderScene(_ mode: Float = 1, lights: [LightUniforms] = [], freshness: Float = 1,
                  surface: SIMD4<Float> = SIMD4(0,0,-1,1), normal: SIMD3<Float> = SIMD3(0,0,1),
                  image: MTLTexture? = nil, fit: simd_float3x3 = matrix_identity_float3x3) -> [UInt8] {
@@ -125,7 +129,7 @@ func renderScene(_ mode: Float = 1, lights: [LightUniforms] = [], freshness: Flo
     let storage = lights.isEmpty ? [LightUniforms.zero] : lights
     let lightBuffer = storage.withUnsafeBytes { device.makeBuffer(bytes:$0.baseAddress!,length:$0.count,options:.storageModeShared)! }
     let command=queue.makeCommandBuffer()!,encoder=command.makeRenderCommandEncoder(descriptor:pass)!
-    encoder.setRenderPipelineState(compositePipeline);encoder.setFragmentBytes(&uniforms,length:MemoryLayout<FrameUniforms>.stride,index:0);encoder.setFragmentBuffer(lightBuffer,offset:0,index:1);encoder.setFragmentTexture(image ?? y,index:0);encoder.setFragmentTexture(image ?? cbcr,index:1);encoder.setFragmentTexture(positions,index:2);encoder.setFragmentTexture(normals,index:3);encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3);encoder.endEncoding();finish(command);return bytes(output)
+    encoder.setRenderPipelineState(compositePipeline);encoder.setFragmentBytes(&uniforms,length:MemoryLayout<FrameUniforms>.stride,index:0);encoder.setFragmentBuffer(lightBuffer,offset:0,index:1);encoder.setFragmentTexture(image ?? y,index:0);encoder.setFragmentTexture(image ?? cbcr,index:1);encoder.setFragmentTexture(positions,index:2);encoder.setFragmentTexture(normals,index:3);encoder.setFragmentTexture(lookPlaceholder,index:4);encoder.setFragmentTexture(lookPlaceholder,index:5);encoder.setFragmentTexture(lookPlaceholder,index:6);encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3);encoder.endEncoding();finish(command);return bytes(output)
 }
 func render(_ mode: Float, intensity: Float, freshness: Float = 1) -> [UInt8] {
     renderScene(mode, lights:[.lamp(intensity:intensity)], freshness:freshness)

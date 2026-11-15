@@ -130,6 +130,9 @@ public final class SpatialRelightModule: Module {
                     catch { view.report(error) }
                 }
             }
+            Prop("relightLook") { (view: SpatialRelightView, look: String?) in
+                MainActor.assumeIsolated { view.setRelightLook(look ?? "classic") }
+            }
             Prop("renderMode") { (view: SpatialRelightView, mode: String) in
                 MainActor.assumeIsolated { view.setRenderMode(mode) }
             }

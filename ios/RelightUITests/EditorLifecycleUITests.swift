@@ -38,7 +38,23 @@ final class EditorLifecycleUITests: XCTestCase {
             for _ in 0..<7 where !element.isHittable {scrollControls(up: true)}
             XCTAssertTrue(element.isHittable, element.debugDescription)
         }
-        for name in ["＋矩形面光", "＋点光", "＋聚光"] {app.buttons[name].tap()}
+        app.buttons["＋矩形面光"].tap()
+        let singleLight = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "1 / 8 启用")).firstMatch
+        let saveEnabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.buttons["保存"].isEnabled && singleLight.exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [saveEnabled], timeout: 120), .completed)
+        XCTAssertTrue(app.buttons["经典"].isSelected)
+        for look in ["经典", "TypeGPU", "经典"] {
+            app.buttons[look].tap()
+            XCTAssertTrue(app.buttons[look].isSelected)
+            XCTAssertTrue(singleLight.exists)
+            let image = XCTAttachment(screenshot: preview.screenshot())
+            image.name = "photo-single-area-\(look)"
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        for name in ["＋点光", "＋聚光"] {app.buttons[name].tap()}
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "3 / 8 启用")).firstMatch.exists)
         app.buttons["1 · 矩形面光"].tap()
         let initialShot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); initialShot.name = "photo-demo-three-lights"; initialShot.lifetime = .keepAlways; add(initialShot)
@@ -77,7 +93,8 @@ final class EditorLifecycleUITests: XCTestCase {
             let frame = preview.frame
             return frame.width > 0 && frame.height > 0 && (landscape ? frame.width > frame.height : frame.height > frame.width)
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [laidOut], timeout: 15), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [laidOut], timeout: 15), .completed,
+                       "Expected landscape=\(landscape), app=\(app.frame), preview=\(preview.frame)")
     }
 
     private func assertControlsFitHorizontally(_ app: XCUIApplication) {
@@ -91,6 +108,7 @@ final class EditorLifecycleUITests: XCTestCase {
 
     func testRepeatedEditorEntryExitAndRotationOnSimulator() throws {
         continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launch()
         let open = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "打开演示")).firstMatch
@@ -111,6 +129,9 @@ final class EditorLifecycleUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts["本机保存"].exists)
             app.buttons["对比"].tap()
             XCTAssertTrue(app.staticTexts["深度来源：就绪"].waitForExistence(timeout: 60))
+            XCTAssertTrue(app.buttons["经典"].isSelected)
+            app.buttons["TypeGPU"].tap()
+            XCTAssertTrue(app.buttons["TypeGPU"].isSelected)
             XCTAssertTrue(app.buttons["设备默认"].isSelected, "Every reopened editor starts with device default selection")
             XCTAssertFalse(app.buttons["DA V2 Small"].isSelected)
             XCTAssertTrue(app.staticTexts["当前来源：DA V2 Small · 518×392"].exists, "Simulator default source remains DA V2")
@@ -144,6 +165,7 @@ final class EditorLifecycleUITests: XCTestCase {
             waitForPreview(app, landscape: false)
             app.buttons["补光"].tap()
             XCTAssertTrue(app.buttons["补光"].isSelected)
+            XCTAssertTrue(app.buttons["TypeGPU"].isSelected)
             XCTAssertTrue(app.staticTexts["深度来源：就绪"].exists)
             if index == 0 {
                 let portrait = XCTAttachment(screenshot: XCUIScreen.main.screenshot())

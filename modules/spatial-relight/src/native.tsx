@@ -1,7 +1,7 @@
 import React from 'react';
 import { requireNativeModule, requireNativeViewManager } from 'expo-modules-core';
 import { View, type ViewProps } from 'react-native';
-import type { InteractionMode, LightKind, SceneMetrics, NativeError, RenderMode, SessionState, SpatialRelightAdapter, StateEvent } from './types';
+import type { InteractionMode, LightKind, SceneMetrics, NativeError, RelightLook, RenderMode, SessionState, SpatialRelightAdapter, StateEvent } from './types';
 
 type Subscription = { remove(): void };
 type NativeModule = Omit<SpatialRelightAdapter, 'subscribeState' | 'subscribeError' | 'subscribeMetrics'> & {
@@ -12,6 +12,7 @@ type NativeModule = Omit<SpatialRelightAdapter, 'subscribeState' | 'subscribeErr
 };
 export interface SpatialRelightViewProps extends ViewProps {
   sessionId: string;
+  relightLook?: RelightLook;
   renderMode: RenderMode | 'calibration';
   interactionMode: InteractionMode;
   activeLightId?: string;

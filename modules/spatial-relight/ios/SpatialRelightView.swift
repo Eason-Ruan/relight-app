@@ -11,6 +11,7 @@ public final class SpatialRelightView: ExpoView {
     private var planeCoaching: ARCoachingOverlayView?
     private var runtime: RelightRuntime?
     private var renderMode = "relight"
+    private var relightLook = "classic"
     var interactionMode = "light" { didSet { if oldValue != interactionMode {gestureGeneration &+= 1;pendingDrag=nil} } }
     var placementKind = "point"
     private var activeLightId: String?
@@ -39,6 +40,7 @@ public final class SpatialRelightView: ExpoView {
         }
         if window != nil { try next.attach(metalView) }
         try next.setRenderMode(renderMode)
+        try next.setRelightLook(relightLook)
         next.setActiveLight(activeLightId)
         updatePlaneCoaching()
         setNeedsLayout()
@@ -48,6 +50,11 @@ public final class SpatialRelightView: ExpoView {
         if activeLightId != id {gestureGeneration &+= 1;pendingDrag=nil}
         activeLightId = id
         runtime?.setActiveLight(id)
+    }
+
+    func setRelightLook(_ look: String) {
+        relightLook = look
+        do { try runtime?.setRelightLook(look) } catch { report(error) }
     }
 
     func setRenderMode(_ mode: String) {

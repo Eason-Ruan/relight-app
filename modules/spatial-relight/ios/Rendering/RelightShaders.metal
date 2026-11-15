@@ -22,6 +22,8 @@ struct FrameUniforms {
     float4 lightPosition;
     float4 lightColorIntensity;
     float4 options;
+    float4x4 worldToCamera;
+    float4 look; // TypeGPU enabled, reserved
 };
 
 // Six SIMD4 values, 96 bytes, matching Swift LightUniforms.
@@ -204,13 +206,205 @@ float3 lampContribution(constant LightUniforms &light, float3 position, float3 n
                              intensity * cone, kind == 0 ? 0.5f : softness);
 }
 
+// TypeGPU demo shaders.ts: gentlerDelta/surfaceSlope (185–199), surfaceKernel
+// (201–243), shadowFactor (283–309), Blinn/Fresnel (453–466), tonemap (380–395).
+// Here all positions/biases/ranges are world metres in AR; image mode keeps its
+// existing relative preview units. No normalized depth is substituted into AR.
+float viewDepth(float3 position, constant FrameUniforms &u) {
+    return -(u.worldToCamera * float4(position, 1)).z;
+}
+
+bool surfaceAt(texture2d<float, access::read> positions, int2 pixel, thread float3 &p) {
+    int2 size = int2(positions.get_width(), positions.get_height());
+    if (any(pixel < 0) || any(pixel >= size)) return false;
+    float4 sample = positions.read(uint2(pixel));
+    p = sample.xyz;
+    return sample.w > 0.5f && all(isfinite(p));
+}
+
+float3 gentlerTangent(float3 backward, float3 forward) {
+    float back = length(backward), front = length(forward);
+    return (backward * front + forward * back) / max(back + front, 1e-7f);
+}
+
+float3 lookNormal(texture2d<float, access::read> positions, int2 pixel,
+                  float3 center, float3 fallback, constant FrameUniforms &u) {
+    float3 left, right, up, down;
+    // Multi-pixel derivatives avoid amplifying individual mesh/half-float texels.
+    if (!surfaceAt(positions, pixel + int2(-7, 0), left) ||
+        !surfaceAt(positions, pixel + int2(7, 0), right) ||
+        !surfaceAt(positions, pixel + int2(0, -7), up) ||
+        !surfaceAt(positions, pixel + int2(0, 7), down)) return fallback;
+    float depth = viewDepth(center, u);
+    float limit = max(0.08f, depth * 0.04f);
+    if (abs(viewDepth(left, u) - depth) > limit || abs(viewDepth(right, u) - depth) > limit ||
+        abs(viewDepth(up, u) - depth) > limit || abs(viewDepth(down, u) - depth) > limit) return fallback;
+    float3 dx = gentlerTangent(center - left, right - center);
+    float3 dy = gentlerTangent(center - up, down - center);
+    float3 crossNormal = cross(dx, dy);
+    if (dot(crossNormal, crossNormal) < 1e-12f) return fallback;
+    float3 n = normalize(crossNormal);
+    float3 view = normalize(u.cameraPosition.xyz - center);
+    if (dot(n, view) < 0) n = -n;
+    // Shrink sub-noise slope energy then compress steep relief, as in the demo.
+    float3 facing = normalize(transpose(float3x3(u.worldToCamera[0].xyz,
+        u.worldToCamera[1].xyz, u.worldToCamera[2].xyz)) * float3(0, 0, 1));
+    float front = max(dot(n, facing), 0.15f);
+    float3 slope = n / front - facing;
+    float steepness = max(length(slope), 1e-7f);
+    float noise = 0.02f;
+    float shrunk = sqrt(max(0.0f, steepness * steepness - noise * noise));
+    float compressed = 2.0f * tanh(shrunk / 2.0f);
+    slope *= compressed / steepness;
+    slope *= 0.85f / (1.0f + length(slope) * 0.55f);
+    return normalize(facing + slope);
+}
+
+float contactVisibility(texture2d<float, access::read> positions, int2 pixel,
+                        float3 center, float3 normal) {
+    float occlusion = 0;
+    // 16 fixed taps; missing/outside geometry contributes no occlusion, never
+    // clamped edge geometry. Signed normal separation keeps flat planes clear.
+    for (int ring = 0; ring < 2; ++ring) {
+        int radius = ring == 0 ? 3 : 9;
+        for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) continue;
+            float3 neighbor;
+            if (!surfaceAt(positions, pixel + int2(x, y) * radius, neighbor)) continue;
+            float3 delta = neighbor - center;
+            float separation = dot(delta, normal);
+            float contact = 1.0f - saturate(length(delta) / 0.25f);
+            occlusion += saturate((separation - 0.012f) / 0.07f) * contact;
+        }
+    }
+    return 1.0f - saturate(occlusion / 16.0f);
+}
+
+float projectedShadow(texture2d<float, access::read> positions, float3 position,
+                       float3 normal, float3 source, float softness, uint steps,
+                       float jitter, constant FrameUniforms &u) {
+    float3 ray = source - position;
+    float distanceToLight = length(ray);
+    if (distanceToLight < 0.025f) return 1;
+    ray /= distanceToLight;
+    // Finite screen-space trace. Off-screen/unseen geometry remains unknown/lit.
+    float reach = min(distanceToLight, 1.8f);
+    float blocked = 0;
+    float bias = 0.012f + (1.0f - abs(dot(normal, ray))) * 0.014f;
+    float3 origin = position + normal * 0.008f;
+    for (uint step = 0; step < steps; ++step) {
+        float travel = (float(step) + 0.6f + 0.4f * jitter) / float(steps) * reach;
+        if (travel >= distanceToLight - 0.012f) break;
+        float3 probe = origin + ray * travel;
+        float4 clip = u.viewProjection * float4(probe, 1);
+        if (clip.w <= 0 || clip.z < 0 || clip.z > clip.w) continue;
+        float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+        if (any(uv < 0) || any(uv >= 1)) continue;
+        float3 sample;
+        if (!surfaceAt(positions, int2(uv * float2(positions.get_width(), positions.get_height())), sample)) continue;
+        float difference = viewDepth(probe, u) - viewDepth(sample, u);
+        // Reject unrelated foreground layers, self intersections and geometry
+        // beyond either end of the receiver-light segment.
+        float alongRay = dot(sample - origin, ray);
+        float thickness = 0.12f + 0.12f * travel;
+        if (difference > bias && difference < thickness && alongRay > bias &&
+            alongRay < distanceToLight - bias) {
+            blocked += saturate((difference - bias) / (0.035f + softness * 0.07f));
+        }
+    }
+    return 1.0f - saturate(blocked / float(steps) * 2.5f);
+}
+
+void lookPoint(float3 source, float3 tint, float intensity, float softness,
+               float3 position, float3 normal, float3 view, float shadow,
+               thread float3 &diffuse, thread float3 &specular) {
+    float3 delta = source - position;
+    float distanceSquared = max(dot(delta, delta), 0.0001f);
+    float3 direction = delta * rsqrt(distanceSquared);
+    float wrap = 0.05f + 0.4f * softness;
+    float lambert = saturate((dot(normal, direction) + wrap) / (1.0f + wrap));
+    float falloff = 1.0f / (1.0f + distanceSquared / (0.85f * 0.85f));
+    float3 halfVector = direction + view;
+    float lobe = dot(halfVector, halfVector) > 1e-8f
+        ? pow(saturate(dot(normal, normalize(halfVector))), 36.0f) : 0;
+    float fresnel = 0.06f + 0.94f * pow(1.0f - saturate(dot(normal, view)), 5.0f);
+    diffuse += tint * (lambert * lambert * falloff * intensity * shadow);
+    specular += tint * (lobe * fresnel * falloff * intensity * shadow);
+}
+
+kernel void relightTypeGPULook(texture2d<float, access::read> positions [[texture(0)]],
+                               texture2d<float, access::read> normals [[texture(1)]],
+                               texture2d<float, access::write> surfaceOut [[texture(2)]],
+                               texture2d<float, access::write> diffuseOut [[texture(3)]],
+                               texture2d<float, access::write> specularOut [[texture(4)]],
+                               constant FrameUniforms &u [[buffer(0)]],
+                               constant LightUniforms *lights [[buffer(1)]],
+                               uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= surfaceOut.get_width() || gid.y >= surfaceOut.get_height()) return;
+    int2 pixel = min(int2(gid * 2 + 1), int2(positions.get_width() - 1, positions.get_height() - 1));
+    float3 position;
+    if (!surfaceAt(positions, pixel, position)) {
+        surfaceOut.write(float4(0), gid); diffuseOut.write(float4(0), gid); specularOut.write(float4(0), gid);
+        return;
+    }
+    float3 baseNormal = normalize(normals.read(uint2(pixel)).xyz);
+    float3 normal = lookNormal(positions, pixel, position, baseNormal, u);
+    // AO uses the original geometric normal so enhanced relief cannot shadow a plane.
+    float ao = contactVisibility(positions, pixel, position, baseNormal);
+    float3 diffuse = 0, specular = 0;
+    uint count = min(8u, uint(max(0.0f, u.options.z)));
+    float jitter = fract(52.9829189f * fract(dot(float2(gid), float2(0.06711056f, 0.00583715f))));
+    float3 view = normalize(u.cameraPosition.xyz - position);
+    for (uint index = 0; index < count; ++index) {
+        constant LightUniforms &light = lights[index];
+        int kind = int(light.position.w + 0.5f);
+        uint samples = kind == 2 ? 9u : 1u;
+        // Bound shadow reads across all lights, at half resolution. Area sources
+        // retain the classic 3x3 symmetric source integration and independent visibility.
+        uint steps = max(4u, 32u / max(1u, count * samples));
+        float softness = kind == 0 ? 0.5f : saturate(light.options.x);
+        for (uint sample = 0; sample < samples; ++sample) {
+            float2 offset = float2(float(sample % 3) - 1.0f, float(sample / 3) - 1.0f);
+            float3 source = light.position.xyz;
+            if (kind == 2) source += (offset.x * light.right.xyz * light.right.w + offset.y * light.up.xyz * light.up.w) / 3.0f;
+            float intensity = max(0.0f, light.colorIntensity.w) / float(samples);
+            float3 toSurface = position - source;
+            float directionCosine = dot(light.direction.xyz, toSurface / max(length(toSurface), 1e-4f));
+            if (kind == 2) intensity *= pow(max(0.0f, directionCosine), 1.0f / (1.0f + 3.0f * softness));
+            if (kind == 1) {
+                float halfAngle = clamp(light.direction.w, 0.0436332f, 1.0471976f);
+                float outer = cos(halfAngle);
+                intensity *= smoothstep(outer, max(outer + 1e-5f, cos(halfAngle * (1.0f - 0.75f * softness))), directionCosine);
+            }
+            if (intensity <= 0) continue;
+            float visibility = mix(1.0f, projectedShadow(positions, position, baseNormal, source, softness, steps, jitter, u), 0.7f);
+            lookPoint(source, light.colorIntensity.rgb, intensity, softness, position, normal, view,
+                      visibility, diffuse, specular);
+        }
+    }
+    surfaceOut.write(float4(normal, ao), gid);
+    diffuseOut.write(float4(diffuse, viewDepth(position, u)), gid);
+    specularOut.write(float4(specular, 1), gid);
+}
+
+float3 typeGPUTonemap(float3 color) {
+    const float whiteSquared = 2.6f * 2.6f;
+    float luminance = max(dot(color, float3(0.2126f, 0.7152f, 0.0722f)), 0.0001f);
+    float mapped = luminance * (luminance / whiteSquared + 1.0f) / (luminance + 1.0f);
+    float3 perChannel = color * (color / whiteSquared + 1.0f) / (color + 1.0f);
+    return saturate(mix(color * (mapped / luminance), perChannel, pow(saturate(mapped), 2.0f)));
+}
+
 fragment float4 relightCompositeFragment(FullscreenVaryings input [[stage_in]],
                                          constant FrameUniforms &uniforms [[buffer(0)]],
                                          constant LightUniforms *lights [[buffer(1)]],
                                          texture2d<float> yTexture [[texture(0)]],
                                          texture2d<float> cbcrTexture [[texture(1)]],
                                          texture2d<float, access::read> positions [[texture(2)]],
-                                         texture2d<float, access::read> normals [[texture(3)]]) {
+                                         texture2d<float, access::read> normals [[texture(3)]],
+                                         texture2d<float, access::read> lookSurface [[texture(4)]],
+                                         texture2d<float, access::read> lookDiffuse [[texture(5)]],
+                                         texture2d<float, access::read> lookSpecular [[texture(6)]]) {
     float2 cameraUV = (uniforms.displayToImage * float3(input.uv, 1)).xy;
     // Image previews are aspect fitted. Their letterbox is not stretched edge texels.
     if (uniforms.options.w > 0.5f && (any(cameraUV < 0.0f) || any(cameraUV >= 1.0f)))
@@ -230,10 +424,27 @@ fragment float4 relightCompositeFragment(FullscreenVaryings input [[stage_in]],
         return float4(ramp * freshness, 1);
     }
     float3 normal = valid ? normalize(normals.read(pixel).xyz) : float3(0, 0, 1);
-    if (mode == 3) return valid ? float4((normal * 0.5f + 0.5f) * freshness, 1) : float4(0, 0, 0, 1);
-    // Ambient remains exactly one. No enabled lights and invalid depth preserve camera bytes.
-    if (!valid) return float4(encodeSRGB(baseline), 1);
+    uint2 lookPixel = min(pixel / 2, uint2(lookSurface.get_width() - 1, lookSurface.get_height() - 1));
     uint lightCount = min(8u, uint(max(0.0f, uniforms.options.z)));
+    bool enhanced = uniforms.look.x > 0.5f && valid && (mode == 3 || (mode == 1 && lightCount > 0));
+    float4 effect = enhanced ? lookSurface.read(lookPixel) : float4(0);
+    float4 diffuse = enhanced ? lookDiffuse.read(lookPixel) : float4(0);
+    // Half-resolution effects must never cross silhouettes, holes or depth layers.
+    enhanced = enhanced && dot(effect.xyz, effect.xyz) > 0.5f &&
+        abs(diffuse.w - viewDepth(surface.xyz, uniforms)) < max(0.025f, diffuse.w * 0.015f);
+    if (enhanced) normal = effect.xyz;
+    if (mode == 3) return valid ? float4((normal * 0.5f + 0.5f) * freshness, 1) : float4(0, 0, 0, 1);
+    // Classic ambient remains one. No enabled lights and invalid depth preserve camera bytes.
+    if (!valid) return float4(encodeSRGB(baseline), 1);
+    if (enhanced && lightCount > 0) {
+        float ao = mix(1.0f, effect.w, 0.55f);
+        float3 ambient = baseline * float3(0.78f, 0.86f, 1.0f) * (0.5f * ao);
+        float3 lit = ambient + baseline * diffuse.rgb + lookSpecular.read(lookPixel).rgb * (0.22f * ao);
+        // Fade the complete look as geometry expires. Zero lamps bypass all tone/
+        // ambient changes, preserving camera colour exactly like classic mode.
+        float noise = fract(52.9829189f * fract(dot(float2(pixel), float2(0.06711056f, 0.00583715f))));
+        return float4(saturate(encodeSRGB(mix(baseline, typeGPUTonemap(lit), freshness)) + (noise - 0.5f) / 255.0f * freshness), 1);
+    }
     float3 illumination = float3(0);
     for (uint i = 0; i < lightCount; ++i)
         illumination += lampContribution(lights[i], surface.xyz, normal);

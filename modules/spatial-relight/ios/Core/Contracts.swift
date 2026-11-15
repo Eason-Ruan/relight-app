@@ -119,6 +119,9 @@ struct LightState: Codable, Sendable {
     var worldPosition: SIMD3<Float> { basePosition + SIMD3(0, height, 0) }
 }
 
+/// Appearance belongs to the active native session, never a scene/light revision.
+enum RelightLook: String, Sendable { case classic, typegpu }
+
 struct RenderState: @unchecked Sendable {
     var frame: FramePacket?
     var depth: DepthSnapshot?
@@ -131,6 +134,7 @@ struct RenderState: @unchecked Sendable {
         set { lights = newValue.map { [$0] } ?? [] }
     }
     var mode: RenderMode = .relight
+    var look: RelightLook = .classic
     var epoch: UInt64 = 0
     var lightingEnabled = true
     var depthRevision: UInt64 = 0
