@@ -66,7 +66,9 @@ if len(sys.argv) not in [2, 3]:
     raise SystemExit(__doc__)
 oracle = Path(sys.argv[1])
 native = Path(sys.argv[2]) if len(sys.argv) == 3 else None
-result = {'scope': 'actual iOS WebGPU versus Mac Chrome WebGPU' if native else 'same Mac Chrome WebGPU, upstream versus transplanted source',
+native_platform = ('iOS simulator on Mac' if '/CoreSimulator/' in str(native.resolve()) else 'iOS native export; device/simulator identity requires provenance') if native else None
+result = {'scope': f'{native_platform} WebGPU versus Mac Chrome WebGPU' if native else 'same Mac Chrome WebGPU, upstream versus transplanted source',
+          'nativePlatform': native_platform,
           'crossGPUFloatTolerance': None, 'models': []}
 for name in ['small', 'base']:
     reference = oracle / f'upstream-{name}.hwc4-f32'
