@@ -18,14 +18,14 @@ describe('migration 1 to 2 and durable outbox',()=>{
     c.raw.prepare('INSERT INTO projects(project_id,workspace_id,name,sync_mode,created_at,updated_at) VALUES(?,?,?,?,?,?)').run('project','guest','Old','cloud',now,now);
     c.raw.prepare('INSERT INTO sync_operations(op_id,workspace_id,project_id,kind,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run('old-op','guest','project','upsert','pending',now,now);
     const store=await LocalStore.open({db:c.db,files:new NodeFiles(join(root,'files')),id:nodeId});
-    expect(c.raw.prepare('PRAGMA user_version').get()!.user_version).toBe(4);
+    expect(c.raw.prepare('PRAGMA user_version').get()!.user_version).toBe(5);
     expect((await store.projects.get('project')).name).toBe('Old');
     const pending=await store.syncQueue.claim();expect(pending?.operation.opId).toBe('old-op');
     expect(pending?.request.document.project.name).toBe('Old');
     expect(()=>c.raw.prepare("UPDATE sync_operations SET payload_json='{}' WHERE op_id='old-op'").run()).toThrow(/IMMUTABLE/);
     expect(()=>c.raw.prepare("UPDATE sync_operations SET request_json='{}' WHERE op_id='old-op'").run()).toThrow(/IMMUTABLE/);
-    await expect(migrate(c.db,[{version:1,sql:''},{version:2,sql:''},{version:3,sql:''},{version:4,sql:''},{version:5,sql:'CREATE TABLE partial(id);INVALID SQL;'}])).rejects.toThrow();
-    expect(c.raw.prepare('PRAGMA user_version').get()!.user_version).toBe(4);
+    await expect(migrate(c.db,[{version:1,sql:''},{version:2,sql:''},{version:3,sql:''},{version:4,sql:''},{version:5,sql:''},{version:6,sql:'CREATE TABLE partial(id);INVALID SQL;'}])).rejects.toThrow();
+    expect(c.raw.prepare('PRAGMA user_version').get()!.user_version).toBe(5);
     expect(c.raw.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='partial'").get()!.n).toBe(0);
   });
   it('does not let a second worker claim an active lease or bypass a failed predecessor',async()=>{

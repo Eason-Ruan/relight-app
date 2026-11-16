@@ -11,7 +11,7 @@ type RGB = readonly [number, number, number];
 type LightKind = 'area' | 'point' | 'spot';
 type LightDraft = PhotoLight;
 type Panel = 'add' | 'presets' | 'adjust' | 'manage' | 'groups' | 'groupDetail' | 'saveGroup' | 'position' | 'color' | 'area' | 'draft' | 'complete' | 'exit' | null;
-type ViewMode = 'original' | 'effect' | 'reference';
+type ViewMode = 'original' | 'effect';
 
 const ink = '#202A24';
 const paper = '#F4F5EF';
@@ -48,9 +48,15 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
   const [headId, setHeadId] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
   const [viewMode, setViewMode] = useState<ViewMode>('effect');
-  const [lookSelection, setLookSelection] = useState<{source: string; value: 'classic' | 'typegpu'} | null>(null);
-  const lookSource = `${id}:${sourceAssetId}`;
-  const relightLook = lookSelection?.source === lookSource ? lookSelection.value : 'classic';
+  const [ambientExposure, setAmbientExposure] = useState(0.50);
+  const exposureRef = useRef(0.50);
+  const [savedExposure, setSavedExposure] = useState(0.50);
+  const [showBulbs, setShowBulbs] = useState(false);
+  function updateExposure(value: number) {
+    const next = Math.round(clamp(value, 0, 1.20) * 20) / 20;
+    exposureRef.current = next; setAmbientExposure(next); setDirty(true); setNotice('');
+    preview.current?.previewExposure(next);
+  }
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -79,6 +85,8 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
         setLights(loaded);
         if (loaded.filter(light => light.enabled !== false).length > 8) setPanel('manage');
         setSavedLights(loaded);
+        const exposure = revision?.ambientExposure ?? 0.50;
+        exposureRef.current = exposure; setAmbientExposure(exposure); setSavedExposure(exposure);
         setSelectedId(loaded[0]?.id ?? null);
         setHeadId(project.headRevisionId ?? null);
         setDirty(Boolean(revisionId && revisionId !== project.headRevisionId));
@@ -130,12 +138,14 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
       const project = await localStore.projects.get(id);
       if ((project.headRevisionId ?? null) !== headId) throw new Error('项目已在其他位置更新，请返回项目列表后重新打开。');
       if (!preview.current) throw new Error('照片预览尚未准备好');
-      const snapshot = await preview.current.capture();
+      const snapshot = await preview.current.capture(exposureRef.current);
       const nextId = await localStore.projects.commitRevision(id, headId, snapshot);
       const capturedLights = photoLightsFromSnapshot(snapshot.lights);
       setLights(capturedLights);
       setHeadId(nextId);
       setSavedLights(capturedLights);
+      const exposure = snapshot.ambientExposure ?? 0.50;
+      exposureRef.current = exposure; setAmbientExposure(exposure); setSavedExposure(exposure);
       setDirty(false);
       setPanel(null);
       setNotice('已保存到本机项目');
@@ -206,30 +216,31 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
       </View>
 
       <View style={{ marginHorizontal: 16, marginBottom: 10, height: 35, backgroundColor: '#E8EAE5', borderRadius: 19, padding: 3, flexDirection: 'row' }}>
-        {([['original', '原片'], ['effect', '模拟光效'], ['reference', '灯位参考']] as const).map(([mode, label]) =>
+        {([['original', '原片'], ['effect', '模拟光效']] as const).map(([mode, label]) =>
           <Pressable key={mode} onPress={() => setViewMode(mode)} accessibilityRole="tab" accessibilityState={{ selected: viewMode === mode }} style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: viewMode === mode ? surface : 'transparent', borderRadius: 16 }}>
             <Text style={{ color: viewMode === mode ? ink : muted, fontSize: 11, fontWeight: viewMode === mode ? '700' : '500' }}>{label}</Text>
           </Pressable>)}
       </View>
 
-      <View testID="photo-product-relight-look-selector" style={{marginHorizontal: 16, marginBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 6}}>
-        <Text style={{color: muted, fontSize: 10}}>同组灯光</Text>
-        {([['classic', '经典'], ['typegpu', 'TypeGPU']] as const).map(([look, label]) =>
-          <Pressable key={look} accessibilityRole="button" accessibilityState={{selected: relightLook === look}} onPress={() => setLookSelection({source: lookSource, value: look})} style={{paddingVertical: 6, paddingHorizontal: 12, borderRadius: 14, backgroundColor: relightLook === look ? ink : surface}}>
-            <Text style={{color: relightLook === look ? surface : ink, fontSize: 11}}>{label}</Text>
-          </Pressable>)}
+      <View testID="photo-scene-appearance" style={{marginHorizontal: 16, marginBottom: 8, gap: 5}}>
+        <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
+          <Text style={{color: ink, fontSize: 11}}>环境亮度 {ambientExposure.toFixed(2)}</Text>
+          <Pressable disabled={saving} onPress={() => {updateExposure(0.50); void preview.current?.completeExposure(0.50).catch(cause => setError(cause instanceof Error ? cause.message : String(cause)));}} accessibilityRole="button"><Text style={{color: muted, fontSize: 11}}>重置</Text></Pressable>
+          <Pressable disabled={saving} onPress={() => setShowBulbs(value => !value)} accessibilityRole="button" accessibilityState={{selected: showBulbs}}><Text style={{color: ink, fontSize: 11}}>{showBulbs ? '隐藏灯体' : '显示灯体'}</Text></Pressable>
+        </View>
+        <Slider accessibilityLabel="环境亮度" minimumValue={0} maximumValue={1.20} step={0.05} value={ambientExposure} disabled={saving || loading} onValueChange={updateExposure} onSlidingComplete={value => {updateExposure(value); void preview.current?.completeExposure(exposureRef.current).catch(cause => setError(cause instanceof Error ? cause.message : String(cause)));}} minimumTrackTintColor={ink} thumbTintColor={ink} />
       </View>
 
       <View style={{flex: 1, minHeight: 250, marginHorizontal: 16, borderRadius: 19, overflow: 'hidden'}}>
         {focused ? <PhotoRelightPreview ref={preview} workspaceId={localStore.workspace.workspaceId} projectId={id} sourceAssetId={sourceAssetId} sourceUri={uri} lights={lights}
-          activeLightId={selectedId} interactionMode={saving ? 'none' : interactionMode} renderMode={viewMode === 'original' ? 'camera' : 'relight'} relightLook={relightLook}
+          activeLightId={selectedId} interactionMode={saving ? 'none' : interactionMode} renderMode={viewMode === 'original' ? 'camera' : 'relight'} ambientExposure={ambientExposure} showBulbs={showBulbs}
           onReadyChange={setPreviewReady} onLightsChange={value => {setLights(value); setDirty(true);}} /> : <View style={{flex: 1, backgroundColor: '#171D20'}} />}
         {viewMode !== 'original' ? <View style={{position: 'absolute', right: 12, top: 52, backgroundColor: '#F6F8F0F2', borderRadius: 21, padding: 5, alignItems: 'center', gap: 4}}>
           {(['area', 'point', 'spot'] as const).map(kind => <Pressable key={kind} onPress={() => addLight(kind)} accessibilityLabel={'添加' + kindLabel[kind]} style={{width: 32, height: 32, borderRadius: 16, backgroundColor: selected?.kind === kind ? lime : '#E8EDE3', alignItems: 'center', justifyContent: 'center'}}><Ionicons name={kindIcon[kind]} size={17} color={ink} /></Pressable>)}
           <Pressable onPress={() => setPanel('manage')} style={{paddingVertical: 5}}><Text style={{color: ink, fontSize: 9}}>管理</Text></Pressable>
           {selected && selected.kind !== 'point' ? <Pressable onPress={() => setInteractionMode(mode => mode === 'aim' ? 'light' : 'aim')} accessibilityLabel="切换选点瞄准" style={{padding: 5, borderRadius: 10, backgroundColor: interactionMode === 'aim' ? lime : 'transparent'}}><Ionicons name="locate-outline" size={19} color={ink} /><Text style={{color: ink, fontSize: 9}}>瞄准</Text></Pressable> : null}
         </View> : null}
-        <View pointerEvents="none" style={{position: 'absolute', top: 50, left: 12, right: 60, backgroundColor: '#202A24B8', padding: 7, borderRadius: 9}}><Text style={{color: surface, fontSize: 10}}>{viewMode === 'original' ? '原片 · 切换补光后调整灯位' : interactionMode === 'aim' ? '点击照片上的目标，调整灯光朝向' : viewMode === 'reference' ? '灯位参考 · 拖动当前灯光移动位置' : '照片补光 · 点击或拖动调整灯位'}</Text></View>
+        <View pointerEvents="none" style={{position: 'absolute', top: 50, left: 12, right: 60, backgroundColor: '#202A24B8', padding: 7, borderRadius: 9}}><Text style={{color: surface, fontSize: 10}}>{viewMode === 'original' ? '原片 · 切换补光后调整灯位' : interactionMode === 'aim' ? '点击照片上的目标，调整灯光朝向' : '照片补光 · 点击或拖动调整灯位'}</Text></View>
       </View>
 
       <View style={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: Math.max(insets.bottom, 12) }}>
@@ -274,7 +285,7 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
             <Control label={selected.colorTemperatureK === undefined ? '色温（当前 RGB）' : '色温'} value={selected.colorTemperatureK ?? 4500} min={2700} max={8000} display={`${Math.round(selected.colorTemperatureK ?? 4500)} K`} onChange={(colorTemperatureK) => updateLight({colorTemperatureK: Math.round(colorTemperatureK)})} />
             <Control label="前后距离 / 原图短边" value={selected.zPreview} min={0.2} max={2} display={selected.zPreview.toFixed(1)} onChange={(zPreview) => updateLight({ zPreview })} />
             <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 16 }}><View style={{flex: 1, flexDirection: 'row', alignItems: 'center', gap: 7}}><View style={{width: 19, height: 19, borderRadius: 10, borderWidth: 1, borderColor: '#CCD2C8', backgroundColor: photoLightColorHex(selected)}} /><Text style={{ color: ink, fontSize: 12 }}>灯光颜色{selected.colorTemperatureK === undefined ? ' · RGB' : ` · ${selected.colorTemperatureK} K`}</Text></View>{([warm, [1, 1, 1] as RGB, cool] as RGB[]).map((rgb, index) => <Pressable key={index} onPress={() => updateLight({ rgb, colorTemperatureK: undefined })} style={{ width: 27, height: 27, borderRadius: 14, marginLeft: 10, backgroundColor: colorHex(rgb), borderWidth: photoLightColorHex(selected) === colorHex(rgb) ? 3 : 1, borderColor: photoLightColorHex(selected) === colorHex(rgb) ? lime : '#CCD2C8' }} />)}</View>
-            <View style={{ flexDirection: 'row', gap: 8 }}><Pressable onPress={() => { setLights(savedLights); setSelectedId(savedLights[0]?.id ?? null); setDirty(false); setPanel(null); }} style={{ flex: 1, backgroundColor: surface, borderRadius: 14, padding: 13, alignItems: 'center' }}><Text style={{ color: ink }}>取消</Text></Pressable><Pressable disabled={!previewReady || saving} onPress={() => { void save(); }} style={{ flex: 2, backgroundColor: lime, borderRadius: 14, padding: 13, alignItems: 'center' }}><Text style={{ color: ink, fontWeight: '800' }}>保存更改</Text></Pressable></View>
+            <View style={{ flexDirection: 'row', gap: 8 }}><Pressable onPress={() => { setLights(savedLights); exposureRef.current = savedExposure; setAmbientExposure(savedExposure); setSelectedId(savedLights[0]?.id ?? null); setDirty(false); setPanel(null); }} style={{ flex: 1, backgroundColor: surface, borderRadius: 14, padding: 13, alignItems: 'center' }}><Text style={{ color: ink }}>取消</Text></Pressable><Pressable disabled={!previewReady || saving} onPress={() => { void save(); }} style={{ flex: 2, backgroundColor: lime, borderRadius: 14, padding: 13, alignItems: 'center' }}><Text style={{ color: ink, fontWeight: '800' }}>保存更改</Text></Pressable></View>
             <View style={{ flexDirection: 'row', justifyContent: 'space-around', marginTop: 14 }}>
               <Pressable onPress={() => setPanel('position')}><Text style={{ color: ink, fontSize: 11, fontWeight: '700' }}>灯位与朝向  →</Text></Pressable>
               <Pressable onPress={() => { setHexInput(photoLightColorHex(selected)); setPanel('color'); }}><Text style={{ color: ink, fontSize: 11, fontWeight: '700' }}>更多颜色  →</Text></Pressable>
@@ -287,7 +298,7 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
             <View>{lights.map((light, index) => <Pressable key={light.id} onPress={() => { setSelectedId(light.id); setPanel('adjust'); }} style={{ backgroundColor: surface, borderRadius: 12, padding: 12, marginBottom: 7, flexDirection: 'row', alignItems: 'center', gap: 9 }}><View style={{ backgroundColor: photoLightColorHex(light), width: 33, height: 33, borderRadius: 9, alignItems: 'center', justifyContent: 'center' }}><Ionicons name={kindIcon[light.kind]} size={19} color={ink} /></View><View style={{ flex: 1 }}><Text style={{ color: ink, fontWeight: '700', fontSize: 12 }}>{index === 0 ? '主光' : '辅光'} · {kindLabel[light.kind]}</Text><Text style={{ color: muted, fontSize: 10, marginTop: 2 }}>亮度 {Math.round(light.intensity * 100)}%</Text></View><Pressable onPress={(event) => {event.stopPropagation(); toggleLight(light);}} accessibilityLabel={light.enabled === false ? '启用灯光' : '关闭灯光'} style={{padding: 7}}><Ionicons name={light.enabled === false ? 'eye-off-outline' : 'eye-outline'} size={19} color={light.enabled === false ? muted : ink} /></Pressable><Pressable onPress={(event) => { event.stopPropagation(); setLights((current) => current.filter((item) => item.id !== light.id)); if (selectedId === light.id) setSelectedId(lights[index + 1]?.id ?? lights[index - 1]?.id ?? null); setDirty(true); }} accessibilityLabel="移除灯光"><Ionicons name="trash-outline" size={18} color={muted} /></Pressable></Pressable>)}</View>
             {history.length ? <>
               <Text style={{color: ink, fontSize: 12, fontWeight: '700', marginTop: 12, marginBottom: 7}}>历史版本</Text>
-              {history.slice(0, 20).map((revision, index) => <Pressable key={revision.revisionId} onPress={() => {const restored = lightFromRevision(revision); setLights(restored); setSelectedId(restored[0]?.id ?? null); setDirty(true); setPanel(restored.filter(light => light.enabled !== false).length > 8 ? 'manage' : null); setNotice('已载入历史版本，保存后会创建新版本');}} style={{padding: 10, borderRadius: 10, backgroundColor: surface, marginBottom: 5}}><Text style={{color: ink, fontSize: 11}}>{index === 0 ? '最近保存' : `版本 ${history.length - index}`} · {revision.lights.length} 盏灯 · {new Date(revision.createdAt).toLocaleString()}</Text></Pressable>)}
+              {history.slice(0, 20).map((revision, index) => <Pressable key={revision.revisionId} onPress={() => {const restored = lightFromRevision(revision); const exposure = revision.ambientExposure ?? 0.50; exposureRef.current = exposure; setAmbientExposure(exposure); setLights(restored); setSelectedId(restored[0]?.id ?? null); setDirty(true); setPanel(restored.filter(light => light.enabled !== false).length > 8 ? 'manage' : null); setNotice('已载入历史版本，保存后会创建新版本');}} style={{padding: 10, borderRadius: 10, backgroundColor: surface, marginBottom: 5}}><Text style={{color: ink, fontSize: 11}}>{index === 0 ? '最近保存' : `版本 ${history.length - index}`} · {revision.lights.length} 盏灯 · {new Date(revision.createdAt).toLocaleString()}</Text></Pressable>)}
             </> : null}
             <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
               <Pressable onPress={() => setPanel('groups')} style={{ flex: 1, backgroundColor: surface, borderRadius: 14, padding: 13, alignItems: 'center' }}><Text style={{ color: ink, fontWeight: '700', fontSize: 12 }}>选择灯光组</Text></Pressable>

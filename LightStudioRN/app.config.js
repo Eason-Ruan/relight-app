@@ -2,11 +2,14 @@ const { expo } = require('./app.json');
 
 const iosClientId = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID?.trim();
 const idMatch = iosClientId?.match(/^([A-Za-z0-9-]+)\.apps\.googleusercontent\.com$/);
+// Personal teams can sign a local-only build alongside the technical demo.
+const localBundleId = process.env.LIGHTSTUDIO_LOCAL_BUNDLE_ID?.trim();
 
 module.exports = {
   ...expo,
   ios: {
-    ...expo.ios, usesAppleSignIn: true,
+    ...expo.ios, usesAppleSignIn: !localBundleId,
+    ...(localBundleId ? {bundleIdentifier: localBundleId} : {}),
     infoPlist: {
       NSCameraUsageDescription: '用于本机 AR 空间定位和实时补光。',
       UIRequiresFullScreen: true,
@@ -19,7 +22,8 @@ module.exports = {
   },
   plugins: [
     ['expo-build-properties', { ios: { deploymentTarget: '26.0' } }],
-    'expo-apple-authentication',
+    './scripts/with-product-models.cjs',
+    ...(localBundleId ? [] : ['expo-apple-authentication']),
     'expo-secure-store',
     'expo-sqlite',
     ...expo.plugins.filter((plugin) => plugin !== '@react-native-google-signin/google-signin'),

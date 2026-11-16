@@ -6,7 +6,8 @@ import { BusinessError } from '../../core/models/errors';
 import type { SqlConnection } from './SqlDatabase';
 import { SqlDatabase } from './SqlDatabase';
 export interface Migration { version: number; sql: string }
-export const migrations: readonly Migration[] = [{ version: 1, sql: schema1 },{ version: 2, sql: schema2 },{ version: 3, sql: schema3 },{ version: 4, sql: schema4 }];
+export const migrations: readonly Migration[] = [{ version: 1, sql: schema1 },{ version: 2, sql: schema2 },{ version: 3, sql: schema3 },{ version: 4, sql: schema4 },
+  {version: 5, sql: 'ALTER TABLE lighting_revisions ADD COLUMN ambient_exposure REAL CHECK(ambient_exposure BETWEEN 0 AND 1.2);'}];
 export async function migrate(db: SqlDatabase, plan: readonly Migration[] = migrations): Promise<void> {
   await db.read(c => c.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;'));
   await db.transaction(async c => {

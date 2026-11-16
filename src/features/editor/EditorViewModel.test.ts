@@ -30,19 +30,20 @@ function harness() {
       current = state({ ...current, depthModel, modelState: 'loading', modelMessage: undefined, geometryStatus: 'stale', eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1 });
       return current;
     }),
+    setSceneAppearance: vi.fn(async (_context, appearance) => {current = state({...current, ...appearance, eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1}); return current;}),
     setReconstruction: vi.fn(async (_context, options) => {
       current=state({...current,pipeline:options.pipeline,depthModel:options.model,timing:options.timing,showBulbs:options.showBulbs,modelState:'loading',eventSeq:current.eventSeq+1});
       return current;
     }),
-    applyDraft: vi.fn(async (_context: SceneContext, seq: number, lights: LightDraft[]) => {
-      current = state({ ...current, eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1, appliedDraftSeq: seq, lights: lights.map((light) => ({ ...light, colorLinearRGB: light.colorInputRGB!, colorTransformVersion: 'linear-srgb-v1', basePositionM: current.lights[0]?.basePositionM, heightM: light.space === 'arWorld' ? light.pose.positionM.y - (current.lights[0]?.basePositionM?.y ?? 0) : 0 })) });
+    applyDraft: vi.fn(async (_context: SceneContext, seq: number, lights: LightDraft[], ambientExposure?: number) => {
+      current = state({ ...current, eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1, appliedDraftSeq: seq, ambientExposure, lights: lights.map((light) => ({ ...light, colorLinearRGB: light.colorInputRGB!, colorTransformVersion: 'linear-srgb-v1', basePositionM: current.lights[0]?.basePositionM, heightM: light.space === 'arWorld' ? light.pose.positionM.y - (current.lights[0]?.basePositionM?.y ?? 0) : 0 })) });
       return { status: 'applied' as const, state: current };
     }),
     useDeviceDepth: vi.fn(async () => { current = state({...current, depthSelection:'deviceDefault',depthSource:'sceneDepth',modelState:'ready',eventSeq:current.eventSeq+1}); return current; }),
     resumeAutomaticCalibration: vi.fn(async () => { current = state({...current,calibrationMode:'automatic',calibrationSelected:false,eventSeq:current.eventSeq+1}); return current; }),
     selectCalibration: vi.fn(async () => current),
     placeOrMoveLight: vi.fn(async () => current),
-    captureSnapshot: vi.fn(async (_context, seq, revision) => ({ ...archived, appliedDraftSeq: seq, stateRevision: revision })),
+    captureSnapshot: vi.fn(async (_context, seq, revision) => ({ ...archived, ambientExposure: current.ambientExposure, appliedDraftSeq: seq, stateRevision: revision })),
     suspendScene: vi.fn(async () => { current = state({ ...current, lifecycle: 'suspended', eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1 }); return current; }),
     resumeScene: vi.fn(async () => { current = state({ ...current, lifecycle: 'running', sceneEpoch: current.sceneEpoch + 1, eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1 }); return current; }),
     closeScene: vi.fn(async () => undefined),
@@ -70,7 +71,7 @@ describe('EditorViewModel native lifecycle', () => {
     vi.mocked(h.engine.getCapabilities).mockResolvedValue({ ...capabilities, arSupported: false });
     cleanups.push(h.vm.connect()); await settle();
     expect(h.vm.getSnapshot().phase).toBe('unsupported');
-    expect(h.engine.openScene).toHaveBeenCalledWith({ projectId: 'demo', mode: 'ar' });
+    expect(h.engine.openScene).toHaveBeenCalledWith({ projectId: 'demo', mode: 'ar', depthProfile: 'productReconstruct' });
     expect(h.vm.getSnapshot().session?.lifecycle).toBe('created');
     h.ready(); await settle();
     expect(h.engine.getState).toHaveBeenCalled();
@@ -255,7 +256,7 @@ describe('EditorViewModel light draft and archives', () => {
     await h.vm.restoreLatest();
     h.vm.previewReady('restored', 1); await settle();
     expect(h.engine.closeScene).toHaveBeenCalledWith('session-1');
-    expect(h.engine.openScene).toHaveBeenLastCalledWith({ projectId: 'demo', mode: 'ar', mapId: 'map-1' });
+    expect(h.engine.openScene).toHaveBeenLastCalledWith({ projectId: 'demo', mode: 'ar', mapId: 'map-1', depthProfile: 'productReconstruct' });
     expect(h.vm.getSnapshot().session?.sessionId).toBe('restored');
     expect(h.vm.getSnapshot().session?.canSave).toBe(false);
     expect(h.vm.getSnapshot().notice).toContain('重定位后即可放灯');
@@ -279,7 +280,7 @@ describe('EditorViewModel business project handoff',()=>{
   }
   it('uses a real project ID and waits for database success before showing saved',async()=>{
     const {h,port,vm}=await projectHarness();
-    expect(h.engine.openScene).toHaveBeenCalledWith({projectId:'project-real',mode:'ar'});
+    expect(h.engine.openScene).toHaveBeenCalledWith({projectId:'project-real',mode:'ar',depthProfile:'productReconstruct'});
     expect(h.engine.getLastDemoSnapshot).not.toHaveBeenCalled();
     const saved=deferred<string>();port.save.mockReturnValue(saved.promise);
     const pending=vm.save();await settle();
@@ -303,7 +304,7 @@ describe('EditorViewModel business project handoff',()=>{
     const {h,vm}=await projectHarness({projectId:'project-history',revisionId:'old-version',mapId:'map-old',lights:[desired]});
     // Native state in the harness is already normal/calibrated after start; restoration is flushed.
     await vm.flushDrafts();await settle();
-    expect(h.engine.applyDraft).toHaveBeenCalledWith(expect.anything(),expect.any(Number),[expect.objectContaining({intensityScale:0.25})]);
+    expect(h.engine.applyDraft).toHaveBeenCalledWith(expect.anything(),expect.any(Number),[expect.objectContaining({intensityScale:0.25})],0.50);
     expect(vm.getSnapshot().restorationPending).toBe(false);
     expect(vm.getSnapshot().drafts[0].intensityScale).toBe(0.25);
   });
@@ -403,7 +404,7 @@ describe('EditorViewModel personal template handoff (scripted owner port)',()=>{
 describe('EditorViewModel depth model selection', () => {
   it('uses native defaults, then switches in every preview mode while preserving lights and calibration', async () => {
     const h = await connected();
-    expect(h.engine.openScene).toHaveBeenCalledWith({ projectId: 'demo', mode: 'ar' });
+    expect(h.engine.openScene).toHaveBeenCalledWith({ projectId: 'demo', mode: 'ar', depthProfile: 'productReconstruct' });
     expect(h.vm.getSnapshot().session?.depthModel).toBe('daV2Small');
     const lights = h.vm.getSnapshot().drafts;
     for (const mode of ['camera', 'relight', 'depth', 'normals'] as const) {
@@ -465,7 +466,7 @@ describe('EditorViewModel depth model selection', () => {
     pending.resolve(state({ depthModel: 'da3', eventSeq: 8, stateRevision: 8 })); await changing;
     expect(h.vm.getSnapshot().session?.sessionId).toBe('session-2');
     expect(h.vm.getSnapshot().session?.depthModel).toBe('daV2Small');
-    expect(h.engine.openScene).toHaveBeenLastCalledWith({ projectId: 'demo', mode: 'ar' });
+    expect(h.engine.openScene).toHaveBeenLastCalledWith({ projectId: 'demo', mode: 'ar', depthProfile: 'productReconstruct' });
   });
 
   it('keeps suspension authoritative while a model switch finishes', async () => {
@@ -543,11 +544,11 @@ describe('atomic reconstruction selection',()=>{
     h.emit({...initial,previewReady:true});vm.previewReady('session-1',1);await settle();
     return {...h,vm};
   }
-  it('opts the new technical entry into reconstruction while ordinary callers keep their existing profile',async()=>{
+  it('opts the new technical entry into reconstruction while product callers opt into the fixed product profile',async()=>{
     const h=await reconstructed();
     expect(h.engine.openScene).toHaveBeenCalledWith({projectId:'demo',mode:'ar',depthProfile:'computeReconstruct'});
     expect(h.vm.reconstruct).toBe(true);
-    const normal=await connected();expect(normal.engine.openScene).toHaveBeenCalledWith({projectId:'demo',mode:'ar'});
+    const normal=await connected();expect(normal.engine.openScene).toHaveBeenCalledWith({projectId:'demo',mode:'ar',depthProfile:'productReconstruct'});
   });
   it('sends supported complete options and preserves the selected DepthART weights across backend switches',async()=>{
     const h=await reconstructed(),before=h.vm.getSnapshot();
@@ -576,4 +577,77 @@ describe('atomic reconstruction selection',()=>{
     expect(h.vm.getSnapshot().error).toBe('Native import unsupported');expect(h.vm.getSnapshot().reconstructionBusy).toBe(false);
     await h.vm.setReconstruction({pipeline:'coremlMetal'});expect(h.vm.getSnapshot().session?.pipeline).toBe('coremlMetal');
   });
+});
+
+describe('product scene appearance saves', () => {
+  it('flushes a just-edited global exposure and lights into the same capture', async () => {
+    const h = await connected();
+    expect(h.vm.getSnapshot().ambientExposure).toBe(0.50);
+    expect(h.vm.getSnapshot().showBulbs).toBe(false);
+    h.vm.setIntensity(2.25); h.vm.setAmbientExposure(0.85);
+    await h.vm.save();
+    expect(h.engine.applyDraft).toHaveBeenLastCalledWith(expect.anything(), expect.any(Number), [expect.objectContaining({intensityScale: 2.25})], 0.85);
+    expect(h.vm.getSnapshot().lastSnapshot?.ambientExposure).toBe(0.85);
+    h.vm.resetAmbientExposure(); await h.vm.flushDrafts();
+    expect(h.vm.getSnapshot().ambientExposure).toBe(0.50);
+  });
+  it('toggles bulbs independently from exposure, render mode, and model selection', async () => {
+    const h = await connected(); h.vm.setRenderMode('camera');
+    await h.vm.toggleBulbs();
+    expect(h.engine.setSceneAppearance).toHaveBeenCalledWith(expect.anything(), {ambientExposure: 0.50, showBulbs: true});
+    expect(h.vm.getSnapshot()).toMatchObject({showBulbs: true, ambientExposure: 0.50, renderMode: 'camera'});
+    expect(h.engine.applyDraft).not.toHaveBeenCalled();
+    expect(h.engine.setReconstruction).not.toHaveBeenCalled();
+  });
+  it('restores historical exposure atomically with its historical lights', async () => {
+    const h = harness();
+    const port = {open: vi.fn(async () => ({projectId: 'history', revisionId: 'old', lights: state().lights, ambientExposure: 1.10})), save: vi.fn(async () => 'new')} satisfies ProjectEditorPort;
+    const vm = new EditorViewModel(h.engine, port); cleanups.push(vm.connect()); await settle();
+    h.emit(state({lifecycle: 'created'})); vm.previewReady('session-1', 1); await settle(); await vm.flushDrafts();
+    expect(h.engine.applyDraft).toHaveBeenCalledWith(expect.anything(), expect.any(Number), expect.any(Array), 1.10);
+    expect(vm.getSnapshot().ambientExposure).toBe(1.10);
+  });
+});
+
+it('redraws exposure during a drag and commits a single atomic light draft on release', async () => {
+  const h = await connected(); vi.useFakeTimers();
+  h.vm.setAmbientExposure(0.70); await settle();
+  expect(h.engine.setSceneAppearance).toHaveBeenLastCalledWith(expect.anything(), {ambientExposure: 0.70, showBulbs: false});
+  await vi.advanceTimersByTimeAsync(100);
+  h.vm.setAmbientExposure(0.95); await settle();
+  expect(h.engine.setSceneAppearance).toHaveBeenLastCalledWith(expect.anything(), {ambientExposure: 0.95, showBulbs: false});
+  expect(h.engine.applyDraft).not.toHaveBeenCalled();
+  h.vm.completeAmbientExposure(0.95); await h.vm.flushDrafts();
+  expect(h.engine.applyDraft).toHaveBeenCalledOnce();
+  expect(h.engine.applyDraft).toHaveBeenLastCalledWith(expect.anything(), expect.any(Number), expect.any(Array), 0.95);
+});
+
+it('waits for a delayed appearance preview before committing and capturing the release value', async () => {
+  const h = await connected(), blocked = deferred<void>();
+  const appearance = vi.mocked(h.engine.setSceneAppearance!).getMockImplementation()!;
+  vi.mocked(h.engine.setSceneAppearance!).mockImplementationOnce(async (...args) => {await blocked.promise; return appearance(...args);});
+  h.vm.setAmbientExposure(0.65); await settle();
+  h.vm.setAmbientExposure(1.10); const saving = h.vm.save(); await settle();
+  expect(h.engine.applyDraft).not.toHaveBeenCalled();
+  expect(h.engine.captureSnapshot).not.toHaveBeenCalled();
+  blocked.resolve(); await saving;
+  expect(h.vm.getSnapshot().lastSnapshot?.ambientExposure).toBe(1.10);
+  expect(h.engine.applyDraft).toHaveBeenCalledOnce();
+});
+
+it('ignores delayed exposure preview replies after creating a fresh scene', async () => {
+  const h = await connected(), reply = deferred<SessionState>();
+  vi.mocked(h.engine.setSceneAppearance!).mockReturnValueOnce(reply.promise);
+  h.vm.setAmbientExposure(0.90); await settle();
+  vi.mocked(h.engine.openScene).mockResolvedValueOnce(state({sessionId: 'fresh', lifecycle: 'created', lights: [], ambientExposure: 0.50}));
+  await h.vm.newScene();
+  expect(h.vm.getSnapshot().ambientExposure).toBe(0.50);
+  h.emit(state({sessionId: 'fresh', lifecycle: 'created', lights: [], ambientExposure: 0.50}));
+  h.vm.previewReady('fresh', 1); await settle();
+  h.vm.setAmbientExposure(0.75); await settle();
+  expect(h.engine.setSceneAppearance).toHaveBeenLastCalledWith(expect.objectContaining({sessionId: 'fresh'}), {ambientExposure: 0.75, showBulbs: false});
+  reply.resolve(state({ambientExposure: 0.90, eventSeq: 10, stateRevision: 10})); await settle();
+  expect(h.vm.getSnapshot().session?.sessionId).toBe('fresh');
+  expect(h.vm.getSnapshot().ambientExposure).toBe(0.75);
+  expect(h.engine.applyDraft).not.toHaveBeenCalled();
 });

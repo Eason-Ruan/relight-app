@@ -26,6 +26,7 @@ export interface MapAssetRefsDTO { worldMapAssetId: BusinessId; mapPreviewAssetI
 /** Syncable snapshot contains stable asset IDs, never local URIs or signed URLs. */
 export interface LightingSnapshotDTO {
   schemaVersion: number;
+  ambientExposure?: number;
   lights: readonly LightSnapshotDTO[];
   mapId?: BusinessId;
   mapAssetRefs?: MapAssetRefsDTO;

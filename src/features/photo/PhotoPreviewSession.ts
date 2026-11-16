@@ -5,7 +5,7 @@ import type {PhotoLight} from '../../integration/PhotoLighting';
 import {photoNativeDrafts} from './photoNativeDrafts';
 
 type Identity = {workspaceId: string; projectId: string; sourceAssetId: string; sourceUri: string};
-type Listeners = {state(value: SessionState | null): void; error(value: string): void; lights(value: PhotoLight[]): void; currentLights(): readonly PhotoLight[]};
+type Listeners = {state(value: SessionState | null): void; error(value: string): void; lights(value: PhotoLight[]): void; currentLights(): readonly PhotoLight[]; currentAmbientExposure?(): number; currentShowBulbs?(): boolean};
 const equal = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 let sceneWork: Promise<void> = Promise.resolve();
@@ -15,6 +15,9 @@ export class PhotoPreviewSession {
   private disposed = false;
   private state: SessionState | null = null;
   private lights: PhotoLight[] = [];
+  private ambientExposure = 0.50;
+  private showBulbs = false;
+  private appearanceVersion = 0;
   private lastInput: readonly PhotoLight[] | null = null;
   private draftVersion = 0;
   private appliedVersion = -1;
@@ -28,7 +31,7 @@ export class PhotoPreviewSession {
   private foreground = true;
   private viewportReady = false;
 
-  constructor(private readonly engine: SpatialRelightAdapter, private readonly identity: Identity, private readonly listeners: Listeners) {}
+  constructor(private readonly engine: SpatialRelightAdapter, private readonly identity: Identity, private readonly listeners: Listeners, private readonly options: {technicalDemo?: boolean} = {}) {}
   open(): Promise<void> {
     this.unsubscribers = [this.engine.subscribeState(next => this.receive(next, next.source !== 'command')),
       this.engine.subscribeError(error => {if (!this.disposed && error.sessionId === this.ownedId && (!error.sceneEpoch || error.sceneEpoch >= (this.state?.sceneEpoch ?? 0))) this.listeners.error(error.message);})];
@@ -37,7 +40,7 @@ export class PhotoPreviewSession {
       const capabilities = await this.engine.getCapabilities();
       if (this.disposed) return;
       if (!capabilities.imageSupported) throw new Error('当前开发构建不支持照片补光，请安装最新 iOS 开发版本');
-      const state = await this.engine.openScene({projectId: this.identity.projectId, sourceAssetId: this.identity.sourceAssetId, sourceUri: this.identity.sourceUri, mode: 'image'});
+      const state = await this.engine.openScene({projectId: this.identity.projectId, sourceAssetId: this.identity.sourceAssetId, sourceUri: this.identity.sourceUri, mode: 'image', ...(!this.options.technicalDemo ? {depthProfile: 'productReconstruct' as const} : {})});
       this.ownedId = state.sessionId;
       if (this.disposed) {await this.engine.closeScene(state.sessionId); this.ownedId = null; return;}
       this.state = state; this.draftSeq = state.appliedDraftSeq; this.listeners.state(state);
@@ -46,7 +49,7 @@ export class PhotoPreviewSession {
     return this.opening;
   }
   dispose(): void {
-    this.disposed = true; clearTimeout(this.timer); this.unsubscribers.forEach(off => off());
+    this.disposed = true; ++this.appearanceVersion; clearTimeout(this.timer); this.unsubscribers.forEach(off => off());
     sceneWork = this.opening.then(async () => {if (this.ownedId) await this.engine.closeScene(this.ownedId);}).catch(() => {});
   }
   setLights(lights: readonly PhotoLight[], schedule = true): void {
@@ -56,10 +59,29 @@ export class PhotoPreviewSession {
     this.lights = lights.map(light => ({...light})); ++this.draftVersion;
     if (schedule) this.scheduleFlush();
   }
+  setAppearance(ambientExposure: number, showBulbs = this.showBulbs, preview = true): void {
+    if (this.disposed || this.options.technicalDemo || !Number.isFinite(ambientExposure)) return;
+    const next = Math.round(Math.max(0, Math.min(1.20, ambientExposure)) * 20) / 20;
+    const exposureChanged = next !== this.ambientExposure, bulbsChanged = showBulbs !== this.showBulbs;
+    if (exposureChanged) {clearTimeout(this.timer); this.ambientExposure = next; ++this.draftVersion;}
+    this.showBulbs = showBulbs;
+    if ((preview && exposureChanged) || bulbsChanged) {
+      const version = ++this.appearanceVersion;
+      void this.enqueue(async () => {
+        if (version !== this.appearanceVersion) return;
+        if (this.engine.setSceneAppearance) this.acknowledge(await this.engine.setSceneAppearance(this.context(), {ambientExposure: this.ambientExposure, showBulbs: this.showBulbs}));
+      }).catch(error => this.report(error));
+    }
+  }
+  completeAppearance(ambientExposure: number): Promise<void> {
+    this.setAppearance(ambientExposure, this.showBulbs, false);
+    clearTimeout(this.timer);
+    return this.enqueue(() => this.flush());
+  }
   private scheduleFlush(): void {
     clearTimeout(this.timer); this.timer = setTimeout(() => {void this.enqueue(() => this.flush()).catch(error => this.report(error));}, 45);
   }
-  private syncLatest(): void {this.setLights(this.listeners.currentLights(), false);}
+  private syncLatest(): void {this.setLights(this.listeners.currentLights(), false); this.setAppearance(this.listeners.currentAmbientExposure?.() ?? this.ambientExposure, this.listeners.currentShowBulbs?.() ?? this.showBulbs, false);}
   private assertLive(): void {if (this.disposed) throw new Error('照片场景已关闭');}
   private context(): SceneContext {
     this.assertLive();
@@ -121,7 +143,7 @@ export class PhotoPreviewSession {
       if (this.lights.filter(light => light.enabled !== false).length > 8) throw new Error('请先选择最多 8 盏启用的灯光');
       const target = this.draftVersion;
       const sentSeq = ++this.draftSeq;
-      const result = await this.engine.applyDraft(this.context(), sentSeq, photoNativeDrafts(this.lights));
+      const result = await this.engine.applyDraft(this.context(), sentSeq, photoNativeDrafts(this.lights), ...(!this.options.technicalDemo ? [this.ambientExposure] : []));
       this.assertLive();
       if (result.status !== 'applied') throw new Error('照片灯光更新已过期，请重试');
       this.acknowledge(result.state, sentSeq);
@@ -161,6 +183,7 @@ export class PhotoPreviewSession {
     });
   }
   capture(): Promise<LightingSnapshotDTO> {
+    clearTimeout(this.timer);
     // Caller invokes setLights with this render's props before capture is queued.
     return this.enqueue(async () => {
       if (!this.foreground || this.state?.lifecycle !== 'running') throw new Error('请等待照片预览就绪');

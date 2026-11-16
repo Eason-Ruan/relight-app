@@ -4,7 +4,7 @@ import type {LightCapabilitiesDTO} from '../translation/models/contracts';
 import type { CapturedSnapshot, LightDraft } from '../../../modules/spatial-relight/src/types';
 export interface ProjectEditorOpenResult {
   projectId: string; revisionId?: string; mapId?: string; sourcePresetRevisionId?:string;
-  lights?: LightDraft[]; referenceImageUri?: string;
+  lights?: LightDraft[]; ambientExposure?: number; referenceImageUri?: string;
 }
 /** ViewModel captures authoritative native state; this port commits business data afterward. */
 export interface ProjectEditorPort {

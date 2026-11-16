@@ -17,11 +17,12 @@ Pod::Spec.new do |s|
     'SpatialRelightResources' => [
       'Resources/Models/DepthAnythingV2SmallF16.mlpackage',
       'Resources/Models/DepthAnythingV2SmallF16.manifest.json',
-      'Resources/Models/LICENSE-DA-V2.txt',
+      'Resources/Models/LICENSE-DA-V2.txt'
+    ] + (ENV['SPATIAL_RELIGHT_PRODUCT_MODELS'] == '1' ? [] : [
       'Resources/Models/DA3Small.mlpackage',
       'Resources/Models/DA3Small.manifest.json',
       'Resources/Models/LICENSE-DA3.txt'
-    ]
+    ])
   }
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',

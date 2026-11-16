@@ -312,7 +312,7 @@ final class ReconstructMetal: @unchecked Sendable {
         lock.lock(); let snapshot = latest; let currentGeneration = generation; lock.unlock()
         guard let live = state.frame else { return nil }
         let validSnapshot = snapshot.flatMap { $0.frame.geometry.epoch == state.epoch ? $0 : nil }
-        let frame = timing == "matched" ? (validSnapshot?.frame ?? live) : live
+        let frame = live.imageMode ? live : (timing == "matched" ? (validSnapshot?.frame ?? live) : live)
         do {
             let projected = ReconstructProjection.lamps(frame: frame, state: state, viewport: viewport)
             let lamps = Array(projected.prefix(8))
@@ -320,7 +320,7 @@ final class ReconstructMetal: @unchecked Sendable {
             let key = DrawKey(view: ObjectIdentifier(view), viewport: viewport, drawableSize: view.drawableSize,
                               generation: currentGeneration, epoch: frame.geometry.epoch, frameID: frame.geometry.id,
                               surfaceSequence: validSnapshot?.sequence ?? 0, mode: state.mode.rawValue,
-                              showBulbs: showBulbs, lamps: gpuLamps)
+                              showBulbs: showBulbs, ambientExposure: state.ambientExposure, lamps: gpuLamps)
             lock.lock()
             let unchanged = lastSubmittedDraw == key
             if unchanged { measured["deduplicatedDrawCount", default: 0] += 1 }
@@ -329,18 +329,21 @@ final class ReconstructMetal: @unchecked Sendable {
             let camera = try cameraTextures(frame.image)
             guard let drawable = view.currentDrawable, let pass = view.currentRenderPassDescriptor,
                   let command = queue.makeCommandBuffer(), let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return nil }
-            let inverse = frame.imageMode ? CGAffineTransform.identity : frame.displayTransform.inverted()
+            let inverse = frame.displayTransform.inverted()
             let displayToImage = simd_float3x3(columns: (SIMD3(Float(inverse.a), Float(inverse.b), 0),
                                                         SIMD3(Float(inverse.c), Float(inverse.d), 0),
                                                         SIMD3(Float(inverse.tx), Float(inverse.ty), 1)))
+            let surfaceFromDisplay = validSnapshot.map {
+                frame.imageMode ? $0.surfaceFromDisplay * displayToImage : $0.surfaceFromDisplay
+            } ?? matrix_identity_float3x3
             let short = max(1, min(Float(viewport.width), Float(viewport.height)))
-            var uniforms = DrawUniforms(displayToImage: displayToImage, surfaceFromDisplay: validSnapshot?.surfaceFromDisplay ?? matrix_identity_float3x3,
+            var uniforms = DrawUniforms(displayToImage: displayToImage, surfaceFromDisplay: surfaceFromDisplay,
                                         color: try colorUniforms(frame.image),
                                         aspect: SIMD2(Float(viewport.width) / short, Float(viewport.height) / short),
                                         mode: UInt32(state.mode.rawValue), lightCount: UInt32(state.lightingEnabled ? lamps.count : 0),
                                         hasDepth: validSnapshot == nil ? 0 : 1, showBulbs: showBulbs ? 1 : 0,
                                         viewportSize: SIMD2(Float(drawable.texture.width), Float(drawable.texture.height)),
-                                        look: SIMD4(0.5, 0.85, 0.22, 0.7), effects: SIMD4(0.55, 1, 1, 0),
+                                        look: SIMD4(state.ambientExposure, 0.85, 0.22, 0.7), effects: SIMD4(0.55, 1, 1, 0),
                                         contentRect: validSnapshot?.contentRect ?? SIMD4(0, 0, 1, 1))
             encoder.setRenderPipelineState(renderPipeline)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<DrawUniforms>.stride, index: 0)
@@ -398,6 +401,40 @@ final class ReconstructMetal: @unchecked Sendable {
             lock.unlock()
             submitted = true; command.commit(); return frame
         } catch { return nil }
+    }
+
+    /// One explicit aim reads one already reconstructed texel. This never reads
+    /// raw model depth, performs inference, or maps a full image to the CPU.
+    func imageSurfaceZ(at uv: SIMD2<Float>, epoch: UInt64) async -> Float? {
+        lock.lock()
+        let snapshot = latest, token = generation
+        lock.unlock()
+        guard let snapshot, snapshot.frame.imageMode, snapshot.frame.geometry.epoch == epoch,
+              uv.x.isFinite, uv.y.isFinite, (0...1).contains(uv.x), (0...1).contains(uv.y) else { return nil }
+        let model = snapshot.surfaceFromDisplay * SIMD3(uv, 1)
+        guard model.x >= snapshot.contentRect.x, model.y >= snapshot.contentRect.y,
+              model.x < snapshot.contentRect.z, model.y < snapshot.contentRect.w,
+              let buffer = device.makeBuffer(length: 256, options: .storageModeShared),
+              let command = queue.makeCommandBuffer(), let encoder = command.makeBlitCommandEncoder() else { return nil }
+        let texture = snapshot.slot.texture
+        let x = min(texture.width - 1, max(0, Int(model.x * Float(texture.width))))
+        let y = min(texture.height - 1, max(0, Int(model.y * Float(texture.height))))
+        encoder.copy(from: texture, sourceSlice: 0, sourceLevel: 0,
+            sourceOrigin: MTLOrigin(x: x, y: y, z: 0), sourceSize: MTLSize(width: 1, height: 1, depth: 1),
+            to: buffer, destinationOffset: 0, destinationBytesPerRow: 256, destinationBytesPerImage: 256)
+        encoder.endEncoding()
+        return await withCheckedContinuation { continuation in
+            command.addCompletedHandler { [self, snapshot, buffer] result in
+                lock.lock()
+                let accepted = generation == token && latest?.sequence == snapshot.sequence
+                if accepted { measured["explicitAimSurfaceSampleCount", default: 0] += 1 }
+                lock.unlock()
+                guard accepted, result.status == .completed else { continuation.resume(returning: nil); return }
+                let value = Float(buffer.contents().assumingMemoryBound(to: Float16.self)[3])
+                continuation.resume(returning: value.isFinite && (0...1).contains(value) ? -0.7 + 0.7 * value : nil)
+            }
+            command.commit()
+        }
     }
 
     private func makeTexture(_ format: MTLPixelFormat, size: SIMD2<Int>) throws -> MTLTexture {
@@ -500,6 +537,7 @@ private extension ReconstructMetal {
         let generation, epoch, frameID, surfaceSequence: UInt64
         let mode: Int
         let showBulbs: Bool
+        let ambientExposure: Float
         let lamps: [GPULamp]
     }
     struct GPULamp: Equatable {

@@ -9,6 +9,7 @@ struct LoadedScene: @unchecked Sendable {
     let lights: [LightState]
     let referenceJPEG: Data?
     let sourceAssetId: String?
+    var ambientExposure: Double = 0.5
     /// Source compatibility for the former single-light runtime.
     var light: LightState { lights[0] }
     var lightId: String { lights[0].lightId }
@@ -29,7 +30,8 @@ actor SceneStore {
                               appliedDraftSeq: appliedDraftSeq, stateRevision: stateRevision, permit: permit)
     }
     func save(map: ARWorldMap?, lights: [LightState], frame: FramePacket?, sourceAssetId: String? = nil,
-              appliedDraftSeq: UInt64, stateRevision: UInt64, permit: ArchiveCommitPermit) async throws -> CapturedSnapshot {
+              appliedDraftSeq: UInt64, stateRevision: UInt64, ambientExposure: Double = 0.5, permit: ArchiveCommitPermit) async throws -> CapturedSnapshot {
+        _ = try SceneAppearance.ambient(ambientExposure)
         guard lights.filter(\.enabled).count <= 8, Set(lights.map(\.id)).count == lights.count,
               Set(lights.map(\.lightId)).count == lights.count else {
             throw RelightError(code: "INVALID_LIGHTS", message: "Saved lights require unique IDs and at most eight enabled emitters.")
@@ -65,7 +67,7 @@ actor SceneStore {
             referenceImageUri: reference == nil ? nil : directory.appendingPathComponent("reference.jpg").absoluteString,
             mapAssetRefs: map == nil ? nil : MapAssetRefs(worldMapAssetId: "relight-map://\(archiveId)/world-map",
                                       mapPreviewAssetId: reference == nil ? nil : "relight-map://\(archiveId)/reference"),
-            sourceAssetId: sourceAssetId)
+            sourceAssetId: sourceAssetId, ambientExposure: ambientExposure)
         let archived = zip(lights, snapshots).map { ArchivedLight(nativeId: $0.0.id, snapshot: $0.1) }
         try await archives.save(SceneArchive(version: 2, snapshot: snapshot, worldMap: mapData,
             lights: archived, referenceJPEG: reference, archiveId: archiveId), permit: permit)
@@ -99,7 +101,7 @@ actor SceneStore {
             }
             return light
         }
-        return LoadedScene(map: map, lights: lights, referenceJPEG: archive.referenceJPEG, sourceAssetId: archive.snapshot.sourceAssetId)
+        return LoadedScene(map: map, lights: lights, referenceJPEG: archive.referenceJPEG, sourceAssetId: archive.snapshot.sourceAssetId, ambientExposure: try SceneAppearance.ambient(archive.snapshot.ambientExposure) ?? 0.5)
     }
     /// Read only native-owned archive files. No arbitrary path is accepted across the bridge.
     func archiveFiles(mapId: String) async throws -> [String: Any] {

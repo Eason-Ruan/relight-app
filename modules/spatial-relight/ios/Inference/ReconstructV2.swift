@@ -13,6 +13,7 @@ final class ReconstructV2: @unchecked Sendable {
         case incompatibleModel, outputPool, missingOutput, texture
         var errorDescription: String? { "Dense V2 inference: \(self)" }
     }
+    private static let imageCache = ReconstructImageOutputCache()
     private let lock = NSLock()
     private let worker = DispatchQueue(label: "relight.reconstruct.v2.cpu-ane", qos: .userInitiated)
     private let preprocessor: CameraPreprocessing
@@ -148,6 +149,14 @@ final class ReconstructV2: @unchecked Sendable {
         pending = nil
         lock.unlock()
         let (frame, token) = request
+        if frame.imageMode, let key = frame.reconstructImageKey, let cached = Self.imageCache.value(for: key) {
+            count("imageDepthCacheHitCount")
+            do {
+                try publish(image: cached.image, modelToImage: cached.modelToImage, validModelRect: cached.validModelRect,
+                            frame: frame, token: token, milliseconds: cached.milliseconds)
+            } catch { if accepts(token) { onFailure(error) }; finish() }
+            return
+        }
         do { try load(token: token) }
         catch {
             if accepts(token) { lock.lock(); failed = true; pending = nil; lock.unlock(); onStatus(.failed(error.localizedDescription)); onFailure(error) }
@@ -159,7 +168,7 @@ final class ReconstructV2: @unchecked Sendable {
                 guard accepts(token) else { finish(); return }
                 do {
                     let input = try prepared.get()
-                    guard let model, let outputPool, let textureCache else { throw Failure.outputPool }
+                    guard let model, let outputPool else { throw Failure.outputPool }
                     var backing: CVPixelBuffer?
                     let allocation = [kCVPixelBufferPoolAllocationThresholdKey: 3] as CFDictionary
                     guard CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, outputPool, allocation,
@@ -190,29 +199,47 @@ final class ReconstructV2: @unchecked Sendable {
                           CVPixelBufferGetWidth(image) == DepthModelKind.daV2Small.inputSize.x,
                           CVPixelBufferGetHeight(image) == DepthModelKind.daV2Small.inputSize.y else { throw Failure.incompatibleModel }
                     guard accepts(token) else { finish(); return }
-                    var wrapper: CVMetalTexture?
-                    guard CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, textureCache, image, nil,
-                                                                    .r16Float, CVPixelBufferGetWidth(image),
-                                                                    CVPixelBufferGetHeight(image), 0, &wrapper) == kCVReturnSuccess,
-                          let wrapper, let texture = CVMetalTextureGetTexture(wrapper) else {
-                        count("outputTextureWrapFailures"); throw Failure.texture
+                    if frame.imageMode, let key = frame.reconstructImageKey {
+                        Self.imageCache.insert(.init(image: image, modelToImage: input.modelToImage,
+                            validModelRect: input.validModelRect, milliseconds: milliseconds), for: key)
                     }
-                    renderer.submitTexture(texture, frame: frame, modelToImage: input.modelToImage,
-                                           validModelRect: input.validModelRect, generation: token) { [self, input, output, image, backing, wrapper] result in
-                        withExtendedLifetime((input, output, image, backing, wrapper)) {
-                            if accepts(token) {
-                                switch result {
-                                case .success: onPrediction?(frame, milliseconds)
-                                case .failure(let error): onFailure(error)
-                                }
-                            }
-                            worker.async { self.finish() }
-                        }
-                    }
+                    try publish(image: image, modelToImage: input.modelToImage, validModelRect: input.validModelRect,
+                                frame: frame, token: token, milliseconds: milliseconds)
+
                 } catch {
                     if accepts(token) { onFailure(error) }
                     finish()
                 }
+            }
+        }
+    }
+
+    private func publish(image: CVPixelBuffer, modelToImage: simd_float3x3, validModelRect: CGRect,
+                         frame: FramePacket, token: UInt64, milliseconds: Double) throws {
+        guard accepts(token) else { finish(); return }
+        if textureCache == nil {
+            var cache: CVMetalTextureCache?
+            guard CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache) == kCVReturnSuccess,
+                  let cache else { throw Failure.texture }
+            textureCache = cache
+        }
+        guard let textureCache else { throw Failure.texture }
+        var wrapper: CVMetalTexture?
+        guard CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, textureCache, image, nil,
+            .r16Float, CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image), 0, &wrapper) == kCVReturnSuccess,
+              let wrapper, let texture = CVMetalTextureGetTexture(wrapper) else {
+            count("outputTextureWrapFailures"); throw Failure.texture
+        }
+        renderer.submitTexture(texture, frame: frame, modelToImage: modelToImage,
+                               validModelRect: validModelRect, generation: token) { [self, image, wrapper] result in
+            withExtendedLifetime((image, wrapper)) {
+                if accepts(token) {
+                    switch result {
+                    case .success: onPrediction?(frame, milliseconds)
+                    case .failure(let error): onFailure(error)
+                    }
+                }
+                worker.async { self.finish() }
             }
         }
     }
@@ -226,5 +253,31 @@ final class ReconstructV2: @unchecked Sendable {
         lock.unlock()
         if dispose { model = nil; outputPool = nil; textureCache = nil }
         done.forEach { $0.resume() }
+    }
+}
+
+/// Bounded immutable Core ML image outputs; CVPixelBuffer keeps its IOSurface alive.
+/// Keys include source content, model manifest, and reconstruction version.
+private final class ReconstructImageOutputCache: @unchecked Sendable {
+    struct Value {
+        let image: CVPixelBuffer
+        let modelToImage: simd_float3x3
+        let validModelRect: CGRect
+        let milliseconds: Double
+    }
+    private let lock = NSLock()
+    private var entries: [String: Value] = [:]
+    private var order: [String] = []
+    func value(for key: String) -> Value? {
+        lock.lock(); defer { lock.unlock() }
+        guard let value = entries[key] else { return nil }
+        order.removeAll { $0 == key }; order.append(key)
+        return value
+    }
+    func insert(_ value: Value, for key: String) {
+        lock.lock(); defer { lock.unlock() }
+        entries[key] = value; order.removeAll { $0 == key }; order.append(key)
+        // At most two outputs from any one three-buffer Core ML pool remain cached.
+        while order.count > 2 { entries.removeValue(forKey: order.removeFirst()) }
     }
 }

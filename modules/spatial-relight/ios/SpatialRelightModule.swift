@@ -139,9 +139,12 @@ public final class SpatialRelightModule: Module {
         AsyncFunction("resumeAutomaticCalibration") { (context: [String: Any], promise: Promise) in
             self.perform(promise, context: context) { try await self.host().runtime(for: context).resumeAutomaticCalibration(context) }
         }
-        AsyncFunction("applyDraft") { (context: [String: Any], sequence: Double, lights: [[String: Any]], promise: Promise) in
+        AsyncFunction("setSceneAppearance") { (context: [String:Any], appearance: [String:Any], promise: Promise) in
+            self.perform(promise, context:context) { try await self.host().runtime(for:context).setSceneAppearance(context,appearance:appearance) }
+        }
+        AsyncFunction("applyDraft") { (context: [String: Any], sequence: Double, lights: [[String: Any]], ambientExposure: Double?, promise: Promise) in
             self.perform(promise, context: context) {
-                try await self.host().runtime(for: context).applyDraft(context, draftSeq: Self.sequence(sequence), lights: lights)
+                try await self.host().runtime(for: context).applyDraft(context, draftSeq: Self.sequence(sequence), lights: lights, ambientExposure: ambientExposure)
             }
         }
         AsyncFunction("selectCalibration") { (context: [String: Any], point: [String: Any], revision: Double, promise: Promise) in

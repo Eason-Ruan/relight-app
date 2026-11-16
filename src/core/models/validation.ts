@@ -65,7 +65,11 @@ export function validateSchemaVersion(value: unknown): void {
 }
 export function validateLightingSnapshot(input: unknown): asserts input is LightingSnapshotDTO {
   const value = record(input, 'snapshot');
-  keys(value, ['schemaVersion', 'lights', 'mapId', 'mapAssetRefs'], 'snapshot');
+  keys(value, ['schemaVersion', 'lights', 'mapId', 'mapAssetRefs', 'ambientExposure'], 'snapshot');
+  if (value.ambientExposure !== undefined) {
+    finite(value.ambientExposure, 'ambientExposure');
+    requireInput(value.ambientExposure >= 0 && value.ambientExposure <= 1.2, 'ambientExposure');
+  }
   validateSchemaVersion(value.schemaVersion);
   requireInput(Array.isArray(value.lights), 'lights');
   const ids = new Set<string>();

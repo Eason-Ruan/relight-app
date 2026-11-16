@@ -44,6 +44,7 @@ enum ReconstructProjection {
 
     static func lamps(frame: FramePacket, state: RenderState, viewport: CGSize) -> [ReconstructLamp] {
         guard state.lightingEnabled, viewport.width > 0, viewport.height > 0 else { return [] }
+        if frame.imageMode { return imageLamps(frame: frame, state: state, viewport: viewport) }
         let camera = origin(frame), scale = aspect(viewport)
         let projection = frame.projection * simd_inverse(frame.geometry.cameraToWorld)
         func projected(_ world: SIMD3<Float>) -> SIMD3<Float>? {
@@ -75,6 +76,47 @@ enum ReconstructProjection {
             return ReconstructLamp(kind: kind, position: center, direction: basis(forward, SIMD3(0,0,-1)),
                 right: basis(x, SIMD3(1,0,0)), up: basis(y, SIMD3(0,-1,0)), color: light.color,
                 samples: samples, intensity: light.intensity, softness: light.softness, coneAngleDeg: light.coneAngleDeg)
+        }
+    }
+
+    /// The photo emitter and target use the same image-relative axes as the mesh:
+    /// x right, y up, z toward the viewer. The final renderer uses screen-down y.
+    static func imagePosition(uv: SIMD2<Float>, z: Float, frame: FramePacket,
+                              viewport: CGSize) -> SIMD3<Float> {
+        let displayed = CGPoint(x: CGFloat(uv.x), y: CGFloat(uv.y)).applying(frame.displayTransform)
+        let scale = aspect(viewport)
+        return SIMD3((Float(displayed.x) - 0.5) * scale.x,
+                     (Float(displayed.y) - 0.5) * scale.y, z)
+    }
+
+    private static func imageLamps(frame: FramePacket, state: RenderState, viewport: CGSize) -> [ReconstructLamp] {
+        let imageAspect = Float(frame.geometry.imageWidth) / Float(max(1, frame.geometry.imageHeight))
+        let imageScale = SIMD2(max(1, imageAspect), max(1, 1 / imageAspect))
+        let displayScale = aspect(viewport)
+        let xScale = Float(frame.displayTransform.a) * displayScale.x / imageScale.x
+        let yScale = Float(frame.displayTransform.d) * displayScale.y / imageScale.y
+        func vector(_ value: SIMD3<Float>) -> SIMD3<Float> { SIMD3(value.x * xScale, -value.y * yScale, value.z) }
+        func unit(_ value: SIMD3<Float>, fallback: SIMD3<Float>) -> SIMD3<Float> {
+            simd_length_squared(value) > 1e-12 ? simd_normalize(value) : fallback
+        }
+        return state.lights.compactMap { stored in
+            let light = state.gestureLight?.lightId == stored.lightId ? state.gestureLight! : stored
+            guard light.space == "imageUV", light.enabled, light.intensity > 0 else { return nil }
+            let center = imagePosition(uv: SIMD2(light.u, light.v), z: light.zPreview, frame: frame, viewport: viewport)
+            let q = light.orientationQuat
+            let rotation = q.count == 4 ? simd_quatf(vector: SIMD4(q[0],q[1],q[2],q[3])).normalized : simd_quatf(angle: 0, axis: SIMD3(0,1,0))
+            let right = vector(rotation.act(SIMD3(1,0,0)))
+            let up = vector(rotation.act(SIMD3(0,1,0)))
+            let forward = vector(rotation.act(SIMD3(0,0,-1)))
+            let kind = light.kind == "spot" ? 1 : light.kind == "area" ? 2 : 0
+            let samples = kind == 2 ? (-1...1).flatMap { j in (-1...1).map { i in
+                center + right * (Float(i) * light.areaWidth / 3) + up * (Float(j) * light.areaHeight / 3)
+            } } : [center]
+            return ReconstructLamp(kind: kind, position: center,
+                direction: unit(forward, fallback: SIMD3(0,0,-1)),
+                right: unit(right, fallback: SIMD3(1,0,0)), up: unit(up, fallback: SIMD3(0,-1,0)),
+                color: light.color, samples: samples, intensity: light.intensity,
+                softness: light.softness, coneAngleDeg: light.coneAngleDeg)
         }
     }
 

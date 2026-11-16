@@ -16,6 +16,8 @@ final class RelightRegistry {
     /// cameras, textures or queues are retained by this capability report.
     private lazy var reconstructAvailability = RelightRuntime.combinations(resourceBundle:resourceBundle)
 
+    private lazy var productAvailability = ReconstructCapabilityProbe.inspectProduct(resourceRoot:resourceBundle.resourceURL,native:reconstructAvailability.native)
+
     init(resourceBundle: Bundle, eventSink: @escaping RelightRuntime.EventSink) {
         self.resourceBundle = resourceBundle; self.eventSink = eventSink; self.store = SceneStore()
     }
@@ -24,6 +26,7 @@ final class RelightRegistry {
          "supportedSpaces": ["arWorld","imageUV"], "supportedColorModes": ["rgb","temperature"], "orientationSupported": true, "supportedLightKinds": ["point","area","spot"], "temperatureRangeK":[2700,8000],
          "parameterRanges":["intensityScale":[0,4],"areaSizeM":[0.05,2],"areaSizeImage":[0.02,1],"softness":[0,1],"coneAngleDeg":[5,120],"heightM":[0,10]],
          "reconstructCombinations": reconstructAvailability.combinations, "reconstructSupport":reconstructAvailability.dictionary,
+         "productReconstructCombinations":productAvailability.combinations,"productReconstructSupport":ReconstructCapabilityProbe.productDictionary(productAvailability),
          "models": reconstructAvailability.models.map(\.rawValue), "renderModes": ["camera", "relight", "depth", "normals"],
          "computePolicy": "DA V2/DA3: cpuAndNeuralEngine; DepthART: TypeGPU/WebGPU"]
     }
@@ -49,10 +52,21 @@ final class RelightRegistry {
         } else if sourceAssetId != nil || sourceUri != nil {
             throw RelightError(code:"INVALID_SOURCE",message:"AR scenes do not accept an image source.")
         }
-        let reconstruct = mode == "ar" && options["depthProfile"] as? String == "computeReconstruct"
+        let productReconstruct = options["depthProfile"] as? String == "productReconstruct"
+        let reconstruct = productReconstruct || (mode == "ar" && options["depthProfile"] as? String == "computeReconstruct")
         let depthARTDemo = mode == "ar" && options["depthProfile"] as? String == "depthartDemo"
         let requestedPair: [String: String]?
-        if reconstruct, RelightRuntime.arSupported, !ReconstructBenchmark.enabled {
+        if productReconstruct {
+            guard options["depthModel"] == nil || options["depthModel"] as? String == "daV2Small" else {
+                throw RelightError(code:"UNSUPPORTED_DEPTH_MODEL",message:"Product reconstruction uses DA V2 Small.")
+            }
+            guard let nativePair = productAvailability.combinations.first else {
+                let reason = productAvailability.rejected.first
+                throw RelightError(code:reason?["code"] ?? "RECONSTRUCT_UNAVAILABLE",
+                    message:reason?["message"] ?? "Native V2 reconstruction is unavailable.")
+            }
+            requestedPair = nativePair
+        } else if reconstruct, RelightRuntime.arSupported, !ReconstructBenchmark.enabled {
             let requestedModel = options["depthModel"] as? String
             requestedPair = reconstructAvailability.combinations.first { requestedModel == nil || $0["model"] == requestedModel }
             guard requestedPair != nil else {
@@ -93,10 +107,10 @@ final class RelightRegistry {
         nextEpoch += 1
         let id = UUID().uuidString.lowercased()
         let runtime = try RelightRuntime(sessionId: id, sceneEpoch: nextEpoch, projectId: project,
-            resourceBundle: resourceBundle, store: store, restored: restored, mode: mode, sourceAssetId: sourceAssetId, image: image?.image, imageIdentity: image?.identity, imageDepthCache:imageDepthCache, depthModel: depthModel, deviceDefault: options["depthModel"] == nil, depthARTDemo: depthARTDemo, reconstruct: reconstruct, eventSink: eventSink)
+            resourceBundle: resourceBundle, store: store, restored: restored, mode: mode, sourceAssetId: sourceAssetId, image: image?.image, imageIdentity: image?.identity, imageDepthCache:imageDepthCache, depthModel: depthModel, deviceDefault: !productReconstruct && options["depthModel"] == nil, depthARTDemo: depthARTDemo, reconstruct: reconstruct, productReconstruct: productReconstruct, eventSink: eventSink)
         if reconstruct {
-            runtime.availableReconstructCombinations = reconstructAvailability.combinations
-            runtime.rejectedReconstructCombinations = reconstructAvailability.rejected
+            runtime.availableReconstructCombinations = productReconstruct ? productAvailability.combinations : reconstructAvailability.combinations
+            runtime.rejectedReconstructCombinations = productReconstruct ? productAvailability.rejected : reconstructAvailability.rejected
             if let pipeline = requestedPair?["pipeline"], let driver = runtime.reconstruction {
                 driver.selectInitial(pipeline: pipeline, model: depthModel)
             }

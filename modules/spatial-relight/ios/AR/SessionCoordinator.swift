@@ -301,7 +301,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     func applyLight(_ light: LightState?, epoch: UInt64) async throws {
         try await applyLights(light.map { [$0] } ?? [], epoch: epoch)
     }
-    func applyLights(_ lights: [LightState], epoch: UInt64) async throws {
+    func applyLights(_ lights: [LightState], epoch: UInt64, ambientExposure: Float? = nil) async throws {
         try await perform {
             try self.requireActive(epoch)
             guard lights.filter(\.enabled).count <= 8,
@@ -319,7 +319,10 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             for light in lights {
                 self.updateLampAnchor(light, previous: previous.first { $0.id == light.id })
             }
-            self.exchange.update { $0.lights = lights }
+            self.exchange.update {
+                $0.lights = lights
+                if let ambientExposure { $0.ambientExposure = ambientExposure }
+            }
         }
     }
     private func updateLampAnchor(_ light: LightState, previous: LightState?) {

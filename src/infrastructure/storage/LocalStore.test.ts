@@ -134,8 +134,8 @@ describe('real SQLite and disk-file persistence',()=>{
   });
   it('leaves schema and data intact when migration fails and rejects newer schemas',async()=>{
     const h=await setup();
-    await expect(migrate(h.db,[{version:1,sql:''},{version:2,sql:''},{version:3,sql:''},{version:4,sql:''},{version:5,sql:'CREATE TABLE migration_probe(id); INVALID SQL;'}])).rejects.toThrow();
-    expect(h.raw.prepare('PRAGMA user_version').get()!.user_version).toBe(4);
+    await expect(migrate(h.db,[{version:1,sql:''},{version:2,sql:''},{version:3,sql:''},{version:4,sql:''},{version:5,sql:''},{version:6,sql:'CREATE TABLE migration_probe(id); INVALID SQL;'}])).rejects.toThrow();
+    expect(h.raw.prepare('PRAGMA user_version').get()!.user_version).toBe(5);
     expect(h.raw.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='migration_probe'").get()!.n).toBe(0);
     h.raw.exec('PRAGMA user_version=99');
     await expect(migrate(h.db)).rejects.toMatchObject({code:'UNSUPPORTED_SCHEMA_VERSION'});

@@ -72,7 +72,7 @@ export function adaptNativeSnapshot(capture: CapturedSnapshot, prepared: Prepare
 }
 /** Whitelist only wire-safe intent and appearance; native local/runtime data never crosses this boundary. */
 function businessSnapshot(capture:CapturedSnapshot,map:Pick<LightingSnapshotDTO,'mapId'|'mapAssetRefs'>={}):LightingSnapshotDTO {
-  const result:unknown={schemaVersion:capture.schemaVersion,...map,lights:capture.lights.map(light=>{
+  const result:unknown={schemaVersion:capture.schemaVersion,...(capture.ambientExposure !== undefined ? {ambientExposure:capture.ambientExposure} : {}),...map,lights:capture.lights.map(light=>{
     requireInput(light !== null && typeof light==='object','nativeLight');
     requireInput(light.pose !== null && typeof light.pose==='object' && Array.isArray(light.pose.orientationQuat) && Array.isArray(light.colorLinearRGB),'nativeLight.pose');
     if(light.colorInputRGB!==undefined)requireInput(Array.isArray(light.colorInputRGB),'nativeLight.color');

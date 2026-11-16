@@ -16,6 +16,8 @@ export interface EditorSnapshot {
   placement?: { lightId: string; kind: LightKind };
   metrics?: SceneMetrics;
   renderMode: RenderMode;
+  ambientExposure: number;
+  showBulbs: boolean;
   interactionMode: InteractionMode;
   busy: boolean;
   applying: boolean;
@@ -32,7 +34,7 @@ export interface EditorSnapshot {
 }
 const initialSnapshot = (): EditorSnapshot => ({
   phase: 'idle', capabilities: null, session: null, drafts: [], draftSeq: 0,
-  renderMode: 'relight', interactionMode: 'light', busy: false, applying: false,
+  renderMode: 'relight', ambientExposure: 0.50, showBulbs: false, interactionMode: 'light', busy: false, applying: false,
   reconstructionBusy: false, error: null, notice: null, colorHex: '#FFE0B8', lastSnapshot: null, restoring: false, restorationPending: false,
 });
 function draftsFrom(state: SessionState): LightDraft[] {
@@ -48,6 +50,7 @@ function errorMessage(error: unknown): string {
 /** Coordinates native state; an optional port commits captured results to the project service. */
 export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
   private restorationLights: LightDraft[] | null = null;
+  private restorationExposure: number | null = null;
   private restorationTargetSeq: number | null = null;
   private templateReference:SceneReferenceDTO|null=null;
   private projectId = "demo";
@@ -59,6 +62,8 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
   private unsubscribe: (() => void)[] = [];
   private draftTimer: ReturnType<typeof setTimeout> | null = null;
   private draining: Promise<void> | null = null;
+  private appearanceWork: Promise<void> | null = null;
+  private appearanceVersion = 0;
   private active = true;
   private colorInputDirty = false;
   private viewReadySessionId: string | null = null;
@@ -104,12 +109,15 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       if (generation !== this.generation) return;
       ++this.generation;
       ++this.sceneGeneration;
+      ++this.appearanceVersion;
+      this.appearanceWork = null;
       this.unsubscribe.forEach((unsubscribe) => unsubscribe());
       this.unsubscribe = [];
       this.cancelDraftTimer();
       const session = this.snapshot.session;
       this.draining = null;
       this.restorationLights = null;
+      this.restorationExposure = null;
       this.templateReference=null;
       this.restorationTargetSeq = null;
       this.colorInputDirty = false;
@@ -130,6 +138,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
         if (generation !== this.generation) return;
         this.projectId = opened.projectId;
         this.restorationLights = opened.lights ?? null;
+        this.restorationExposure = opened.ambientExposure ?? 0.50;
         this.patch({ appliedPresetRevisionId:opened.sourcePresetRevisionId,savedRevisionId: opened.revisionId, referenceImageUri: opened.referenceImageUri, restorationPending: !!opened.lights });
         await this.createScene(generation, opened.mapId);
         return;
@@ -152,6 +161,8 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
 
   private async createScene(generation: number, mapId?: string): Promise<void> {
     const sceneGeneration = ++this.sceneGeneration;
+    ++this.appearanceVersion;
+    this.appearanceWork = null;
     this.restorationTargetSeq = null;
     this.templateReference=null;
     const old = this.snapshot.session;
@@ -173,12 +184,13 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       if (old) { await this.engine.closeScene(old.sessionId); oldClosed = true; }
       if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
       // 'demo' identifies this harness only; it is not a persisted Project record.
-      const opened = await this.engine.openScene({ projectId: this.projectId, mode: 'ar', ...(this.technicalDemo ? {depthProfile: this.reconstruct ? 'computeReconstruct' as const : 'depthartDemo' as const} : {}), ...(mapId ? { mapId } : {}) });
+      const opened = await this.engine.openScene({ projectId: this.projectId, mode: 'ar', ...(this.technicalDemo ? {depthProfile: this.reconstruct ? 'computeReconstruct' as const : 'depthartDemo' as const} : {depthProfile:'productReconstruct' as const}), ...(mapId ? { mapId } : {}) });
       if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) {
         await this.engine.closeScene(opened.sessionId);
         return;
       }
-      this.patch({ session: opened, drafts: draftsFrom(opened), selectedLightId: opened.lights[0]?.lightId, draftSeq: opened.appliedDraftSeq });
+      this.patch({ ambientExposure: this.restorationExposure ?? opened.ambientExposure ?? 0.50, showBulbs: opened.showBulbs ?? false, session: opened, drafts: draftsFrom(opened), selectedLightId: opened.lights[0]?.lightId, draftSeq: opened.appliedDraftSeq });
+      if (!this.restorationLights) this.restorationExposure = null;
       this.patch(this.snapshot.capabilities?.arSupported
         ? { notice: '正在绑定原生预览…' }
         : { phase: 'unsupported', busy: false, notice: 'AR 补光需要支持 ARKit 的真实 iPhone。当前已绑定原生预览；模拟器无法提供相机和空间追踪。' });
@@ -190,7 +202,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
   }
   readonly newScene = async (): Promise<void> => {
     if (this.snapshot.busy || !this.snapshot.capabilities?.arSupported) return;
-    this.restorationLights = null;this.restorationTargetSeq=null;this.patch({restorationPending:false,appliedPresetRevisionId:undefined});
+    this.restorationLights = null;this.restorationExposure=0.50;this.restorationTargetSeq=null;this.patch({restorationPending:false,appliedPresetRevisionId:undefined});
     await this.createScene(this.generation);
   };
   readonly restoreLatest = async (): Promise<void> => {
@@ -202,6 +214,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
         const opened=await this.projectPort.open();
         if(generation!==this.generation)return;
         this.restorationLights=opened.lights??null;
+        this.restorationExposure=opened.ambientExposure??0.50;
         this.patch({appliedPresetRevisionId:opened.sourcePresetRevisionId,savedRevisionId:opened.revisionId,referenceImageUri:opened.referenceImageUri,restorationPending:!!opened.lights});
         await this.createScene(generation,opened.mapId);
       } catch(error) {if(generation===this.generation)this.patch({busy:false,error:errorMessage(error)});}
@@ -223,7 +236,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       const editing = newerLights ? next : current;
       const observation = newerEvent ? next : current;
       next = {...observation, lights: editing.lights, stateRevision: editing.stateRevision,
-        appliedDraftSeq: editing.appliedDraftSeq, source: newerLights ? next.source : undefined};
+        appliedDraftSeq: editing.appliedDraftSeq, ambientExposure: editing.ambientExposure, source: newerLights ? next.source : undefined};
     }
     const draftsAccepted = epochChanged || next.appliedDraftSeq >= this.snapshot.draftSeq;
     if (epochChanged) {this.cancelDraftTimer();this.templateReference=null;}
@@ -254,6 +267,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     const rgb = selected?.colorInputRGB ?? next.lights.find(light => light.lightId === selectedLightId)?.colorLinearRGB;
     this.patch({
       session: next, drafts, selectedLightId, draftSeq,
+      ...(draftsAccepted && this.restorationExposure === null ? {ambientExposure: next.ambientExposure ?? this.snapshot.ambientExposure} : {}),
       ...(epochChanged ? {metrics: undefined} : {}),
       ...(placed ? {placement: undefined, error: null} : {}),
       ...(draftsAccepted && !this.colorInputDirty && rgb ? { colorHex: linearRGBToHex(rgb) } : {}),
@@ -270,7 +284,8 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     const lights=this.restorationLights;this.restorationLights=null;
     const draftSeq=Math.max(this.snapshot.draftSeq,state.appliedDraftSeq)+1;
     this.restorationTargetSeq=draftSeq;
-    this.patch({drafts:lights,draftSeq,restorationPending:true});
+    const ambientExposure=this.restorationExposure??0.50;this.restorationExposure=null;
+    this.patch({drafts:lights,draftSeq,ambientExposure,restorationPending:true});
     void this.flushDrafts().catch(()=>undefined);
   }
   private onNativeError(error: NativeError): boolean {
@@ -374,6 +389,35 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       if (request === this.modelRequestSequence && generation === this.generation && sceneGeneration === this.sceneGeneration && this.matches(context)) this.patch({error: errorMessage(error)});
     }
   }
+  readonly setAmbientExposure = (value: number): void => {
+    if (!this.canEdit() || !Number.isFinite(value)) return;
+    const ambientExposure = Math.round(Math.max(0, Math.min(1.20, value)) * 20) / 20;
+    if (ambientExposure === this.snapshot.ambientExposure) return;
+    this.cancelDraftTimer();
+    this.patch({ambientExposure, draftSeq: this.snapshot.draftSeq + 1, error: null});
+    this.previewAppearance({ambientExposure, showBulbs: this.snapshot.showBulbs});
+  };
+  readonly completeAmbientExposure = (value: number): void => {this.setAmbientExposure(value); void this.flushDrafts().catch(() => undefined);};
+  readonly resetAmbientExposure = (): void => this.completeAmbientExposure(0.50);
+  private previewAppearance(appearance: {ambientExposure?: number; showBulbs?: boolean}): Promise<void> {
+    if (!this.snapshot.session || !this.engine.setSceneAppearance) return Promise.resolve();
+    const version = ++this.appearanceVersion, generation = this.generation, sceneGeneration = this.sceneGeneration;
+    const context = this.context();
+    const work = (this.appearanceWork ?? Promise.resolve()).catch(() => {}).then(async () => {
+      if (version !== this.appearanceVersion || generation !== this.generation || sceneGeneration !== this.sceneGeneration || !this.matches(context)) return;
+      const next = await this.engine.setSceneAppearance!(context, appearance);
+      if (generation === this.generation && sceneGeneration === this.sceneGeneration && this.matches(context)) this.receive(next);
+    }).catch(error => {if (generation === this.generation && sceneGeneration === this.sceneGeneration && this.matches(context)) this.patch({error: errorMessage(error)});});
+    this.appearanceWork = work;
+    void work.then(() => {if (this.appearanceWork === work) this.appearanceWork = null;});
+    return work;
+  }
+  readonly toggleBulbs = async (): Promise<void> => {
+    if (!this.snapshot.session || this.snapshot.busy || !this.engine.setSceneAppearance) return;
+    const showBulbs = !this.snapshot.showBulbs;
+    this.patch({showBulbs});
+    await this.previewAppearance({ambientExposure: this.snapshot.ambientExposure, showBulbs});
+  };
   readonly setRenderMode = (renderMode: RenderMode): void => this.patch({ renderMode });
   readonly setInteractionMode = (interactionMode: InteractionMode): void => {
     if(interactionMode==='calibrate'&&this.snapshot.session?.pipeline)return;
@@ -483,12 +527,16 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     const generation = this.generation;
     const sceneGeneration = this.sceneGeneration;
     try {
+      if (this.appearanceWork) await this.appearanceWork;
+      if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
       while (this.snapshot.session && this.snapshot.draftSeq > this.snapshot.session.appliedDraftSeq) {
+        if (this.appearanceWork) await this.appearanceWork;
+        if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
         const context = this.context();
         const seq = this.snapshot.draftSeq;
         const lights = this.snapshot.drafts;
         this.patch({ applying: true });
-        const result = await this.engine.applyDraft(context, seq, lights);
+        const result = await this.engine.applyDraft(context, seq, lights, ...(!this.technicalDemo ? [this.snapshot.ambientExposure] : []));
         if (generation !== this.generation || sceneGeneration !== this.sceneGeneration || !this.matches(context)) return;
         this.receive(result.state);
         if (result.state.appliedDraftSeq < seq) throw new Error('原生场景未接受最新灯光参数，请重试。');
@@ -576,7 +624,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       if(result.status!=='resolved'){this.patch({error:this.translationNotice(result)});return;}
       const sequence=Math.max(this.snapshot.draftSeq,this.snapshot.session?.appliedDraftSeq??0)+1;
       commandStarted=true;submittedSequence=sequence;
-      const applied=await this.engine.applyDraft(context,sequence,[...result.value]);
+      const applied=await this.engine.applyDraft(context,sequence,[...result.value], ...(!this.technicalDemo ? [this.snapshot.ambientExposure] : []));
       if(generation!==this.generation||sceneGeneration!==this.sceneGeneration||!this.matches(context))return;
       if(applied.state.sessionId!==context.sessionId||applied.state.sceneEpoch!==context.sceneEpoch)throw new Error('原生模板确认不属于当前场景。');
       this.receive(applied.state);

@@ -45,6 +45,9 @@ final class RelightRuntime {
     private var previewReady = false
     private var depthModel: DepthModelKind
     private let depthARTDemo: Bool
+    private let productReconstruct: Bool
+    private var committedAmbientExposure: Double = 0.5
+    private var previewAmbientExposure: Double = 0.5
     private var deviceDefault: Bool
     private var usesSceneDepth: Bool
     private var modelGeneration: UInt64 = 0
@@ -73,11 +76,14 @@ final class RelightRuntime {
     var onPreviewReady: (([String: Any]) -> Void)?
 
     init(sessionId: String, sceneEpoch: UInt64, projectId: String, resourceBundle: Bundle,
-         store: SceneStore, restored: LoadedScene?, mode: String = "ar", sourceAssetId: String? = nil, image: CVPixelBuffer? = nil, imageIdentity: String? = nil, imageDepthCache: ImageDepthCache = ImageDepthCache(), depthModel: DepthModelKind = .defaultModel, deviceDefault: Bool = true, depthARTDemo: Bool = false, reconstruct: Bool = false, eventSink: @escaping EventSink) throws {
+         store: SceneStore, restored: LoadedScene?, mode: String = "ar", sourceAssetId: String? = nil, image: CVPixelBuffer? = nil, imageIdentity: String? = nil, imageDepthCache: ImageDepthCache = ImageDepthCache(), depthModel: DepthModelKind = .defaultModel, deviceDefault: Bool = true, depthARTDemo: Bool = false, reconstruct: Bool = false, productReconstruct: Bool = false, eventSink: @escaping EventSink) throws {
         if mode == "image", image == nil || sourceAssetId?.isEmpty != false {throw RelightError(code:"INVALID_SOURCE",message:"Image scenes require decoded pixels and a sourceAssetId.")}
         self.imageDepthCache=imageDepthCache
         self.sceneMode = mode; self.sourceAssetId = sourceAssetId; self.sourceImage = image
         self.depthARTDemo = depthARTDemo
+        self.productReconstruct = productReconstruct
+        self.committedAmbientExposure = restored?.ambientExposure ?? 0.5
+        self.previewAmbientExposure = restored?.ambientExposure ?? 0.5
         self.depthModel = depthModel
         self.deviceDefault = deviceDefault
         self.usesSceneDepth = !reconstruct && mode == "ar" && deviceDefault && Self.supportsSceneDepth
@@ -86,7 +92,7 @@ final class RelightRuntime {
         self.store = store; self.restore = restored; self.eventSink = eventSink
         if mode == "image" {geometryStatus="stale"}
         publishedLights = restored?.lights ?? []
-        exchange.update { $0.lights = publishedLights; $0.imageMode = mode == "image" }
+        exchange.update { $0.lights = publishedLights; $0.imageMode = mode == "image"; $0.ambientExposure = Float(committedAmbientExposure) }
         if mode == "image",let sourceAssetId,let imageIdentity,let root=resourceBundle.resourceURL {
             for model in DepthModelKind.allCases where !model.isDepthART {
                 let names=[root.appendingPathComponent(model.resourceName+".manifest.json"),root.appendingPathComponent("Models/"+model.resourceName+".manifest.json")]
@@ -158,6 +164,7 @@ final class RelightRuntime {
         if reconstruct {
             let session = try ReconstructSession(device: renderer.device, resources: resourceBundle, exchange: exchange, preprocessor: renderer)
             self.reconstruction = session
+            if productReconstruct { session.selectInitial(pipeline:"coremlMetal",model:.daV2Small) }
             renderer.reconstructDraw = { [weak session] view in session?.draw(view) }
             session.onState = { [weak self] state, reason in
                 guard let self, !self.versions.closed else { return }
@@ -246,7 +253,7 @@ final class RelightRuntime {
             "depthStatus": geometryStatus == "valid" ? "available" : (lifecycle == "created" || modelState == "loading" ? "preparing" : "waiting"),
             "modelState": modelState, "tracking": sceneMode == "image" ? "notApplicable" : status.tracking, "mapping": sceneMode == "image" ? "notApplicable" : status.mapping,
             "calibrationSelected": renderState.selectedCalibration != nil, "geometryStatus": geometryStatus,
-            "lights": lights, "canSave": lifecycle == "running" && (sceneMode == "image" || status.canSave) && !closing]
+            "lights": lights, "ambientExposure": previewAmbientExposure, "showBulbs": renderState.showBulbs, "canSave": lifecycle == "running" && (sceneMode == "image" || status.canSave) && !closing]
         value["successfulPredictionCount"] = engine?.successfulPredictionCount ?? 0
         if let milliseconds = engine?.lastSuccessfulInferenceMilliseconds { value["inferenceMilliseconds"] = milliseconds }
         if let valueMs = depthDiagnostics.firstReadyMilliseconds { value["firstDepthReadyMilliseconds"] = valueMs }
@@ -334,10 +341,10 @@ final class RelightRuntime {
                 throw RelightError(code: "STALE_VIEWPORT", message: "This view no longer owns the native preview.")
             }
             viewport = size; viewportOrientation = orientation; viewportRevision += 1
-            if let r = reconstruction, lifecycle == "running" {
+            if let r = reconstruction, lifecycle == "running", sceneMode == "ar" {
                 await r.change(pipeline:r.pipeline,model:depthModel,timing:r.timing,epoch:epoch,running:true)
             }
-            if sceneMode == "image" { updateImageFrame(epoch: epoch) }
+            if sceneMode == "image" { updateImageFrame(epoch: epoch); reconstruction?.metal.invalidateDraw(); reconstruction?.redraw() }
             previewReady = attachedView != nil
             event()
             if previewReady { onPreviewReady?(currentState()) }
@@ -408,6 +415,9 @@ final class RelightRuntime {
         guard let selected = DepthModelKind(rawValue:model), ["matched","live"].contains(timing),
               (pipeline == "coremlMetal" && selected == .daV2Small) || (["typegpu","typegpuMetal"].contains(pipeline) && selected.isDepthART) else {
             throw RelightError(code:"INVALID_PIPELINE",message:"该模型与所选管线不匹配。")
+        }
+        guard !productReconstruct || (pipeline == "coremlMetal" && selected == .daV2Small && timing == "matched") else {
+            throw RelightError(code:"INVALID_PIPELINE",message:"Product reconstruction uses coremlMetal, DA V2 Small and matched timing.")
         }
         guard availableReconstructCombinations.contains(["pipeline":pipeline,"model":model]) else {
             let rejected = rejectedReconstructCombinations.first { $0["pipeline"] == pipeline && $0["model"] == model }
@@ -492,7 +502,10 @@ final class RelightRuntime {
             lifecycle = "running"; status = SessionStatus(epoch: versions.processingEpoch)
             exchange.update { $0.epoch = versions.processingEpoch; $0.imageMode = true; $0.lightingEnabled = true }
             updateImageFrame(epoch: versions.processingEpoch)
-            renderer.resume(); engine.resume(epoch: versions.processingEpoch)
+            renderer.resume()
+            if let r = reconstruction {
+                await r.change(pipeline:r.pipeline,model:depthModel,timing:r.timing,epoch:versions.processingEpoch,running:true)
+            } else { engine.resume(epoch: versions.processingEpoch) }
             submitImageIfNeeded()
             event(source: "command", requestId: command.requestId)
             return currentState()
@@ -560,6 +573,11 @@ final class RelightRuntime {
         let state = exchange.read()
         guard isReconstruct, lifecycle == "running", state.lightingEnabled,
               let frame = state.shownFrame, frame.trackingNormal, let light = state.lights.first(where: { $0.lightId == id }) else { return false }
+        if sceneMode == "image" {
+            let displayed = CGPoint(x: CGFloat(light.u), y: CGFloat(light.v)).applying(frame.displayTransform)
+            freeGesture = (id, light.zPreview, displayed, viewportRevision)
+            return true
+        }
         let clip = frame.projection * simd_inverse(frame.geometry.cameraToWorld) * SIMD4(light.worldPosition,1)
         guard clip.w > 0.01 else { return false }
         freeGesture = (id,simd_distance(light.worldPosition,ReconstructProjection.origin(frame)),
@@ -572,6 +590,14 @@ final class RelightRuntime {
               let frame = state.shownFrame, frame.trackingNormal,
               var light = state.lights.first(where: { $0.lightId == gesture.id }) else { cancelFreeGesture(); return }
         let uv = CGPoint(x:gesture.uv.x+translation.x,y:gesture.uv.y+translation.y)
+        if sceneMode == "image" {
+            guard let imageUV = try? imagePoint(uv) else { return }
+            light.u = Float(imageUV.x); light.v = Float(imageUV.y)
+            light.zPreview = max(0.2, min(2, gesture.distance / Float(scale)))
+            exchange.update { $0.gestureLight = light }
+            reconstruction?.redraw()
+            return
+        }
         let range = max(0.08,min(20,gesture.distance/Float(scale)))
         light.basePosition = ReconstructProjection.worldPoint(uv,distance:range,frame:frame) - SIMD3(0,light.height,0)
         exchange.update { $0.gestureLight = light }
@@ -587,8 +613,14 @@ final class RelightRuntime {
               let light = exchange.read().gestureLight, gesture.id == light.lightId else { return }
         defer { cancelFreeGesture() }
         let epoch = versions.processingEpoch
-        try await coordinator.commitFreeMove(lightId:light.lightId,position:light.worldPosition,epoch:epoch)
-        try ensureEpoch(epoch)
+        if sceneMode == "image" {
+            exchange.update { state in
+                if let index = state.lights.firstIndex(where: { $0.lightId == light.lightId }) { state.lights[index] = light }
+            }
+        } else {
+            try await coordinator.commitFreeMove(lightId:light.lightId,position:light.worldPosition,epoch:epoch)
+            try ensureEpoch(epoch)
+        }
         publishedLights = exchange.read().lights
         event("onLightChanged",source:"gesture",documentChanged:true)
     }
@@ -644,12 +676,23 @@ final class RelightRuntime {
                 throw RelightError(code: "LIGHT_NOT_PLACED", message: "Select an existing light before aiming.")
             }
             let aspect = Float(frame.geometry.imageWidth)/Float(frame.geometry.imageHeight), light = next[index]
-            let origin = SIMD3((light.u-0.5)*max(1,aspect),(0.5-light.v)*max(1,1/aspect),-1+light.zPreview)
-            guard let snapshot=exchange.read().depth,let targetDepth=ImageGeometry.surfaceDepth(snapshot,
-                imageSize:SIMD2(frame.geometry.imageWidth,frame.geometry.imageHeight),uv:SIMD2(Float(uv.x),Float(uv.y))) else {
-                throw RelightError(code:"NO_SURFACE",message:"Wait for image depth before choosing a light target.")
+            let targetZ: Float
+            let originZ: Float
+            if let reconstruction {
+                let sampled = await reconstruction.metal.imageSurfaceZ(at: SIMD2(Float(uv.x), Float(uv.y)), epoch: epoch)
+                try ensureEpoch(epoch)
+                targetZ = sampled ?? -0.35
+                originZ = light.zPreview
+            } else {
+                guard let snapshot=exchange.read().depth,let targetDepth=ImageGeometry.surfaceDepth(snapshot,
+                    imageSize:SIMD2(frame.geometry.imageWidth,frame.geometry.imageHeight),uv:SIMD2(Float(uv.x),Float(uv.y))) else {
+                    throw RelightError(code:"NO_SURFACE",message:"Wait for image depth before choosing a light target.")
+                }
+                targetZ = -targetDepth
+                originZ = -1 + light.zPreview
             }
-            let target = SIMD3((Float(uv.x)-0.5)*max(1,aspect),(0.5-Float(uv.y))*max(1,1/aspect),-targetDepth)
+            let origin = SIMD3((light.u-0.5)*max(1,aspect),(0.5-light.v)*max(1,1/aspect),originZ)
+            let target = SIMD3((Float(uv.x)-0.5)*max(1,aspect),(0.5-Float(uv.y))*max(1,1/aspect),targetZ)
             let direction = target-origin
             guard simd_length_squared(direction)>1e-10 else { throw RelightError(code:"INVALID_AIM",message:"Choose a target away from the emitter.") }
             let q = simd_quatf(from:SIMD3(0,0,-1),to:simd_normalize(direction)).vector
@@ -662,8 +705,25 @@ final class RelightRuntime {
         event("onLightChanged",source:source,requestId:command.requestId,documentChanged:changed)
         return currentState()
     }
-    func applyDraft(_ context: [String: Any], draftSeq: UInt64, lights: [[String: Any]]) async throws -> [String: Any] {
+    /// Appearance changes are transient until applyDraft commits ambient with lights.
+    func setSceneAppearance(_ context: [String: Any], appearance: [String:Any]) async throws -> [String:Any] {
         let command = try validate(context)
+        let ambient = try SceneAppearance.parseAmbient(appearance["ambientExposure"])
+        let bulbs = try SceneAppearance.parseBulbs(appearance["showBulbs"])
+        await acquireMutation(); defer { releaseMutation() }
+        try versions.validate(command)
+        if let ambient { previewAmbientExposure = ambient }
+        exchange.update {
+            if let ambient { $0.ambientExposure = Float(ambient) }
+            if let bulbs { $0.showBulbs = bulbs }
+        }
+        reconstruction?.redraw()
+        event(source:"command",requestId:command.requestId)
+        return currentState()
+    }
+    func applyDraft(_ context: [String: Any], draftSeq: UInt64, lights: [[String: Any]], ambientExposure: Double? = nil) async throws -> [String: Any] {
+        let command = try validate(context)
+        let ambient = try SceneAppearance.ambient(ambientExposure)
         try LightDraft.validateBridgeFields(lights)
         let drafts = try JSONDecoder().decode([LightDraft].self, from: JSONSerialization.data(withJSONObject: lights))
         try LightDraft.validateCollection(drafts,space:sceneMode == "image" ? "imageUV" : "arWorld")
@@ -694,10 +754,12 @@ final class RelightRuntime {
             next.append(light)
         }
         let epoch=versions.processingEpoch
-        if sceneMode == "ar" { try await coordinator.applyLights(next,epoch:epoch);try ensureEpoch(epoch) }
-        else { exchange.update { $0.lights=next } }
+        if sceneMode == "ar" { try await coordinator.applyLights(next,epoch:epoch,ambientExposure:ambient.map(Float.init));try ensureEpoch(epoch) }
+        else { exchange.update { $0.lights=next; if let ambient { $0.ambientExposure=Float(ambient) } } }
         let latest=exchange.read().lights
-        let changed=latest.map({$0.snapshot(lightId:$0.lightId)}) != publishedLights.map({$0.snapshot(lightId:$0.lightId)})
+        let ambientChanged = ambient.map { $0 != committedAmbientExposure } ?? false
+        if let ambient { committedAmbientExposure = ambient; previewAmbientExposure = ambient }
+        let changed=ambientChanged || latest.map({$0.snapshot(lightId:$0.lightId)}) != publishedLights.map({$0.snapshot(lightId:$0.lightId)})
         publishedLights=latest
         versions.applyDraft(draftSeq)
         event("onLightChanged",source:"command",requestId:command.requestId,documentChanged:changed)
@@ -726,7 +788,7 @@ final class RelightRuntime {
         let permit = ArchiveCommitPermit(); activeCapturePermit = permit
         defer { permit.invalidate(); activeCapturePermit = nil }
         let snapshot = try await store.save(map: map, lights: publishedLights, frame: frame, sourceAssetId: sourceAssetId,
-            appliedDraftSeq: versions.appliedDraftSeq, stateRevision: revision, permit: permit)
+            appliedDraftSeq: versions.appliedDraftSeq, stateRevision: revision, ambientExposure: committedAmbientExposure, permit: permit)
         try ensureEpoch(epoch)
         return snapshot.dictionary
     }
@@ -865,11 +927,16 @@ final class RelightRuntime {
             intrinsics:matrix_identity_float3x3,cameraToWorld:matrix_identity_float4x4)
         var frame=FramePacket(geometry:geometry,image:image,displayTransform:display,
             projection:ImageGeometry.projection(imageSize:size,imageToDisplay:display),trackingNormal:true,calibration:nil)
-        frame.imageMode=true;imageFrame=frame
+        frame.imageMode=true
+        if let key = imageCacheKeys[depthModel] {
+            let content = key.sourceIdentity.split(separator: "|").last.map(String.init) ?? key.sourceIdentity
+            frame.reconstructImageKey = content + "|" + key.modelFingerprint + "|reconstruct-v2-surface-v1"
+        }
+        imageFrame=frame
         exchange.update { $0.frame=frame;$0.epoch=epoch;$0.imageMode=true }
     }
     private func submitImageIfNeeded() {
-        guard sceneMode == "image", lifecycle == "running", modelState == "ready", let frame=imageFrame else { return }
+        guard !isReconstruct, sceneMode == "image", lifecycle == "running", modelState == "ready", let frame=imageFrame else { return }
         if let key=imageCacheKeys[depthModel],let cached=imageDepthCache.value(for:key) {
             exchange.update { $0.depth=ImageGeometry.rebased(cached,source:frame.geometry) }
             if geometryStatus != "valid" { geometryStatus="valid";geometryMessage=nil;event("onGeometryState") }

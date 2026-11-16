@@ -35,12 +35,12 @@ export function validateCloudDocument(input:unknown):asserts input is CloudDocum
   const presets=new Set(doc.presets.map(r=>r.presetRevisionId));
   const revisions=new Map(doc.revisions.map(r=>[r.revisionId,r]));unique(doc.revisions.map(r=>r.revisionId),'revisions.duplicate');
   for(const r of doc.revisions){
-    object(r,['revisionId','projectId','parentRevisionId','sourcePresetRevisionId','mapId','schemaVersion','createdAt','lights'],'revision');
+    object(r,['revisionId','projectId','parentRevisionId','sourcePresetRevisionId','mapId','schemaVersion','createdAt','lights','ambientExposure'],'revision');
     validateId(r.revisionId);validateUTC(r.createdAt);requireInput(r.projectId===p.projectId,'revision.projectId');
     if(r.parentRevisionId){validateId(r.parentRevisionId);requireInput(revisions.has(r.parentRevisionId),'parentRevisionId');}
     if(r.sourcePresetRevisionId)requireInput(presets.has(r.sourcePresetRevisionId),'sourcePresetRevisionId');
     const m=r.mapId?maps.get(r.mapId):undefined;if(r.mapId)requireInput(m,'revision.mapId');
-    validateLightingSnapshot({schemaVersion:r.schemaVersion,lights:r.lights,...(m?{mapId:m.mapId,mapAssetRefs:{worldMapAssetId:m.worldMapAssetId,...(m.mapPreviewAssetId?{mapPreviewAssetId:m.mapPreviewAssetId}:{})}}:{})});
+    validateLightingSnapshot({schemaVersion:r.schemaVersion,lights:r.lights,ambientExposure:r.ambientExposure,...(m?{mapId:m.mapId,mapAssetRefs:{worldMapAssetId:m.worldMapAssetId,...(m.mapPreviewAssetId?{mapPreviewAssetId:m.mapPreviewAssetId}:{})}}:{})});
     if(r.lights.some(l=>l.space==='imageUV'))requireInput(assets.get(p.sourceAssetId as string)?.kind==='image','sourceAssetId');
     const seen=new Set<string>();let cursor:typeof r|undefined=r;
     while(cursor){requireInput(!seen.has(cursor.revisionId),'revision.cycle');seen.add(cursor.revisionId);cursor=cursor.parentRevisionId?revisions.get(cursor.parentRevisionId):undefined;}

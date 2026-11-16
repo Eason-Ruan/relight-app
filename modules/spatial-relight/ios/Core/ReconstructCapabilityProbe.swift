@@ -44,6 +44,13 @@ enum ReconstructCapabilityProbe {
         }
     }
 
+    static func productDictionary(_ report: Report) -> [String:Any] {
+        ["stage":"native-prediction","dynamicWebGPUPreflightRequired":false,
+         "validation":"V2 resource metadata and native Metal/Float16 output backing; Core ML load/compile is checked on scene start",
+         "native":report.native.dictionary,"resources":report.resources.mapValues(\.dictionary),"rejected":report.rejected,
+         "dynamicChecks":["Core ML model load/compile","Float16 output backing","Metal reconstruction pipelines"]]
+    }
+
     static func inspect(resourceBundle:Bundle, modelBundle:Bundle = .main, arSupported:Bool,
                         device:MTLDevice? = MTLCreateSystemDefaultDevice()) -> Report {
         let native = inspectDevice(device, resourceBundle:resourceBundle)
@@ -82,6 +89,16 @@ enum ReconstructCapabilityProbe {
         }
         return Report(combinations:combinations,models:DepthModelKind.allCases.filter { resources[$0.rawValue]?.available == true },
                       resources:resources,native:native,rejected:rejected)
+    }
+
+    /// Photo reconstruction needs native V2 resources and Metal, independently
+    /// of ARKit support and every Dawn/WebGPU interop requirement.
+    static func inspectProduct(resourceRoot: URL?, native: DeviceEvidence) -> Report {
+        let full = inspect(resourceRoot:resourceRoot,modelRoot:nil,arSupported:true,native:native)
+        return Report(combinations:full.combinations.filter { $0["pipeline"] == "coremlMetal" },
+            models:full.models.filter { $0 == .daV2Small },
+            resources:full.resources.filter { $0.key == "daV2Small" },native:native,
+            rejected:full.rejected.filter { $0["pipeline"] == "coremlMetal" })
     }
 
     private static func depthARTResource(_ model:DepthModelKind,root:URL?) -> ResourceEvidence {

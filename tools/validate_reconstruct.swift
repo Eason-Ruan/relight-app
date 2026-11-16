@@ -1,5 +1,5 @@
-// Standalone production-kernel checks. Compile RelightShaders.metal for macOS,
-// link its metallib, then pass that path to this executable. CPU texture reads
+// Standalone production-kernel checks. Pass RelightShaders.metal for runtime
+// source compilation, or a precompiled macOS metallib. CPU texture reads
 // are deliberately limited to test fixtures and never occur in the app path.
 import Foundation
 import Metal
@@ -48,7 +48,10 @@ final class Harness {
             throw CheckFailure(description: "Metal unavailable")
         }
         self.device = device; self.queue = queue; self.stats = stats; self.range = range
-        let library = try device.makeLibrary(URL: URL(fileURLWithPath: path))
+        let library: MTLLibrary
+        if URL(fileURLWithPath: path).pathExtension == "metal" {
+            library = try device.makeLibrary(source: String(contentsOfFile: path, encoding: .utf8), options: nil)
+        } else { library = try device.makeLibrary(URL: URL(fileURLWithPath: path)) }
         self.library = library
         var pipelines: [String: MTLComputePipelineState] = [:]
         for name in ["reconstructRangeReset", "reconstructRangeReduce", "reconstructHistogram", "reconstructRangeFinalize", "reconstructNormalize", "reconstructSurface"] {
@@ -100,6 +103,68 @@ final class Harness {
                                                         from: MTLRegionMake2D(0, 0, texture.width, texture.height), mipmapLevel: 0) }
         return output
     }
+    /// Deterministic photo/AR appearance acceptance against production fragment entry point.
+    func checkAppearance() throws {
+        let camera = texture(.bgra8Unorm, width: 2, height: 2)
+        let rgb = SIMD3<Float>(90 / 255, 130 / 255, 170 / 255)
+        let pixels: [UInt8] = Array(repeating: [170,130,90,255], count: 4).flatMap { $0 }
+        pixels.withUnsafeBytes { camera.replace(region: MTLRegionMake2D(0,0,2,2), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: 8) }
+        let surface = texture(.rgba16Float, width: 2, height: 2)
+        let field = Array(repeating: SIMD4<Float16>(0,0,1,0.5), count: 4)
+        field.withUnsafeBytes { surface.replace(region: MTLRegionMake2D(0,0,2,2), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: 16) }
+        let target = texture(.rgba16Float, width: 32, height: 32)
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.vertexFunction = library.makeFunction(name: "relightFullscreenVertex")
+        descriptor.fragmentFunction = library.makeFunction(name: "reconstructFragment")
+        descriptor.colorAttachments[0].pixelFormat = .rgba16Float
+        let pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+        // All 15 float4s belong to one production lamp, including nine source samples.
+        let lamp: [SIMD4<Float>] = [SIMD4(0,0,0.5,0),SIMD4(0,0,-1,0.5),SIMD4(1,0,0,0),SIMD4(0,1,0,0),SIMD4(1,0.72,0.46,0.8),SIMD4(0.5,0,0,0)] + Array(repeating: SIMD4(0,0,0.5,0), count: 9)
+        func draw(ambient: Float, mode: UInt32 = 1, count: UInt32 = 0, displayToImage: simd_float3x3 = matrix_identity_float3x3) throws -> [Float] {
+            var params = DrawParams(); params.lightCount = count; params.showBulbs = 0; params.mode = mode; params.displayToImage = displayToImage
+            params.look = SIMD4(ambient,0.85,0.22,0); params.effects = SIMD4(0.55,1,1,0)
+            let command = queue.makeCommandBuffer()!, pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = target; pass.colorAttachments[0].loadAction = .clear; pass.colorAttachments[0].storeAction = .store
+            let e = command.makeRenderCommandEncoder(descriptor: pass)!; e.setRenderPipelineState(pipeline)
+            e.setFragmentBytes(&params,length:MemoryLayout<DrawParams>.stride,index:0)
+            lamp.withUnsafeBytes { e.setFragmentBytes($0.baseAddress!,length:$0.count,index:1) }
+            e.setFragmentTexture(camera,index:0); e.setFragmentTexture(camera,index:1); e.setFragmentTexture(surface,index:2)
+            e.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3); e.endEncoding(); command.commit(); command.waitUntilCompleted()
+            try check(command.status == .completed,"Appearance command failed")
+            return readSurface(target).map(Float.init)
+        }
+        let original = try draw(ambient: 0.5, mode: 0, count: 1)
+        let zero = try draw(ambient: 0.5)
+        try check(original == zero,"Zero lamps at default ambient must preserve original pixels exactly")
+        for ambient: Float in [0,0.5,1.2] {
+            let cameraMode = try draw(ambient: ambient, mode: 0, count: 1)
+            try check(cameraMode == original,"Original mode changed when ambient changed")
+        }
+        for channel in 0..<3 { try check(abs(zero[(16*32+16)*4+channel] - rgb[channel]) < 0.0005,"BGRA source color changed: actual=\(zero[(16*32+16)*4+channel]), expected=\(rgb[channel]), channel=\(channel)") }
+        let fit = simd_float3x3(columns: (SIMD3(1,0,0),SIMD3(0,2,0),SIMD3(0,-0.5,1)))
+        let fitted = try draw(ambient: 1.2, mode: 0, count: 1, displayToImage: fit)
+        for y in 0..<32 { for x in 0..<32 {
+            let index = (y*32+x)*4
+            for channel in 0..<3 {
+                let expected = y < 8 || y >= 24 ? Float(0) : rgb[channel]
+                try check(abs(fitted[index+channel] - expected) < 0.0005,"Aspect-fit photo bounds/color changed")
+            }
+            try check(fitted[index+3] == 1,"Photo letterbox alpha changed")
+        } }
+        let dark = try draw(ambient: 0), bright = try draw(ambient: 1.2)
+        let litDark = try draw(ambient: 0,count: 1), litDefault = try draw(ambient: 0.5,count: 1), litBright = try draw(ambient: 1.2,count: 1)
+        for i in stride(from: 0, to: dark.count, by: 4) {
+            for channel in 0..<3 {
+                try check(abs(dark[i+channel]) <= 0.002,"Ambient zero retained unintended illumination")
+                try check(bright[i+channel] > dark[i+channel] + 0.1,"Ambient 1.2 did not brighten zero-lamp image")
+                try check(litDefault[i+channel] > litDark[i+channel] && litBright[i+channel] > litDefault[i+channel],"Ambient did not preserve monotonic lighting with fixed lamp")
+            }
+            try check(dark[i+3] == 1 && bright[i+3] == 1,"Appearance alpha coverage changed")
+        }
+        let repeated = try draw(ambient: 0.5,count: 1)
+        try check(repeated == litDefault,"Unchanged lamp/ambient produced different pixels")
+        print("PASS: original independent of ambient; exact zero-lamp original at 0.50; BGRA color/aspect-fit bounds; ambient 0/0.50/1.20; fixed-lamp monotonic response and deterministic redraw")
+    }
     func checkLighting(surface: MTLTexture) throws {
         try check(MemoryLayout<DrawParams>.stride == 288, "Swift/Metal draw ABI drift")
         let camera = texture(.bgra8Unorm, width: 2, height: 2)
@@ -142,6 +207,7 @@ final class Harness {
 func runChecks(path: String) throws {
     try check(MemoryLayout<DepthParams>.stride == 48, "Swift/Metal depth ABI drift")
     let h = try Harness(path: path)
+    try h.checkAppearance()
     let raw = h.texture(.r32Float, width: 8, height: 6), history = h.texture(.r32Float, width: 8, height: 6)
     let surface = h.texture(.rgba16Float, width: 8, height: 6)
     var data = [Float](repeating: 1000, count: 48)

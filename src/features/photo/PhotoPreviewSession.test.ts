@@ -7,7 +7,7 @@ const identity = {workspaceId: 'workspace', projectId: 'project', sourceAssetId:
 const lamp = (id: string): PhotoLight => ({id, kind: 'area', u: 0.2, v: 0.3, zPreview: 1, rgb: [1, 1, 1], intensity: 1, orientationQuat: [0, 0, 0, 1]});
 function deferred<T>() {let resolve!: (value: T) => void; const promise = new Promise<T>(done => {resolve = done;}); return {promise, resolve};}
 const turn = () => new Promise<void>(resolve => setTimeout(resolve, 0));
-function harness(id = 'scene') {
+function harness(id = 'scene', technicalDemo = false) {
   let state: SessionState = {sessionId: id, sceneEpoch: 1, eventSeq: 1, stateRevision: 1, appliedDraftSeq: 0, lifecycle: 'created', previewReady: true, viewportRevision: 1, depthModel: 'daV2Small', modelState: 'ready', tracking: 'normal', mapping: 'notAvailable', calibrationSelected: true, geometryStatus: 'valid', lights: [], canSave: true};
   const listeners = new Set<(state: SessionState) => void>();
   const emit = (patch: Partial<SessionState>) => {state = {...state, ...patch, eventSeq: state.eventSeq + 1, stateRevision: state.stateRevision + 1}; listeners.forEach(listener => listener(state)); return state;};
@@ -22,18 +22,19 @@ function harness(id = 'scene') {
     suspendScene: vi.fn(async () => emit({lifecycle: 'suspended', sceneEpoch: state.sceneEpoch + 1, source: 'command'})),
     resumeScene: vi.fn(async () => emit({lifecycle: 'running', source: 'command'})),
     getState: vi.fn(async () => ({...state, source: undefined})),
+    setSceneAppearance: vi.fn(async (_: unknown, appearance: {showBulbs?: boolean}) => emit({...appearance, source: 'command'})),
     setDepthModel: vi.fn(async (_: unknown, depthModel: 'daV2Small' | 'da3') => emit({depthModel, sceneEpoch: state.sceneEpoch + 1, source: 'command'})),
-    applyDraft: vi.fn(async (_: unknown, seq: number, drafts: LightDraft[]) => {
+    applyDraft: vi.fn(async (_: unknown, seq: number, drafts: LightDraft[], ambientExposure?: number) => {
       const pause = blocker; blocker = undefined; if (pause) await pause.promise;
       const lights = drafts.map(draft => ({...draft, colorLinearRGB: [1, 1, 1], colorTransformVersion: 'linear-srgb-v1'})) as LightSnapshot[];
-      return {status: 'applied' as const, state: emit({lights, appliedDraftSeq: seq, source: 'command'})};
+      return {status: 'applied' as const, state: emit({lights, ambientExposure, appliedDraftSeq: seq, source: 'command'})};
     }),
-    captureSnapshot: vi.fn(async (_: unknown, seq: number, revision: number) => ({schemaVersion: 2 as const, sourceAssetId: identity.sourceAssetId, appliedDraftSeq: seq, stateRevision: revision, createdAt: '2026-11-14T12:00:00.000Z', lights: state.lights})),
+    captureSnapshot: vi.fn(async (_: unknown, seq: number, revision: number) => ({schemaVersion: 2 as const, ambientExposure: state.ambientExposure, sourceAssetId: identity.sourceAssetId, appliedDraftSeq: seq, stateRevision: revision, createdAt: '2026-11-14T12:00:00.000Z', lights: state.lights})),
   } as unknown as SpatialRelightAdapter;
   let ui: readonly PhotoLight[] = [lamp('first'), lamp('second')];
   const changed = vi.fn((value: PhotoLight[]) => {ui = value;});
   const errors = vi.fn(), states = vi.fn();
-  const owner = new PhotoPreviewSession(engine, identity, {state: states, error: errors, lights: changed, currentLights: () => ui});
+  const owner = new PhotoPreviewSession(engine, identity, {state: states, error: errors, lights: changed, currentLights: () => ui}, {technicalDemo});
   return {engine, owner, changed, errors, states, emit, state: () => state,
     setUI: (next: readonly PhotoLight[]) => {ui = next; owner.setLights(next, false);}, ui: () => ui,
     block: () => {blocker = deferred<void>(); return blocker;},
@@ -127,4 +128,87 @@ describe('photo scene concurrency', () => {
     reply.resolve({...old.state(), lifecycle: 'suspended'}); await turn();
     expect(old.states.mock.calls).toHaveLength(count); expect(next.state().lifecycle).toBe('running'); next.owner.dispose();
   });
+});
+
+it('opens the product profile and captures exposure changes made immediately before save', async () => {
+  const h = harness('exposure'); await h.ready();
+  expect(h.engine.openScene).toHaveBeenCalledWith(expect.objectContaining({mode: 'image', depthProfile: 'productReconstruct'}));
+  h.owner.setAppearance(1.15, true, false);
+  const capture = await h.owner.capture();
+  expect(capture.ambientExposure).toBe(1.15);
+  expect(h.state().showBulbs).toBe(true);
+  expect(h.engine.setDepthModel).not.toHaveBeenCalled();
+  h.owner.setAppearance(0.50, true, false);
+  expect((await h.owner.capture()).ambientExposure).toBe(0.50); h.owner.dispose();
+});
+it('retains newer global exposure while an earlier lighting draft is still in flight', async () => {
+  const h = harness('exposure-race'); await h.ready();
+  h.owner.setAppearance(0.70, false, false);
+  const block = h.block(), capture = h.owner.capture(); await turn();
+  h.owner.setAppearance(0.90, false, false); block.resolve();
+  expect((await capture).ambientExposure).toBe(0.90); h.owner.dispose();
+});
+
+it('redraws photo exposure during a drag without replacing light drafts, then commits on release', async () => {
+  const h = harness('photo-drag'); await h.ready();
+  vi.mocked(h.engine.applyDraft).mockClear();
+  h.owner.setAppearance(0.75); await turn();
+  expect(h.engine.setSceneAppearance).toHaveBeenLastCalledWith(expect.anything(), {ambientExposure: 0.75, showBulbs: false});
+  h.owner.setAppearance(1.05); await turn();
+  expect(h.engine.setSceneAppearance).toHaveBeenLastCalledWith(expect.anything(), {ambientExposure: 1.05, showBulbs: false});
+  expect(h.engine.applyDraft).not.toHaveBeenCalled();
+  await h.owner.completeAppearance(1.05);
+  expect(h.engine.applyDraft).toHaveBeenCalledOnce();
+  expect((await h.owner.capture()).ambientExposure).toBe(1.05); h.owner.dispose();
+});
+
+it('serializes a delayed photo preview before save and never restores the earlier exposure afterward', async () => {
+  const h = harness('photo-preview-save'); await h.ready();
+  const blocked = deferred<void>(), appearance = vi.mocked(h.engine.setSceneAppearance!).getMockImplementation()!;
+  vi.mocked(h.engine.setSceneAppearance!).mockImplementationOnce(async (...args) => {await blocked.promise; return appearance(...args);});
+  vi.mocked(h.engine.applyDraft).mockClear();
+  h.owner.setAppearance(0.65); await turn();
+  h.owner.setAppearance(1.10); const capture = h.owner.capture(); await turn();
+  expect(h.engine.applyDraft).not.toHaveBeenCalled();
+  blocked.resolve();
+  expect((await capture).ambientExposure).toBe(1.10);
+  expect(h.state().ambientExposure).toBe(1.10);
+  expect(h.engine.applyDraft).toHaveBeenCalledOnce(); h.owner.dispose();
+});
+
+it('keeps the photo technical Demo on the original runtime and depth-model controls', async () => {
+  const h = harness('photo-demo', true); await h.ready();
+  expect(h.engine.openScene).toHaveBeenCalledWith({projectId: identity.projectId, sourceAssetId: identity.sourceAssetId, sourceUri: identity.sourceUri, mode: 'image'});
+  h.owner.setAppearance(0.90, true); await turn();
+  expect(h.engine.setSceneAppearance).not.toHaveBeenCalled();
+  await h.owner.setModel('da3');
+  expect(h.engine.setDepthModel).toHaveBeenCalledWith(expect.anything(), 'da3');
+  expect(vi.mocked(h.engine.applyDraft).mock.calls.every(call => call.length === 3)).toBe(true);
+  h.owner.dispose();
+});
+
+it('captures zero and eight enabled lamps at exposure boundaries without editing lamp values', async () => {
+  const h = harness('photo-boundaries'); await h.ready();
+  h.setUI([]);
+  for (const exposure of [0, 0.50, 1.20]) {
+    h.owner.setAppearance(exposure, false, false);
+    const snapshot = await h.owner.capture();
+    expect(snapshot.ambientExposure).toBe(exposure);
+    expect(snapshot.lights).toEqual([]);
+  }
+  const eight = Array.from({length: 8}, (_, index) => ({...lamp(`lamp-${index}`), intensity: (index + 1) / 2}));
+  h.setUI(eight);
+  const before = await h.owner.capture();
+  for (const exposure of [0, 0.50, 1.20]) {
+    h.owner.setAppearance(exposure, false, false);
+    const snapshot = await h.owner.capture();
+    expect(snapshot.ambientExposure).toBe(exposure);
+    expect(snapshot.lights).toEqual(before.lights);
+    expect(h.ui()).toEqual(eight);
+  }
+  h.setUI([...eight, {...lamp('disabled'), enabled: false}]);
+  expect((await h.owner.capture()).lights).toHaveLength(9);
+  h.setUI([...eight, lamp('ninth')]);
+  await expect(h.owner.capture()).rejects.toThrow('最多 8');
+  h.owner.dispose();
 });

@@ -82,6 +82,29 @@ final class ReconstructCapabilityProbeTests:XCTestCase {
             XCTAssertEqual(report.rejected.first{$0["model"]=="depthartSmall"}?["code"],"RECONSTRUCT_SHADERS_MISSING")
         }
     }
+    func testProductPhotoAvailabilityDoesNotRequireAROrWebGPUInterop() throws {
+        try fixture { resources, models in
+            try v2(root:resources)
+            var device = supported
+            device.sharedEvent = false; device.r32IOSurface = false; device.halfCompilation = false
+            XCTAssertTrue(ReconstructCapabilityProbe.inspect(resourceRoot:resources,modelRoot:models,arSupported:false,native:device).combinations.isEmpty)
+            let product = ReconstructCapabilityProbe.inspectProduct(resourceRoot:resources,native:device)
+            XCTAssertEqual(product.combinations,[["pipeline":"coremlMetal","model":"daV2Small"]])
+            XCTAssertEqual(product.models,[.daV2Small])
+            XCTAssertEqual(Set(product.resources.keys),["daV2Small"])
+            XCTAssertEqual(ReconstructCapabilityProbe.productDictionary(product)["dynamicWebGPUPreflightRequired"] as? Bool,false)
+        }
+    }
+    func testProductAvailabilityRequiresV2ResourcesAndNativeFloat16MetalPath() throws {
+        try fixture { resources, _ in
+            XCTAssertTrue(ReconstructCapabilityProbe.inspectProduct(resourceRoot:resources,native:supported).combinations.isEmpty)
+            try v2(root:resources)
+            for field in [\ReconstructCapabilityProbe.DeviceEvidence.metal,\.cameraIOSurface,\.surfaceStorage,\.halfImageBacking,\.reconstructShaders] {
+                var device = supported; device[keyPath:field] = false
+                XCTAssertTrue(ReconstructCapabilityProbe.inspectProduct(resourceRoot:resources,native:device).combinations.isEmpty)
+            }
+        }
+    }
     func testTinyNativeProbeUsesRealGPUInteropWithoutLoadingAModel()throws {
         guard let device=MTLCreateSystemDefaultDevice()else{throw XCTSkip("Native GPU hidden by the test sandbox")}
         let report=ReconstructCapabilityProbe.inspect(resourceBundle:.main,arSupported:true,device:device)

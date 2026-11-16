@@ -21,6 +21,7 @@ export interface LightingRevisionDTO {
   mapId?: BusinessId;
   schemaVersion: number;
   createdAt: UTCDateTime;
+  ambientExposure?: number;
   lights: readonly LightSnapshotDTO[];
 }
 export interface ARMapDTO {

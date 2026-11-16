@@ -32,7 +32,7 @@ export class ProjectEditorSession implements ProjectEditorPort {
     });
     this.selectedRevisionId=undefined;this.mapId=plan.map.mapId;this.savedRevision=version;
     const source=(await this.store.projects.getRevision(version)).sourcePresetRevisionId;
-    return {projectId:this.projectId,revisionId:version,sourcePresetRevisionId:source,mapId:plan.map.mapId,lights,referenceImageUri:info.preview?.uri};
+    return {projectId:this.projectId,revisionId:version,sourcePresetRevisionId:source,mapId:plan.map.mapId,lights,ambientExposure:plan.snapshot.ambientExposure??0.50,referenceImageUri:info.preview?.uri};
   }
   async save(capture:CapturedSnapshot,expectedDraftSeq:number,expectedStateRevision:number,sourcePresetRevisionId?:string){
     if(capture.sourceAssetId!==undefined){

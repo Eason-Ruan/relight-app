@@ -84,11 +84,12 @@ export const spatialRelight: SpatialRelightAdapter = {
   getCapabilities: async () => {
     const capabilities = await moduleOrThrow().getCapabilities();
     const reconstructSupport={...capabilities.reconstructSupport,javascriptRuntimeRegistered:!!depthARTLoader};
-    return depthARTLoader ? {...capabilities,reconstructSupport} : {...capabilities,reconstructSupport,
-      models: capabilities.models.filter(model => !model.startsWith('depthart')),reconstructCombinations:[],computePolicy:'cpuAndNeuralEngine'};
+    return depthARTLoader ? {...capabilities,reconstructSupport} : {...capabilities,
+      reconstructSupport:{...(capabilities.productReconstructSupport ?? capabilities.reconstructSupport),javascriptRuntimeRegistered:false},
+      models: capabilities.models.filter(model => model === 'daV2Small'),reconstructCombinations:(capabilities.productReconstructCombinations ?? capabilities.reconstructCombinations)?.filter(pair => pair.pipeline === 'coremlMetal' && pair.model === 'daV2Small') ?? [],computePolicy:'coremlMetal / cpuAndNeuralEngine'};
   },
   openScene: async (options) => {
-    if (options.depthProfile || options.depthModel?.startsWith('depthart')) requireDepthARTRuntime();
+    if (options.depthProfile === 'depthartDemo' || options.depthProfile === 'computeReconstruct' || options.depthModel?.startsWith('depthart')) requireDepthARTRuntime();
     return observeDepthART(await moduleOrThrow().openScene(options));
   },
   startScene: async (ctx) => moduleOrThrow().startScene(ctx),
@@ -113,7 +114,12 @@ export const spatialRelight: SpatialRelightAdapter = {
     if (!method) throw new Error('请更新原生补光模块后恢复自动选面');
     return method(ctx);
   },
-  applyDraft: async (ctx, seq, lights) => moduleOrThrow().applyDraft(ctx, seq, lights),
+  setSceneAppearance: async (ctx, appearance) => {
+    const method = moduleOrThrow().setSceneAppearance;
+    if (!method) throw new Error('请更新原生补光模块后调整环境曝光。');
+    return method(ctx, appearance);
+  },
+  applyDraft: async (ctx, seq, lights, ambientExposure) => moduleOrThrow().applyDraft(ctx, seq, lights, ambientExposure),
   selectCalibration: async (ctx, point, revision) => moduleOrThrow().selectCalibration(ctx, point, revision),
   placeOrMoveLight: async (ctx, id, point, revision) => moduleOrThrow().placeOrMoveLight(ctx, id, point, revision),
   aimLight: async (ctx, id, point, revision) => {

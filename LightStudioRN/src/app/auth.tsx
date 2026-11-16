@@ -1,3 +1,4 @@
+import Constants from 'expo-constants';
 import * as Apple from 'expo-apple-authentication';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -24,7 +25,7 @@ export default function AuthScreen() {
   const [submitBusy, setSubmitBusy] = useState(false);
   const [appleBusy, setAppleBusy] = useState(false);
   const [appleAvailable, setAppleAvailable] = useState(false);
-  useEffect(() => { Apple.isAvailableAsync().then(setAppleAvailable).catch(() => {}); }, []);
+  useEffect(() => { if (Constants.expoConfig?.ios?.usesAppleSignIn === false) return; Apple.isAvailableAsync().then(setAppleAvailable).catch(() => {}); }, []);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [enterAfterAuth, setEnterAfterAuth] = useState(false);
   const canClose = store.accessMode !== 'signedOut';

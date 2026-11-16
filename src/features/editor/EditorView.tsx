@@ -52,7 +52,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
     return () => {subscription.remove(); viewModel.setAppActive(false);};
   }, [viewModel, active]);
   const session = state.session;
-  const reconstructed=!!session?.pipeline || viewModel.reconstruct;
+  const reconstructed=!viewModel.technicalDemo || !!session?.pipeline || viewModel.reconstruct;
   const reconstructionDisabled=!session || state.busy || state.reconstructionBusy || session.lifecycle==='closed';
   const light = state.drafts.find(item => item.lightId === state.selectedLightId);
   const rollHint = useRef<{id: string; value: number} | null>(null);
@@ -106,7 +106,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
           {!sensorDepth && <Button label="恢复自动选面" disabled={!canManage} onPress={() => {void viewModel.resumeAutomaticCalibration();}} />}
         </View>}
         {panel === '对比' && <View style={styles.card}>
-        {reconstructed ? <>
+        {viewModel.technicalDemo && (reconstructed ? <>
           <Text style={styles.sectionTitle}>计算管线{state.reconstructionBusy?' · 切换中…':''}</Text>
           <View testID="reconstruction-pipeline-selector" style={styles.row}>
             {reconstructionPipelines.filter(([pipeline])=>state.capabilities?.reconstructCombinations?.some(pair=>pair.pipeline===pipeline)).map(([pipeline,label])=>
@@ -143,10 +143,16 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
             <Button key={model} label={label} selected={session?.depthSelection !== 'deviceDefault' && session?.depthModel === model}
               onPress={() => { void viewModel.setDepthModel(model); }}
               disabled={!session || state.busy || session.lifecycle === 'closed' || session.lifecycle === 'failed'} />)}</View>
+        </>)}
+        {!viewModel.technicalDemo && <>
+          <View style={styles.row}><Button label={state.showBulbs ? '隐藏灯体' : '显示灯体'} selected={state.showBulbs} disabled={!session || state.busy} onPress={() => {void viewModel.toggleBulbs();}} /></View>
+          <View style={styles.labelRow}><Text style={styles.label}>环境亮度</Text><Text style={styles.value}>{state.ambientExposure.toFixed(2)}</Text></View>
+          <Slider accessibilityLabel="环境亮度" minimumValue={0} maximumValue={1.20} step={0.05} value={state.ambientExposure} disabled={!canManage} onValueChange={viewModel.setAmbientExposure} onSlidingComplete={viewModel.completeAmbientExposure} minimumTrackTintColor="#D6F28D" thumbTintColor="#D6F28D" />
+          <Button label="重置环境亮度" disabled={!canManage} onPress={viewModel.resetAmbientExposure} />
         </>}
-        <View style={styles.row}>{modes.map(([mode, label]) => <Button key={mode} label={label} selected={mode === state.renderMode} onPress={() => viewModel.setRenderMode(mode)} disabled={!session} />)}</View>
-        {session && <Text testID="selected-depth-model" style={styles.status}>当前来源：{session.depthSource === 'sceneDepth' ? '原始 LiDAR sceneDepth' : depthModelLabels[session.depthModel]}</Text>}
-        {session && <Text style={styles.status}>深度模型：{modelLabels[session.modelState]} · {session.inferenceBackend ?? 'CoreML CPU+ANE'} · 实际推理 {session.successfulPredictionCount ?? 0} 次</Text>}
+        <View style={styles.row}>{modes.filter(([mode])=>viewModel.technicalDemo || mode==='camera' || mode==='relight').map(([mode, label]) => <Button key={mode} label={label} selected={mode === state.renderMode} onPress={() => viewModel.setRenderMode(mode)} disabled={!session} />)}</View>
+        {viewModel.technicalDemo && session && <Text testID="selected-depth-model" style={styles.status}>当前来源：{session.depthSource === 'sceneDepth' ? '原始 LiDAR sceneDepth' : depthModelLabels[session.depthModel]}</Text>}
+        {viewModel.technicalDemo && session && <Text style={styles.status}>深度模型：{modelLabels[session.modelState]} · {session.inferenceBackend ?? 'CoreML CPU+ANE'} · 实际推理 {session.successfulPredictionCount ?? 0} 次</Text>}
         </View>}
         {panel === '放置' && <View testID="editor-placement-card" collapsable={false} style={styles.card}>
           <Text style={styles.sectionTitle}>{placing ? (reconstructed?'点击位置添加':'点击平面添加') + kindLabels[state.placement!.kind] : previewMode === 'aim' ? '点击要照亮的位置' : '点击预览放置'}</Text>

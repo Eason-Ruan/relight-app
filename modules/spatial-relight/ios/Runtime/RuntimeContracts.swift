@@ -9,6 +9,32 @@ struct RelightError: LocalizedError, Sendable {
     var dictionary: [String: Any] { ["code": code, "message": message, "recoverable": recoverable] }
 }
 
+/// Native validation shared by preview commands and atomic document drafts.
+enum SceneAppearance {
+    static let defaultAmbientExposure: Double = 0.5
+    static func ambient(_ value: Double?) throws -> Double? {
+        guard let value else { return nil }
+        guard value.isFinite, (0...1.2).contains(value) else {
+            throw RelightError(code:"INVALID_APPEARANCE",message:"Ambient exposure must be a finite number in 0...1.2.")
+        }
+        return value
+    }
+    static func parseAmbient(_ value: Any?) throws -> Double? {
+        guard let value else { return nil }
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else {
+            throw RelightError(code:"INVALID_APPEARANCE",message:"Ambient exposure must be a number.")
+        }
+        return try ambient(number.doubleValue)
+    }
+    static func parseBulbs(_ value: Any?) throws -> Bool? {
+        guard let value else { return nil }
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+            throw RelightError(code:"INVALID_APPEARANCE",message:"showBulbs must be a boolean.")
+        }
+        return number.boolValue
+    }
+}
+
 struct CommandContext: Sendable {
     let sessionId: String
     let sceneEpoch: UInt64
@@ -277,10 +303,12 @@ struct CapturedSnapshot: Codable, Equatable, Sendable {
     let referenceImageUri: String?
     let mapAssetRefs: MapAssetRefs?
     var sourceAssetId: String? = nil
+    var ambientExposure: Double? = nil
     var dictionary: [String: Any] {
         var result: [String: Any] = ["schemaVersion": schemaVersion,
             "lights": lights.map(\.dictionary), "appliedDraftSeq": appliedDraftSeq,
-            "stateRevision": stateRevision, "createdAt": createdAt]
+            "stateRevision": stateRevision, "createdAt": createdAt,
+            "ambientExposure": ambientExposure ?? SceneAppearance.defaultAmbientExposure]
         if let mapId { result["mapId"] = mapId }
         if let refs = mapAssetRefs {
             var value: [String: Any] = ["worldMapAssetId": refs.worldMapAssetId]

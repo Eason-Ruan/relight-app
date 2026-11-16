@@ -20,6 +20,7 @@ struct FrameGeometry: @unchecked Sendable {
 }
 
 struct FramePacket: @unchecked Sendable {
+    var reconstructImageKey: String? = nil
     let geometry: FrameGeometry
     let image: CVPixelBuffer
     /// Image normalized UV -> displayed normalized UV, from ARFrame.displayTransform.
@@ -143,6 +144,7 @@ enum RelightLook: String, Sendable { case classic, typegpu }
 
 struct RenderState: @unchecked Sendable {
     var showBulbs = false
+    var ambientExposure: Float = 0.5
     var gestureLight: LightState?
     var shownFrame: FramePacket?
     var frame: FramePacket?

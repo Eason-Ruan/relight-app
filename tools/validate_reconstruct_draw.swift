@@ -81,7 +81,11 @@ struct ValidateReconstructDraw {
         renderer.invalidateDraw()
         try require(draw("live", bulbs: true) != nil && count() == 8, "Lifecycle invalidation did not redraw")
         await renderer.drain(); view.releaseDrawables()
-        print("PASS: real drawable camera→first depth; matched/live cache; lamp/bulb/preview/surface/lifecycle changes; submissions=8")
+        state.ambientExposure = 1.2
+        try require(draw("live", bulbs: true) != nil && count() == 9, "Ambient setting edit was suppressed")
+        await renderer.drain(); view.releaseDrawables()
+        try require(draw("live", bulbs: true) == nil && count() == 9, "Unchanged ambient reran")
+        print("PASS: real drawable camera→first depth; matched/live cache; lamp/bulb/ambient/preview/surface/lifecycle changes; submissions=9")
 
         let producer = device.makeSharedEvent()!, firstRelease = device.makeSharedEvent()!, dropRelease = device.makeSharedEvent()!
         func submission(_ frame: FramePacket, generation: UInt64, wait: UInt64, release: MTLSharedEvent) -> AsyncStream<Result<Void, Error>> {
@@ -137,5 +141,52 @@ struct ValidateReconstructDraw {
                     invalidError.localizedDescription.contains("stage=validate raw texture") && invalidRelease.signaledValue == 1,
                     "Fatal format error was hidden, treated as busy, or released unsafely")
         print("PASS: actual GPU busy/stale rejection waits, GPU release signals, contextual NSError stage/frame/domain/code, recoverable classification")
+        renderer.reset(generation: 8)
+        var photo = packet(5); photo.imageMode = true; photo.reconstructImageKey = "fixture-content|fixture-model|reconstruct-v2-surface-v1"
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            renderer.submitTexture(raw, frame: photo, modelToImage: matrix_identity_float3x3,
+                validModelRect: CGRect(x: -0.5, y: -0.5, width: 32, height: 24), generation: 8) {
+                continuation.resume(with: $0)
+            }
+        }
+        let nearLeft = await renderer.imageSurfaceZ(at: SIMD2(0.2, 0.5), epoch: 1)
+        let nearRight = await renderer.imageSurfaceZ(at: SIMD2(0.8, 0.5), epoch: 1)
+        try require(nearLeft != nil && nearRight != nil && nearLeft! < nearRight!, "Explicit photo aim did not sample the reconstructed surface")
+        let wrongEpoch = await renderer.imageSurfaceZ(at: SIMD2(0.5, 0.5), epoch: 2)
+        try require(wrongEpoch == nil, "Photo aim accepted a stale epoch")
+        let computations = renderer.diagnostics["postprocessSubmissionCount"]
+        var photoState = RenderState(); photoState.frame = photo; photoState.epoch = 1
+        photoState.mode = .relight; photoState.lightingEnabled = true
+        var photoLamp = LightState(basePosition: .zero); photoLamp.space = "imageUV"; photoLamp.lightId = "photo"; photoLamp.kind = "area"
+        photoState.lights = [photoLamp]
+        view.frame.size = CGSize(width: 24, height: 48); view.drawableSize = CGSize(width: 24, height: 48)
+        let photoViewport = view.frame.size
+        let fit = ImageGeometry.displayTransform(imageSize: CGSize(width: 32, height: 24), viewport: photoViewport)
+        photo = FramePacket(reconstructImageKey: photo.reconstructImageKey, geometry: photo.geometry, image: image,
+            displayTransform: fit, projection: matrix_identity_float4x4, trackingNormal: true, calibration: nil)
+        photo.imageMode = true; photoState.frame = photo
+        renderer.invalidateDraw()
+        try require(renderer.draw(in: view, state: photoState, timing: "matched", showBulbs: true, viewport: photoViewport) != nil,
+                    "Static BGRA photo failed after a viewport transform change")
+        await renderer.drain(); view.releaseDrawables()
+        try require(renderer.diagnostics["postprocessSubmissionCount"] == computations,
+                    "Photo viewport change reran reconstruction")
+        let beforeAppearance = count()
+        for exposure: Float in [0, 0.5, 1.2] {
+            photoState.ambientExposure = exposure
+            try require(renderer.draw(in: view, state: photoState, timing: "matched", showBulbs: true, viewport: photoViewport) != nil,
+                        "Ambient-only change did not invalidate the draw cache")
+            await renderer.drain(); view.releaseDrawables()
+            let submitted = count()
+            try require(renderer.draw(in: view, state: photoState, timing: "matched", showBulbs: true, viewport: photoViewport) == nil && count() == submitted,
+                        "Unchanged ambient caused duplicate drawing")
+        }
+        try require(count() == beforeAppearance + 3 && renderer.diagnostics["postprocessSubmissionCount"] == computations,
+                    "Ambient changed reconstruction work instead of display work")
+        print("PASS: ambient 0/0.50/1.20 invalidates display exactly once without depth reconstruction")
+        renderer.reset(generation: 9)
+        let afterReset = await renderer.imageSurfaceZ(at: SIMD2(0.5, 0.5), epoch: 1)
+        try require(afterReset == nil, "Aim retained a surface after generation reset")
+        print("PASS: static BGRA photo, aspect-fit viewport update without reconstruction, single-texel actual surface aim, stale epoch/generation rejection")
     }
 }

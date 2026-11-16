@@ -39,7 +39,7 @@ export class PhotoPlanService{
     const {localRelativePath:_,...sourceAsset}=imported;
     const created=await target.projects.create({workspaceId:target.workspace.workspaceId,name:p.name,sourceAsset,syncMode:'localOnly'});
     try{
-      if(revision)await target.projects.commitRevision(created.projectId,null,{schemaVersion:revision.schemaVersion,lights:revision.lights});
+      if(revision)await target.projects.commitRevision(created.projectId,null,{schemaVersion:revision.schemaVersion,lights:revision.lights,ambientExposure:revision.ambientExposure});
       return created.projectId;
     }catch(error){await target.projects.remove(created.projectId);throw error;}
   }

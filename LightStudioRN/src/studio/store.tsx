@@ -1,3 +1,4 @@
+import Constants from 'expo-constants';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React,{createContext,useContext,useEffect,useMemo,useRef,useState} from 'react';
 import {Alert} from 'react-native';
@@ -9,6 +10,8 @@ import {templates,type LightingProject,type LightingTemplate,type MediaSource} f
 import {googleSignOut,restoreGoogleSignIn,type GoogleAccount} from './google-auth';
 import type {AppleAccount} from './apple-auth';
 const localRoot=applicationServices;
+const localEntryKey = 'lightstudio.localEntry';
+const rememberLocalEntry = Constants.expoConfig?.ios?.usesAppleSignIn === false;
 export type AccessMode='signedOut'|'local'|'guest'|'demo'|'google'|'apple';
 type Context={
   ready:boolean;authReady:boolean;appleUser:AppleAccount|null;appleError:string|null;
@@ -44,6 +47,10 @@ export function StudioProvider({children}:{children:React.ReactNode}){
     void (async()=>{
       const google=await restoreGoogleSignIn().catch(()=>null);
       if(active&&google)setGoogleUser(google);
+      if (rememberLocalEntry && !google) {
+        const local = await AsyncStorage.getItem(localEntryKey).catch(() => null);
+        if (active && local === '1') setLocalMode(true);
+      }
       try{
         const root=await localRoot();if(!active)return;
         setCloudAuth(root.auth);
@@ -144,13 +151,20 @@ export function StudioProvider({children}:{children:React.ReactNode}){
     try{setAppleError(null);await root.auth.signIn({provider:'apple'});}
     catch(e){setAppleError(e instanceof Error?e.message:'Apple 登录失败');throw e;}
   };
+  const leaveLocalMode = () => {
+    setLocalMode(false);
+    if (rememberLocalEntry) void AsyncStorage.removeItem(localEntryKey).catch(showError);
+  };
   const signOut=async()=>{
     await cloudAuth?.signOut();
     setAppleUser(null);setAppleError(null);
     if(googleUser)await googleSignOut();
-    setGoogleUser(null);setDemoUser(null);setGuest(false);setLocalMode(false);
+    setGoogleUser(null);setDemoUser(null);setGuest(false);leaveLocalMode();
   };
-  const continueLocally=()=>{setLocalMode(true);setGuest(false);};
+  const continueLocally=()=>{
+    setLocalMode(true);setGuest(false);
+    if (rememberLocalEntry) void AsyncStorage.setItem(localEntryKey, '1').catch(showError);
+  };
   const scopeMatches=localStore ? (appleUser ? localStore.workspace.workspaceId===appleUser.workspaceId : !localStore.workspace.accountUserId) : !!dataError;
   const value:Context={ready:ready&&scopeMatches,authReady,appleUser,appleError,googleUser,demoUser,guestSession,accessMode,
     projects:guestSession?[]:projects,favorites:guestSession?[]:favorites,personalTemplates:guestSession?[]:personalTemplates,
@@ -162,9 +176,9 @@ export function StudioProvider({children}:{children:React.ReactNode}){
       const next=favorites.includes(id)?favorites.filter(v=>v!==id):[...favorites,id];setFavorites(next);
       void scope.library.setFavorites(next).catch(showError);
     },signInWithApple,signOut,continueLocally,
-    demoSignIn:name=>{setDemoUser(name);setGoogleUser(null);setGuest(false);setLocalMode(false);},
-    setGoogleUser:user=>{setGoogleUser(user);setDemoUser(null);setGuest(false);setLocalMode(false);},
-    continueAsGuest:()=>{setGuest(true);setLocalMode(false);setDemoUser(null);setGoogleUser(null);}
+    demoSignIn:name=>{setDemoUser(name);setGoogleUser(null);setGuest(false);leaveLocalMode();},
+    setGoogleUser:user=>{setGoogleUser(user);setDemoUser(null);setGuest(false);leaveLocalMode();},
+    continueAsGuest:()=>{setGuest(true);leaveLocalMode();setDemoUser(null);setGoogleUser(null);}
   };
   return <StudioContext.Provider value={value}>{children}</StudioContext.Provider>;
 }

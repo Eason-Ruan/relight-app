@@ -12,7 +12,7 @@
 ```sh
 pnpm install --frozen-lockfile
 pnpm app:install
-pnpm models:fetch
+npm --prefix LightStudioRN run models:fetch
 pnpm start
 # 另一终端，从同一个仓库根目录构建产品应用：
 pnpm ios
@@ -32,10 +32,17 @@ BUNDLE_GEMFILE=../../Gemfile rbenv exec bundle exec pod install
 
 - 首页、项目列表、照片工作台、灯光组、模板展示、视频原片预览及导出流程。
 - 项目、历史版本、素材、灯光组和收藏通过同仓库的业务服务持久化。
-- 照片工作台和 AR 编辑器均通过 SpatialRelight 渲染点光、矩形面光和聚光灯。最多同时启用八盏，可逐灯调整位置、方向、色温或 RGB 并保存。
+- 照片工作台和 AR 编辑器使用 Apple DA V2 Small F16 和 Metal。最多同时启用八盏点光、矩形面光或聚光灯。预览可切换原图、显示灯体、调节环境亮度。环境亮度随项目版本保存。
 - 灯光信息可导出 JSON；图片和视频成片导出仍缺真实渲染接口。
 - AR 编辑器复用原生 SpatialRelight；实际相机、地图和重定位需要 iPhone 验收。
+
 - Apple/同步/备份/社区入口已接服务；真实登录和多设备验收按部署开关及验证记录执行。
+
+### 在本机测试产品 Release
+
+个人开发团队可在生成 iOS 工程及构建时设置 `LIGHTSTUDIO_LOCAL_BUNDLE_ID`，使用独立的 Bundle ID 签名。此构建可从「本机联调（无需登录，可保存项目）」进入。正式产品签名沿用默认 Bundle ID 和 Apple 登录能力。
+
+从首页点「开始布光」，再选「或从实时相机输入」或「选择照片」。AR 在追踪就绪后点击预览放灯。原位恢复需返回保存时的环境。照片可以在零灯时调整环境亮度，再逐盏添加光源。
 
 本机开发不要求运行云端 API。可选云端地址在 `.env.local` 配置：
 

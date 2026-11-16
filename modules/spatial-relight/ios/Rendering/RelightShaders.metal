@@ -818,7 +818,7 @@ fragment float4 reconstructFragment(FullscreenVaryings input [[stage_in]],
     float2 imageUV = (params.displayToImage * float3(uv, 1)).xy;
     if (any(imageUV < 0) || any(imageUV > 1)) return float4(0, 0, 0, 1);
     float3 camera = encodeSRGB(cameraLinear(cameraY, cameraCbcr, imageUV, params.color));
-    if (params.mode == 0 || params.hasDepth == 0 || (params.mode == 1 && params.lightCount == 0)) return float4(camera, 1);
+    if (params.mode == 0 || params.hasDepth == 0 || (params.mode == 1 && params.lightCount == 0 && abs(params.look.x - 0.5f) < 0.000001f)) return float4(camera, 1);
     float2 modelUV = (params.surfaceFromDisplay * float3(uv, 1)).xy;
     if (any(modelUV < params.contentRect.xy) || any(modelUV >= params.contentRect.zw)) return float4(camera, 1);
     float4 field = surface.sample(linearClamp, modelUV);

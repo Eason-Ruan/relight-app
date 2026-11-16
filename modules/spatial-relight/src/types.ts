@@ -76,6 +76,7 @@ export interface SessionState {
   pipeline?: ReconstructionPipeline;
   timing?: ReconstructionTiming;
   showBulbs?: boolean;
+  ambientExposure?: number;
   depthSource?: 'sceneDepth' | DepthModel;
   depthSelection?: 'deviceDefault' | 'forcedModel';
   depthStatus?: 'preparing' | 'available' | 'waiting';
@@ -118,6 +119,9 @@ export interface Capabilities {
   reconstructCombinations?: readonly ReconstructionCombination[];
   /** Cached resource/native prediction; real Dawn/Core ML preflight runs on selection. */
   reconstructSupport?: Readonly<Record<string,unknown>>;
+  /** Native product availability also covers photos on devices without AR. */
+  productReconstructCombinations?: readonly ReconstructionCombination[];
+  productReconstructSupport?: Readonly<Record<string,unknown>>;
   renderModes: RenderMode[];
   computePolicy: string;
 }
@@ -129,10 +133,13 @@ export interface OpenSceneRequest {
   mapId?: string;
   /** Omitted: AR uses raw sceneDepth when supported, otherwise DA V2. Images retain DA V2. */
   depthModel?: DepthModel;
-  /** Only the technical AR demo opts in; old callers retain their existing default. */
-  depthProfile?: 'depthartDemo' | 'computeReconstruct';
+  /** Explicit product reconstruction runs native V2; the other profiles belong to the technical demo. */
+  depthProfile?: 'depthartDemo' | 'computeReconstruct' | 'productReconstruct';
 }
+export interface SceneAppearance {ambientExposure?: number; showBulbs?: boolean}
 export interface CapturedSnapshot {
+  /** Older native archives default to 0.5. */
+  ambientExposure?: number;
   schemaVersion: 1 | 2;
   sourceAssetId?: string;
   mapId?: string;
@@ -159,7 +166,8 @@ export interface SpatialRelightAdapter {
   getState(context: SceneContext): Promise<SessionState>;
   setDepthModel(context: SceneContext, model: DepthModel): Promise<SessionState>;
   setReconstruction?(context: SceneContext, options: ReconstructionOptions): Promise<SessionState>;
-  applyDraft(context: SceneContext, draftSeq: number, lights: LightDraft[]): Promise<{ status: 'applied' | 'superseded'; state: SessionState }>;
+  setSceneAppearance?(context: SceneContext, appearance: SceneAppearance): Promise<SessionState>;
+  applyDraft(context: SceneContext, draftSeq: number, lights: LightDraft[], ambientExposure?: number): Promise<{ status: 'applied' | 'superseded'; state: SessionState }>;
   useDeviceDepth?(context: SceneContext): Promise<SessionState>;
   resumeAutomaticCalibration?(context: SceneContext): Promise<SessionState>;
   selectCalibration(context: SceneContext, point: ViewportPoint, viewportRevision: number): Promise<SessionState>;

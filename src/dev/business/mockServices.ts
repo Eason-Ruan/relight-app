@@ -120,7 +120,7 @@ export function createMockBusinessServices(options: MockBusinessOptions): MockBu
   }
   function snapshotFor(row: LightingRevisionDTO): LightingSnapshotDTO {
     const map = row.mapId ? maps.get(row.mapId) : undefined;
-    return { schemaVersion: row.schemaVersion, lights: copy(row.lights), ...(map ? {
+    return { schemaVersion: row.schemaVersion, lights: copy(row.lights), ambientExposure:row.ambientExposure ?? 0.5, ...(map ? {
       mapId: map.mapId, mapAssetRefs: { worldMapAssetId: map.worldMapAssetId,
         ...(map.mapPreviewAssetId ? { mapPreviewAssetId: map.mapPreviewAssetId } : {}) },
     } : {}) };
@@ -244,6 +244,7 @@ export function createMockBusinessServices(options: MockBusinessOptions): MockBu
         const timestamp = now(), revisionId = id('revision');
         const saved: LightingRevisionDTO = {
           revisionId, projectId, schemaVersion: snapshot.schemaVersion, lights: copy(snapshot.lights), createdAt: timestamp,
+          ...(snapshot.ambientExposure !== undefined ? {ambientExposure:snapshot.ambientExposure} : {}),
           ...(expectedHead ? { parentRevisionId: expectedHead } : {}), ...(snapshot.mapId ? { mapId: snapshot.mapId } : {}),
           ...(sourcePresetRevisionId ? { sourcePresetRevisionId } : {}),
         };

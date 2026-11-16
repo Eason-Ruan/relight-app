@@ -7,6 +7,57 @@ import ImageIO
 /// real dual-model loading. They do not synthesize production camera frames or AR tracking.
 @MainActor
 final class RuntimeIntegrationTests: XCTestCase {
+    func testProductProfileSelectsFixedNativePipelineAndPreviewAppearanceIsTransient() async throws {
+        let registry = RelightRegistry(resourceBundle:try resources(),eventSink:{ _,_ in })
+        let opened = try await registry.openScene(["projectId":"product-native","mode":"ar","depthProfile":"productReconstruct"])
+        let runtime = try registry.runtime(sessionId:XCTUnwrap(opened["sessionId"] as? String))
+        XCTAssertEqual(opened["pipeline"] as? String,"coremlMetal")
+        XCTAssertEqual(opened["depthModel"] as? String,"daV2Small")
+        XCTAssertEqual(opened["depthSource"] as? String,"daV2Small")
+        XCTAssertEqual(opened["timing"] as? String,"matched")
+        let preview = try await runtime.setSceneAppearance(runtime.currentContext(),appearance:["ambientExposure":1.2,"showBulbs":true])
+        XCTAssertEqual(preview["ambientExposure"] as? Double,1.2)
+        XCTAssertEqual(preview["showBulbs"] as? Bool,true)
+        XCTAssertEqual(preview["stateRevision"] as? UInt64,0)
+        XCTAssertEqual(preview["appliedDraftSeq"] as? UInt64,0)
+        await expectError("INVALID_PIPELINE") {
+            _ = try await runtime.setReconstruction(runtime.currentContext(),options:["pipeline":"coremlMetal","model":"daV2Small","timing":"live"])
+        }
+        await expectError("UNSUPPORTED_DEPTH_MODEL") {
+            _ = try await registry.openScene(["projectId":"invalid-product","mode":"ar","depthProfile":"productReconstruct","depthModel":"da3"])
+        }
+        await registry.closeAll()
+    }
+
+    func testImageAmbientDraftCapturePreservesCommittedValueAcrossPreviewAndLegacyDrafts() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store = SceneStore(root:root)
+        var pixelBuffer: CVPixelBuffer?
+        let attrs = [kCVPixelBufferMetalCompatibilityKey:true,kCVPixelBufferIOSurfacePropertiesKey:[:]] as CFDictionary
+        XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault,8,8,kCVPixelFormatType_32BGRA,attrs,&pixelBuffer),kCVReturnSuccess)
+        let runtime = try RelightRuntime(sessionId:"appearance-native",sceneEpoch:1,projectId:"appearance",resourceBundle:try resources(),
+            store:store,restored:nil,mode:"image",sourceAssetId:"fixture",image:try XCTUnwrap(pixelBuffer),
+            depthModel:.daV2Small,deviceDefault:false,reconstruct:true,productReconstruct:true,eventSink:{ _,_ in })
+        let context = runtime.currentContext()
+        _ = try await runtime.startScene(context)
+        let before = runtime.currentState()
+        _ = try await runtime.setSceneAppearance(context,appearance:["ambientExposure":0.8,"showBulbs":true])
+        let applied = try await runtime.applyDraft(context,draftSeq:1,lights:[],ambientExposure:0.8)
+        let state = try XCTUnwrap(applied["state"] as? [String:Any])
+        XCTAssertEqual(state["stateRevision"] as? UInt64,(before["stateRevision"] as? UInt64 ?? 0)+1)
+        _ = try await runtime.setSceneAppearance(context,appearance:["ambientExposure":1.1])
+        _ = try await runtime.applyDraft(context,draftSeq:2,lights:[])
+        let latest = runtime.currentState()
+        let captured = try await runtime.captureSnapshot(context,expectedDraftSeq:2,expectedStateRevision:try XCTUnwrap(latest["stateRevision"] as? UInt64))
+        XCTAssertEqual(captured["ambientExposure"] as? Double,0.8)
+        XCTAssertNil(captured["showBulbs"])
+        await expectError("INVALID_APPEARANCE") { _ = try await runtime.applyDraft(context,draftSeq:3,lights:[],ambientExposure:1.21) }
+        let valid = try await runtime.applyDraft(context,draftSeq:3,lights:[],ambientExposure:0)
+        XCTAssertEqual(valid["status"] as? String,"applied")
+        await runtime.close()
+    }
+
     func testArchiveFileDescriptorsHashOnlyNativeOwnedFiles() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
