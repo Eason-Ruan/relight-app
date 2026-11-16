@@ -554,7 +554,8 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        let ids = Set(state.lights.map(\.lightId))
+        let markerLights = state.markerLights
+        let ids = Set(markerLights.map(\.lightId))
         for id in Array(lampMarkers.keys) where !ids.contains(id) {
             lampMarkers.removeValue(forKey: id)?.removeFromSuperlayer()
         }
@@ -572,7 +573,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         }
         let aspect = Float(frame.geometry.imageWidth) / Float(frame.geometry.imageHeight)
         let scales = SIMD2(max(1, aspect), max(1, 1 / aspect))
-        for light in state.lights {
+        for light in markerLights {
             let layer: CAShapeLayer
             if let existing = lampMarkers[light.lightId] { layer = existing }
             else {

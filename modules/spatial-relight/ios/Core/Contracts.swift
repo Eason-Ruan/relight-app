@@ -144,6 +144,12 @@ enum RelightLook: String, Sendable { case classic, typegpu }
 
 struct RenderState: @unchecked Sendable {
     var showBulbs = false
+    var productPreview = false
+    var markerLights: [LightState] {
+        guard productPreview else { return lights }
+        guard mode == .relight, showBulbs, lightingEnabled else { return [] }
+        return lights.filter { $0.enabled && $0.intensity > 0 }
+    }
     var ambientExposure: Float = 0.5
     var gestureLight: LightState?
     var shownFrame: FramePacket?
@@ -168,6 +174,12 @@ struct RenderState: @unchecked Sendable {
     var candidateCount = 0
     var calibrationFailures: [UUID: UInt64] = [:]
     var pendingCalibrationID: UUID?
+    mutating func beginARSession(epoch: UInt64, lights: [LightState], awaitingRelocalization: Bool) {
+        self = RenderState(showBulbs: showBulbs, productPreview: productPreview,
+                           ambientExposure: ambientExposure, lights: lights, activeLightId: activeLightId,
+                           mode: mode, look: look, epoch: epoch, lightingEnabled: !awaitingRelocalization,
+                           depthRevision: depthRevision)
+    }
     func acceptsDepth(from frame: FramePacket, revision: UInt64) -> Bool {
         epoch == frame.geometry.epoch && depthRevision == revision && lightingEnabled &&
             (frame.imageMode || calibrationContinuity == frame.calibrationContinuity)

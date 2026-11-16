@@ -113,9 +113,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             }
             configuration.initialWorldMap = map
             self.exchange.update {
-                let revision = $0.depthRevision, mode = $0.mode, activeLightId = $0.activeLightId
-                $0 = RenderState(mode: mode, epoch: epoch, depthRevision: revision)
-                $0.activeLightId = activeLightId; $0.lights = lights; $0.lightingEnabled = map == nil
+                $0.beginARSession(epoch: epoch, lights: lights, awaitingRelocalization: map != nil)
             }
             self.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
         }

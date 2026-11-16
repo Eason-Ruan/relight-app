@@ -25,7 +25,7 @@ it('exposes only native V2 reconstruction without the technical installer',async
   expect(available.models).toEqual(['daV2Small']);expect(available.reconstructCombinations).toEqual([{pipeline:'coremlMetal',model:'daV2Small'}]);
   mocked.openScene.mockResolvedValue(state({depthModel:'daV2Small'}));
   await spatialRelight.openScene({projectId:'product',mode:'ar'});
-  expect(mocked.openScene).toHaveBeenCalledWith({projectId:'product',mode:'ar'});
+  expect(mocked.openScene).toHaveBeenCalledWith({projectId:'product',mode:'ar',depthProfile:'productReconstruct'});
   await expect(spatialRelight.setReconstruction!(context,{pipeline:'coremlMetal',model:'daV2Small',timing:'matched',showBulbs:false})).rejects.toThrow('技术 Demo');
   expect(mocked.setReconstruction).not.toHaveBeenCalled();
 });

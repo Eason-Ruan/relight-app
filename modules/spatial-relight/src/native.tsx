@@ -90,7 +90,8 @@ export const spatialRelight: SpatialRelightAdapter = {
   },
   openScene: async (options) => {
     if (options.depthProfile === 'depthartDemo' || options.depthProfile === 'computeReconstruct' || options.depthModel?.startsWith('depthart')) requireDepthARTRuntime();
-    return observeDepthART(await moduleOrThrow().openScene(options));
+    const request = !depthARTLoader && !options.depthProfile ? {...options, depthProfile: 'productReconstruct' as const} : options;
+    return observeDepthART(await moduleOrThrow().openScene(request));
   },
   startScene: async (ctx) => moduleOrThrow().startScene(ctx),
   getState: async (ctx) => moduleOrThrow().getState(ctx),

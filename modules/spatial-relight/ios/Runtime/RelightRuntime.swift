@@ -92,7 +92,12 @@ final class RelightRuntime {
         self.store = store; self.restore = restored; self.eventSink = eventSink
         if mode == "image" {geometryStatus="stale"}
         publishedLights = restored?.lights ?? []
-        exchange.update { $0.lights = publishedLights; $0.imageMode = mode == "image"; $0.ambientExposure = Float(committedAmbientExposure) }
+        exchange.update {
+            $0.lights = publishedLights
+            $0.imageMode = mode == "image"
+            $0.productPreview = productReconstruct
+            $0.ambientExposure = Float(committedAmbientExposure)
+        }
         if mode == "image",let sourceAssetId,let imageIdentity,let root=resourceBundle.resourceURL {
             for model in DepthModelKind.allCases where !model.isDepthART {
                 let names=[root.appendingPathComponent(model.resourceName+".manifest.json"),root.appendingPathComponent("Models/"+model.resourceName+".manifest.json")]
