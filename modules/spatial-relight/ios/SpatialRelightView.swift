@@ -12,7 +12,7 @@ public final class SpatialRelightView: ExpoView {
     private var runtime: RelightRuntime?
     private var renderMode = "relight"
     private var relightLook = "classic"
-    var interactionMode = "light" { didSet { if oldValue != interactionMode {gestureGeneration &+= 1;pendingDrag=nil} } }
+    var interactionMode = "light" { didSet { if oldValue != interactionMode {gestureGeneration &+= 1; pendingDrag=nil; runtime?.cancelFreeGesture()} } }
     var placementKind = "point"
     private var activeLightId: String?
     private var pendingDrag: CGPoint?
@@ -28,7 +28,10 @@ public final class SpatialRelightView: ExpoView {
         metalView.autoResizeDrawable = false
         addSubview(metalView)
         metalView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
-        metalView.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(dragged(_:))))
+        let drag = UIPanGestureRecognizer(target:self,action:#selector(dragged(_:)))
+        drag.maximumNumberOfTouches = 1
+        metalView.addGestureRecognizer(drag)
+        metalView.addGestureRecognizer(UIPinchGestureRecognizer(target:self,action:#selector(pinched(_:))))
     }
 
     func bind(_ next: RelightRuntime) throws {
@@ -47,7 +50,7 @@ public final class SpatialRelightView: ExpoView {
     }
 
     func setActiveLight(_ id: String?) {
-        if activeLightId != id {gestureGeneration &+= 1;pendingDrag=nil}
+        if activeLightId != id {gestureGeneration &+= 1; pendingDrag=nil; runtime?.cancelFreeGesture()}
         activeLightId = id
         runtime?.setActiveLight(id)
     }
@@ -64,7 +67,7 @@ public final class SpatialRelightView: ExpoView {
     }
 
     private func updatePlaneCoaching() {
-        guard renderMode == "calibration", let runtime, runtime.sceneMode == "ar", runtime.currentState()["depthSource"] as? String != "sceneDepth", window != nil,
+        guard renderMode == "calibration", let runtime, runtime.sceneMode == "ar", !runtime.isReconstruct, runtime.currentState()["depthSource"] as? String != "sceneDepth", window != nil,
               ARWorldTrackingConfiguration.isSupported else {
             removePlaneCoaching()
             return
@@ -135,14 +138,15 @@ public final class SpatialRelightView: ExpoView {
         let revision = state["viewportRevision"] as? UInt64 ?? 0
         let lightId = activeLightId ?? (state["lights"] as? [[String: Any]])?.first?["lightId"] as? String ?? UUID().uuidString.lowercased()
         let mode = interactionMode,kind=placementKind
+        let displayedFrame = runtime.displayedGestureFrame
         Task { @MainActor [weak self] in
             do {
                 if mode == "calibrate" {
                     _ = try await runtime.selectCalibration(context, point: normalized, viewportRevision: revision, source: "gesture")
                 } else if mode == "light" {
-                    _ = try await runtime.placeOrMoveLight(context, lightId: lightId, point: normalized, viewportRevision: revision, kind: kind, source: "gesture")
+                    _ = try await runtime.placeOrMoveLight(context, lightId: lightId, point: normalized, viewportRevision: revision, kind: kind, source: "gesture", displayedFrame: displayedFrame)
                 } else if mode == "aim" {
-                    _ = try await runtime.aimLight(context, lightId: lightId, point: normalized, viewportRevision: revision, source: "gesture")
+                    _ = try await runtime.aimLight(context, lightId: lightId, point: normalized, viewportRevision: revision, source: "gesture", displayedFrame: displayedFrame)
                 } else { throw RelightError(code: "INVALID_INTERACTION", message: "Unknown interaction mode.") }
             } catch {
                 runtime.emitError(error, context: context)
@@ -152,11 +156,37 @@ public final class SpatialRelightView: ExpoView {
     }
 
     @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
+        if runtime?.isReconstruct == true {
+            guard bounds.width > 0, bounds.height > 0 else { return }
+            let delta = gesture.translation(in:metalView)
+            handleFreeGesture(gesture,translation:CGPoint(x:delta.x/bounds.width,y:delta.y/bounds.height))
+            return
+        }
         guard runtime?.sceneMode == "image", interactionMode == "light", activeLightId != nil,
               bounds.width>0,bounds.height>0, [UIGestureRecognizer.State.began,.changed,.ended].contains(gesture.state) else { return }
         guard let runtime, let id=activeLightId,(runtime.currentState()["lights"] as? [[String:Any]])?.contains(where: {$0["lightId"] as? String == id}) == true else {return}
         pendingDrag = gesture.location(in:metalView)
         drainDrag()
+    }
+    @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
+        guard runtime?.isReconstruct == true else { return }
+        handleFreeGesture(gesture,scale:gesture.scale)
+    }
+    private func handleFreeGesture(_ gesture: UIGestureRecognizer, translation: CGPoint = .zero, scale: CGFloat = 1) {
+        guard let runtime, let id = activeLightId, interactionMode == "light" else { return }
+        switch gesture.state {
+        case .began:
+            if runtime.beginFreeGesture(id:id) { runtime.updateFreeGesture(translation:translation,scale:scale) }
+        case .changed: runtime.updateFreeGesture(translation:translation,scale:scale)
+        case .ended:
+            runtime.updateFreeGesture(translation:translation,scale:scale)
+            Task { @MainActor [weak self] in
+                do { try await runtime.endFreeGesture() }
+                catch { self?.report(error) }
+            }
+        case .cancelled, .failed: runtime.cancelFreeGesture()
+        default: break
+        }
     }
     private func drainDrag() {
         guard !dragInFlight,let runtime,let id=activeLightId,let point=pendingDrag,window != nil else {return}

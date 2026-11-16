@@ -512,6 +512,7 @@
 				"$(SRCROOT)/../tools/fetch_model.py",
 				"$(SRCROOT)/../assets/depthart/depthart-relative-s-448-balanced.depthart",
 				"$(SRCROOT)/../assets/depthart/depthart-relative-b-448-balanced.depthart",
+				"$(SRCROOT)/../assets/depthart/depthart-relative-l-448-balanced.depthart",
 				"$(SRCROOT)/../assets/depthart/manifest.json",
 				"$(SRCROOT)/../assets/depthart/LICENSE",
 				"$(SRCROOT)/../assets/depthart/NOTICE",
@@ -520,6 +521,7 @@
 			outputPaths = (
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DepthART/depthart-relative-s-448-balanced.depthart",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DepthART/depthart-relative-b-448-balanced.depthart",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DepthART/depthart-relative-l-448-balanced.depthart",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DepthART/manifest.json",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DepthART/LICENSE",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DepthART/NOTICE",

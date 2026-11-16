@@ -70,7 +70,7 @@ native_platform = ('iOS simulator on Mac' if '/CoreSimulator/' in str(native.res
 result = {'scope': f'{native_platform} WebGPU versus Mac Chrome WebGPU' if native else 'same Mac Chrome WebGPU, upstream versus transplanted source',
           'nativePlatform': native_platform,
           'crossGPUFloatTolerance': None, 'models': []}
-for name in ['small', 'base']:
+for name in (['small', 'base'] if native else ['small', 'base', 'large']):
     reference = oracle / f'upstream-{name}.hwc4-f32'
     actual = native / f'depthart{name.title()}-hwc4.f32' if native else oracle / f'native-{name}.hwc4-f32'
     ref_bytes = read_bytes(reference, HWC4_BYTES)

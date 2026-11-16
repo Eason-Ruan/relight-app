@@ -1,4 +1,8 @@
-export type DepthModel = 'daV2Small' | 'da3' | 'depthartSmall' | 'depthartBase';
+export type DepthModel = 'daV2Small' | 'da3' | 'depthartSmall' | 'depthartBase' | 'depthartLarge';
+export type ReconstructionPipeline = 'typegpu' | 'typegpuMetal' | 'coremlMetal';
+export type ReconstructionTiming = 'matched' | 'live';
+export interface ReconstructionCombination {pipeline: ReconstructionPipeline; model: DepthModel}
+export interface ReconstructionOptions extends ReconstructionCombination {timing: ReconstructionTiming; showBulbs: boolean}
 /** Transient preview appearance; never part of light drafts or persisted scenes. */
 export type RelightLook = 'classic' | 'typegpu';
 export type RenderMode = 'camera' | 'relight' | 'depth' | 'normals';
@@ -40,7 +44,12 @@ export interface SceneMetrics {
   stateRevision: number;
   appliedDraftSeq: number;
   fps: number;
-  gpuMilliseconds: number;
+  gpuMilliseconds?: number;
+  presentationFPS?: number;
+  inferenceFPS?: number;
+  inferenceGpuMilliseconds?: number;
+  producerCompletionLatencyMilliseconds?: number;
+  telemetryReadbackBytes?: number;
   inferenceMilliseconds?: number;
   depthAgeMilliseconds?: number;
   depthFreshness?: number;
@@ -64,6 +73,9 @@ export interface SessionState {
   previewReady: boolean;
   viewportRevision: number;
   depthModel: DepthModel;
+  pipeline?: ReconstructionPipeline;
+  timing?: ReconstructionTiming;
+  showBulbs?: boolean;
   depthSource?: 'sceneDepth' | DepthModel;
   depthSelection?: 'deviceDefault' | 'forcedModel';
   depthStatus?: 'preparing' | 'available' | 'waiting';
@@ -103,6 +115,9 @@ export interface Capabilities {
   supportedColorModes: LightDraft['colorMode'][];
   orientationSupported: boolean;
   models: DepthModel[];
+  reconstructCombinations?: readonly ReconstructionCombination[];
+  /** Cached resource/native prediction; real Dawn/Core ML preflight runs on selection. */
+  reconstructSupport?: Readonly<Record<string,unknown>>;
   renderModes: RenderMode[];
   computePolicy: string;
 }
@@ -115,7 +130,7 @@ export interface OpenSceneRequest {
   /** Omitted: AR uses raw sceneDepth when supported, otherwise DA V2. Images retain DA V2. */
   depthModel?: DepthModel;
   /** Only the technical AR demo opts in; old callers retain their existing default. */
-  depthProfile?: 'depthartDemo';
+  depthProfile?: 'depthartDemo' | 'computeReconstruct';
 }
 export interface CapturedSnapshot {
   schemaVersion: 1 | 2;
@@ -143,6 +158,7 @@ export interface SpatialRelightAdapter {
   startScene(context: SceneContext): Promise<SessionState>;
   getState(context: SceneContext): Promise<SessionState>;
   setDepthModel(context: SceneContext, model: DepthModel): Promise<SessionState>;
+  setReconstruction?(context: SceneContext, options: ReconstructionOptions): Promise<SessionState>;
   applyDraft(context: SceneContext, draftSeq: number, lights: LightDraft[]): Promise<{ status: 'applied' | 'superseded'; state: SessionState }>;
   useDeviceDepth?(context: SceneContext): Promise<SessionState>;
   resumeAutomaticCalibration?(context: SceneContext): Promise<SessionState>;

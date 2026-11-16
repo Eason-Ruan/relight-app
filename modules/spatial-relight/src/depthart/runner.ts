@@ -5,10 +5,12 @@ import { tgpu, type TgpuRoot } from 'typegpu';
 import { parseDepthBundle } from './inference/bundle';
 import { DepthInferencePlan } from './inference/depthart';
 import type { SceneContext, SessionState } from '../types';
+import {createReconstructRunner} from './reconstructRunner';
+import type {ReconstructNative} from './reconstructContracts';
 
 import type {DepthARTModel, DepthARTNative, DepthARTWork, LoadWork, FrameWork} from './contracts';
-const isDepthART = (state: SessionState) => state.depthSource !== 'sceneDepth' &&
-  (state.depthModel === 'depthartSmall' || state.depthModel === 'depthartBase');
+const isDepthART = (state: SessionState) => !state.pipeline && state.depthSource !== 'sceneDepth' &&
+  (state.depthModel === 'depthartSmall' || state.depthModel === 'depthartBase' || state.depthModel === 'depthartLarge');
 const failure = (error: unknown) => `${error instanceof Error ? error.message : String(error)}。可手动切换 DA V2 / DA3（CoreML CPU+ANE）。`;
 
 /** The native scheduler owns the queue and frame lifetime. This runner consumes
@@ -143,7 +145,7 @@ class SessionRunner {
   }
 }
 
-export function createDepthARTRunner(native: DepthARTNative) {
+function createLegacyDepthARTRunner(native: DepthARTNative) {
   const sessions = new Map<string, SessionRunner>();
   return {
     observe(state: SessionState): void {
@@ -153,5 +155,17 @@ export function createDepthARTRunner(native: DepthARTNative) {
       } else { runner?.observe(state); }
     },
     close(sessionId: string): void { sessions.get(sessionId)?.close(); sessions.delete(sessionId); },
+  };
+}
+
+/** The explicit reconstruction path and the retained legacy calibration path
+ * share one public bootstrap. Native pipeline ownership prevents concurrent
+ * use of the preview layer. */
+export function createDepthARTRunner(native:DepthARTNative & ReconstructNative) {
+  const legacy=createLegacyDepthARTRunner(native);
+  const reconstruct=createReconstructRunner(native);
+  return {
+    observe(state:SessionState):void {legacy.observe(state);reconstruct.observe(state);},
+    close(id:string):void {legacy.close(id);reconstruct.close(id);},
   };
 }

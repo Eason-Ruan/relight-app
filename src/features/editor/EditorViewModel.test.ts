@@ -30,6 +30,10 @@ function harness() {
       current = state({ ...current, depthModel, modelState: 'loading', modelMessage: undefined, geometryStatus: 'stale', eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1 });
       return current;
     }),
+    setReconstruction: vi.fn(async (_context, options) => {
+      current=state({...current,pipeline:options.pipeline,depthModel:options.model,timing:options.timing,showBulbs:options.showBulbs,modelState:'loading',eventSeq:current.eventSeq+1});
+      return current;
+    }),
     applyDraft: vi.fn(async (_context: SceneContext, seq: number, lights: LightDraft[]) => {
       current = state({ ...current, eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1, appliedDraftSeq: seq, lights: lights.map((light) => ({ ...light, colorLinearRGB: light.colorInputRGB!, colorTransformVersion: 'linear-srgb-v1', basePositionM: current.lights[0]?.basePositionM, heightM: light.space === 'arWorld' ? light.pose.positionM.y - (current.lights[0]?.basePositionM?.y ?? 0) : 0 })) });
       return { status: 'applied' as const, state: current };
@@ -519,5 +523,57 @@ describe('explicit DepthART technical demo profile', () => {
     cleanups.push(vm.connect()); await settle();
     expect(h.engine.openScene).toHaveBeenCalledWith({projectId: 'demo', mode: 'ar', depthProfile: 'depthartDemo'});
     expect(vm.technicalDemo).toBe(true);
+  });
+});
+
+
+describe('atomic reconstruction selection',()=>{
+  const combinations:NonNullable<Capabilities['reconstructCombinations']>=[
+    {pipeline:'typegpu',model:'depthartSmall'},{pipeline:'typegpu',model:'depthartBase'},{pipeline:'typegpu',model:'depthartLarge'},
+    {pipeline:'typegpuMetal',model:'depthartSmall'},{pipeline:'typegpuMetal',model:'depthartBase'},{pipeline:'typegpuMetal',model:'depthartLarge'},
+    {pipeline:'coremlMetal',model:'daV2Small'},
+  ];
+  async function reconstructed(){
+    const h=harness();
+    vi.mocked(h.engine.getCapabilities).mockResolvedValue({...capabilities,models:['daV2Small','da3','depthartSmall','depthartBase','depthartLarge'],reconstructCombinations:combinations});
+    const initial=state({lifecycle:'created',previewReady:false,pipeline:'typegpu',depthModel:'depthartLarge',timing:'matched',showBulbs:true,calibrationSelected:false});
+    h.emit(initial);
+    const vm=new EditorViewModel(h.engine,undefined,{technicalDemo:true,reconstruct:true});
+    cleanups.push(vm.connect());await settle();
+    h.emit({...initial,previewReady:true});vm.previewReady('session-1',1);await settle();
+    return {...h,vm};
+  }
+  it('opts the new technical entry into reconstruction while ordinary callers keep their existing profile',async()=>{
+    const h=await reconstructed();
+    expect(h.engine.openScene).toHaveBeenCalledWith({projectId:'demo',mode:'ar',depthProfile:'computeReconstruct'});
+    expect(h.vm.reconstruct).toBe(true);
+    const normal=await connected();expect(normal.engine.openScene).toHaveBeenCalledWith({projectId:'demo',mode:'ar'});
+  });
+  it('sends supported complete options and preserves the selected DepthART weights across backend switches',async()=>{
+    const h=await reconstructed(),before=h.vm.getSnapshot();
+    await h.vm.setReconstruction({pipeline:'typegpuMetal'});
+    expect(h.engine.setReconstruction).toHaveBeenLastCalledWith(expect.anything(),{pipeline:'typegpuMetal',model:'depthartLarge',timing:'matched',showBulbs:true});
+    expect(h.vm.getSnapshot().drafts).toEqual(before.drafts);expect(h.vm.getSnapshot().draftSeq).toBe(before.draftSeq);
+    await h.vm.setReconstruction({pipeline:'coremlMetal',timing:'live',showBulbs:false});
+    expect(h.engine.setReconstruction).toHaveBeenLastCalledWith(expect.anything(),{pipeline:'coremlMetal',model:'daV2Small',timing:'live',showBulbs:false});
+    await h.vm.setReconstruction({pipeline:'typegpu'});
+    expect(h.engine.setReconstruction).toHaveBeenLastCalledWith(expect.anything(),{pipeline:'typegpu',model:'depthartLarge',timing:'live',showBulbs:false});
+    expect(h.engine.setDepthModel).not.toHaveBeenCalled();expect(h.engine.applyDraft).not.toHaveBeenCalled();
+  });
+  it('rejects invalid pairs and keeps legacy calibration commands out of reconstruction',async()=>{
+    const h=await reconstructed();
+    await h.vm.setReconstruction({pipeline:'coremlMetal',model:'depthartLarge'});
+    expect(h.engine.setReconstruction).not.toHaveBeenCalled();expect(h.vm.getSnapshot().error).toContain('不匹配');
+    await h.vm.useDeviceDepth();await h.vm.resumeAutomaticCalibration();h.vm.setInteractionMode('calibrate');
+    expect(h.engine.useDeviceDepth).not.toHaveBeenCalled();expect(h.engine.resumeAutomaticCalibration).not.toHaveBeenCalled();
+    expect(h.vm.getSnapshot().interactionMode).not.toBe('calibrate');
+  });
+  it('keeps the previous native selection when an atomic change fails and permits retry',async()=>{
+    const h=await reconstructed();
+    vi.mocked(h.engine.setReconstruction!).mockRejectedValueOnce(new Error('Native import unsupported'));
+    await h.vm.setReconstruction({pipeline:'typegpuMetal'});
+    expect(h.vm.getSnapshot().session?.pipeline).toBe('typegpu');
+    expect(h.vm.getSnapshot().error).toBe('Native import unsupported');expect(h.vm.getSnapshot().reconstructionBusy).toBe(false);
+    await h.vm.setReconstruction({pipeline:'coremlMetal'});expect(h.vm.getSnapshot().session?.pipeline).toBe('coremlMetal');
   });
 });

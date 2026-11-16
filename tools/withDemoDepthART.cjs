@@ -8,12 +8,18 @@ const destination = '$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/De
 
 function addDepthARTResources(project) {
   const {uuid, firstTarget} = project.getFirstTarget();
-  if (firstTarget.buildPhases.some(phase => phase.comment === phaseName)) return;
+  const inputPaths = ['tools/depthart_assets.py', 'tools/fetch_model.py', ...resources.map(file => 'assets/depthart/' + file)]
+      .map(path => '"' + source + '/' + path + '"');
+  const outputPaths = resources.map(file => '"' + destination + '/' + file + '"');
+  const existing = firstTarget.buildPhases.find(phase => phase.comment === phaseName);
+  if (existing) {
+    const phase = project.hash.project.objects.PBXShellScriptBuildPhase[existing.value];
+    phase.inputPaths = inputPaths;
+    phase.outputPaths = outputPaths;
+    return;
+  }
   project.addBuildPhase([], 'PBXShellScriptBuildPhase', phaseName, uuid, {
-    shellPath: '/bin/sh',
-    inputPaths: ['tools/depthart_assets.py', 'tools/fetch_model.py', ...resources.map(file => 'assets/depthart/' + file)]
-      .map(path => '"' + source + '/' + path + '"'),
-    outputPaths: resources.map(file => '"' + destination + '/' + file + '"'),
+    shellPath: '/bin/sh', inputPaths, outputPaths,
     shellScript: 'python3 "$SRCROOT/../tools/depthart_assets.py" bundle --output "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/DepthART"',
   });
 }

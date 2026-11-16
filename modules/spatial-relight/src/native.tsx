@@ -4,7 +4,9 @@ import { View, type ViewProps } from 'react-native';
 import type { InteractionMode, LightKind, SceneMetrics, NativeError, RelightLook, RenderMode, SessionState, SpatialRelightAdapter, StateEvent } from './types';
 
 type Subscription = { remove(): void };
-type NativeModule = import('./depthart/contracts').DepthARTNative & Omit<SpatialRelightAdapter, 'subscribeState' | 'subscribeError' | 'subscribeMetrics'> & {
+type NativeModule = import('./depthart/reconstructContracts').ReconstructNative & import('./depthart/contracts').DepthARTNative & Omit<SpatialRelightAdapter, 'subscribeState' | 'subscribeError' | 'subscribeMetrics'> & {
+  reconstructBenchmarkEnabled?(): boolean;
+  beginReconstructBenchmark?(): Promise<SessionState>;
   depthARTValidationEnabled(): boolean;
   beginDepthARTValidation(): Promise<SessionState>;
   getArchiveFiles(mapId: string): Promise<import('./types').NativeArchiveFiles>;
@@ -39,32 +41,40 @@ function moduleOrThrow(): NativeModule {
 }
 
 type DepthARTRunner = import('./depthart/contracts').DepthARTRunner;
-type DepthARTLoader = (native: import('./depthart/contracts').DepthARTNative) => Promise<DepthARTRunner>;
+type DepthARTLoader = (native: import('./depthart/contracts').DepthARTNative & import('./depthart/reconstructContracts').ReconstructNative) => Promise<DepthARTRunner>;
 let depthARTLoader: DepthARTLoader | undefined;
 let depthARTRunner: Promise<DepthARTRunner> | undefined;
+let depthARTStateSubscription: Subscription | undefined;
 
 /** The technical app explicitly supplies its loader. The shared product adapter
  * has no runtime import of WebGPU, TypeGPU or their model/shader modules. */
 export function registerDepthARTDemoRuntime(loader: DepthARTLoader): void {
   depthARTLoader = loader;
-  if (native?.depthARTValidationEnabled?.()) void native.beginDepthARTValidation().then(observeDepthART);
+  if (native && !depthARTStateSubscription) depthARTStateSubscription=native.addListener('onStateChanged',observeDepthART);
+  if (native?.reconstructBenchmarkEnabled?.() && native.beginReconstructBenchmark) {
+    void native.beginReconstructBenchmark().then(observeDepthART).catch(error=>console.error('Reconstruction benchmark bootstrap failed',error));
+  } else if (native?.depthARTValidationEnabled?.()) {
+    void native.beginDepthARTValidation().then(observeDepthART).catch(error=>console.error('DepthART validation bootstrap failed',error));
+  }
 }
 function requireDepthARTRuntime(): void {
   if (!depthARTLoader) throw new Error('DepthART 运行时仅在技术 Demo 中启用。');
 }
 function observeDepthART(state: SessionState): SessionState {
-  if (!depthARTRunner && depthARTLoader && state.depthSource !== 'sceneDepth' && (state.depthModel === 'depthartSmall' || state.depthModel === 'depthartBase')) {
+  if (!depthARTRunner && depthARTLoader && (state.pipeline === 'typegpu' || state.pipeline === 'typegpuMetal' || state.depthSource !== 'sceneDepth') && (state.depthModel === 'depthartSmall' || state.depthModel === 'depthartBase' || state.depthModel === 'depthartLarge')) {
     const module = moduleOrThrow();
-    depthARTRunner = depthARTLoader(module).then(runner => {
-      module.addListener('onStateChanged', value => runner.observe(value));
-      return runner;
-    });
+    depthARTRunner = depthARTLoader(module);
   }
   if (depthARTRunner) void depthARTRunner.then(runner => runner.observe(state)).catch(async error => {
     const module = moduleOrThrow();
     const context = {sessionId: state.sessionId, sceneEpoch: state.sceneEpoch, requestId: 'depthart-bootstrap'};
-    const work = await module.takeDepthARTWork(context).catch(() => null);
-    if (work) await module.completeDepthARTWork(context, work.id, new ArrayBuffer(0), 0, String(error)).catch(() => undefined);
+    if (state.pipeline) {
+      const work=await module.nextReconstructWork(context).catch(()=>null);
+      if(work && work.kind!=='finished')await module.finishReconstructWork(context,work.id,{generation:work.generation,milliseconds:0,error:String(error),cpuReadbackBytes:0}).catch(()=>undefined);
+    } else {
+      const work = await module.takeDepthARTWork(context).catch(() => null);
+      if (work) await module.completeDepthARTWork(context, work.id, new ArrayBuffer(0), 0, String(error)).catch(() => undefined);
+    }
   });
   return state;
 }
@@ -73,7 +83,9 @@ function observeDepthART(state: SessionState): SessionState {
 export const spatialRelight: SpatialRelightAdapter = {
   getCapabilities: async () => {
     const capabilities = await moduleOrThrow().getCapabilities();
-    return depthARTLoader ? capabilities : {...capabilities, models: capabilities.models.filter(model => !model.startsWith('depthart')), computePolicy: 'cpuAndNeuralEngine'};
+    const reconstructSupport={...capabilities.reconstructSupport,javascriptRuntimeRegistered:!!depthARTLoader};
+    return depthARTLoader ? {...capabilities,reconstructSupport} : {...capabilities,reconstructSupport,
+      models: capabilities.models.filter(model => !model.startsWith('depthart')),reconstructCombinations:[],computePolicy:'cpuAndNeuralEngine'};
   },
   openScene: async (options) => {
     if (options.depthProfile || options.depthModel?.startsWith('depthart')) requireDepthARTRuntime();
@@ -84,6 +96,12 @@ export const spatialRelight: SpatialRelightAdapter = {
   setDepthModel: async (ctx, model) => {
     if (model.startsWith('depthart')) requireDepthARTRuntime();
     return observeDepthART(await moduleOrThrow().setDepthModel(ctx, model));
+  },
+  setReconstruction: async (ctx, options) => {
+    requireDepthARTRuntime();
+    const method=moduleOrThrow().setReconstruction;
+    if(!method)throw new Error('请更新原生补光模块后切换计算管线。');
+    return observeDepthART(await method(ctx,options));
   },
   useDeviceDepth: async (ctx) => {
     const method = moduleOrThrow().useDeviceDepth;

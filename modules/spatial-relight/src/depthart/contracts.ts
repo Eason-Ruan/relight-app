@@ -1,6 +1,6 @@
 import type {SceneContext, SessionState} from '../types';
 
-export type DepthARTModel = 'depthartSmall' | 'depthartBase';
+export type DepthARTModel = 'depthartSmall' | 'depthartBase' | 'depthartLarge';
 interface WorkBase { id: string; model: DepthARTModel }
 export interface LoadWork extends WorkBase { kind: 'load'; generation: number }
 export interface FrameWork extends WorkBase {

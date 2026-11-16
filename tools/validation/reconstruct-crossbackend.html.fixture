@@ -1,0 +1,68 @@
+<!doctype html><title>Reconstruction GPU validation</title><pre id="result">Running</pre><canvas width="32" height="32"></canvas><script type="module">
+const log=[];const assert=(yes,message)=>{if(!yes)throw Error(message);log.push(message)};
+try{
+ const s=await (await fetch('/shaders.json')).json();
+ const adapter=await navigator.gpu.requestAdapter();assert(adapter,'WebGPU adapter available');
+ const device=await adapter.requestDevice();log.push(JSON.stringify(adapter.info));
+ const errors=[];device.addEventListener('uncapturederror',event=>errors.push(event.error.message));
+ const pipelines={};
+ for(const [name,code] of Object.entries(s)){
+  if(name==='schema')continue;
+  const module=device.createShaderModule({code});const info=await module.getCompilationInfo();
+  const messages=info.messages.filter(m=>m.type==='error');assert(!messages.length,name+' WGSL validates: '+messages.map(m=>m.message).join(';'));
+  if(name!=='relightFragment')pipelines[name]=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:name}});
+ }
+
+ const buffer=(size,usage,data)=>{const b=device.createBuffer({size,usage:usage|GPUBufferUsage.COPY_DST|((usage&GPUBufferUsage.MAP_READ)?0:GPUBufferUsage.COPY_SRC)});if(data)device.queue.writeBuffer(b,0,data);return b};
+ const U=GPUBufferUsage.UNIFORM,B=GPUBufferUsage.STORAGE;
+ const save=async(name,data)=>{await fetch('/blob/'+name,{method:'POST',body:data});};
+ const readBuffer=async(b,size=b.size)=>{const r=buffer(size,GPUBufferUsage.MAP_READ);const e=device.createCommandEncoder();e.copyBufferToBuffer(b,0,r,0,size);device.queue.submit([e.finish()]);await r.mapAsync(GPUMapMode.READ);const out=r.getMappedRange().slice(0);r.unmap();r.destroy();return out;};
+ const halfToFloat=h=>{const s=h&0x8000?-1:1,e=(h>>10)&31,f=h&1023;return e===31?(f?NaN:s*Infinity):e===0?s*f*2**-24:s*(1+f/1024)*2**(e-15);};
+ const readTexture=async(t,w,h)=>{const stride=Math.ceil(w*8/256)*256;const r=buffer(stride*h,GPUBufferUsage.MAP_READ);const e=device.createCommandEncoder();e.copyTextureToBuffer({texture:t},{buffer:r,bytesPerRow:stride},[w,h]);device.queue.submit([e.finish()]);await r.mapAsync(GPUMapMode.READ);const src=new Uint16Array(r.getMappedRange()),out=new Float32Array(w*h*4);for(let y=0;y<h;y++)for(let x=0;x<w*4;x++)out[y*w*4+x]=halfToFloat(src[y*stride/2+x]);r.unmap();r.destroy();return out.buffer;};
+ const groupFor=(pipeline,entries)=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:entries.map(([binding,resource])=>({binding,resource:resource instanceof GPUBuffer?{buffer:resource}:resource}))});
+ let w=64,h=48;const values=new Float32Array(w*h*4);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){const dx=x-29,dy=y-23;values[(y*w+x)*4]=-2+x/31+y/71+(dx*dx+dy*dy<110?1.6:0);}
+ let input=buffer(values.byteLength,B,values);const rp=new ArrayBuffer(32);new Uint32Array(rp,0,2).set([w*h,w]);new Float32Array(rp,16,4).set([0,0,1,1]);
+ let rangeParams=buffer(32,U,rp),state=buffer(259*4,B),range=buffer(8,B),stable=buffer(8,B),history=buffer(w*h*4,B);
+ const dp=new ArrayBuffer(48);new Uint32Array(dp,0,3).set([w,h,1]);new Float32Array(dp,16,4).set([0,0,1,1]);new Float32Array(dp,32,2).set([1,1]);const depthParams=buffer(48,U,dp);
+ let surface=device.createTexture({size:[w,h],format:'rgba16float',usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_SRC});
+ const compute=async(label,data,reset,rect=[0,0,1,1])=>{
+ device.queue.writeBuffer(input,0,data);new Float32Array(rp,16,4).set(rect);device.queue.writeBuffer(rangeParams,0,rp);new Float32Array(dp,16,4).set(rect);new Uint32Array(dp)[2]=reset;device.queue.writeBuffer(depthParams,0,dp);
+ const e=device.createCommandEncoder(),p=e.beginComputePass();
+ for(const name of ['resetRangeKernel','reduceRangeKernel','histogramRangeKernel','finalizeRangeKernel']){const pipeline=pipelines[name];const used=[...s[name].matchAll(/@group\(0\) @binding\((\d+)\)/g)].map(m=>+m[1]),resources=[rangeParams,input,state,range];p.setPipeline(pipeline);p.setBindGroup(0,groupFor(pipeline,used.map(i=>[i,resources[i]])));p.dispatchWorkgroups(name==='reduceRangeKernel'||name==='histogramRangeKernel'?Math.ceil(w*h/1024):1);}
+ for(const [name,entries,gx,gy] of [
+ ['stabilizeRangeKernel',[[0,depthParams],[1,range],[2,stable]],1,1],
+ ['depthPrepareKernel',[[0,depthParams],[1,input],[2,stable],[3,history]],Math.ceil(w*h/64),1],
+ ['surfaceKernel',[[0,depthParams],[1,history],[2,surface.createView()]],Math.ceil(w/8),Math.ceil(h/8)]]){const pipeline=pipelines[name];p.setPipeline(pipeline);p.setBindGroup(0,groupFor(pipeline,entries));p.dispatchWorkgroups(gx,gy);}
+ p.end();device.queue.submit([e.finish()]);
+ await save('range-'+label+'.f32',await readBuffer(stable));await save('history-'+label+'.f32',await readBuffer(history));await save('surface-'+label+'.f32',await readTexture(surface,w,h));
+ };
+ await compute('reset',values,1);const next=values.slice();for(let i=0;i<next.length;i+=4)next[i]=next[i]*1.13+.17;await compute('next',next,0);
+ const vtx=device.createShaderModule({code:'struct O {@builtin(position) p:vec4f,@location(0) uv:vec2f}; @vertex fn main(@builtin(vertex_index) i:u32)->O {let x=f32((i<<1u)&2u);let y=f32(i&2u);return O(vec4f(x*2.-1.,1.-y*2.,0.,1.),vec2f(x,y));}'});
+ const pipeline=await device.createRenderPipelineAsync({layout:'auto',vertex:{module:vtx,entryPoint:'main'},fragment:{module:device.createShaderModule({code:s.relightFragment}),entryPoint:'relightFragment',targets:[{format:'rgba16float'}]}});
+ const video=new VideoFrame(new Uint8Array(Array.from({length:4},()=>[90,130,170,255]).flat()),{format:'RGBA',codedWidth:2,codedHeight:2,timestamp:0,colorSpace:{primaries:'bt709',transfer:'iec61966-2-1',matrix:'rgb',fullRange:true}});
+ const external=device.importExternalTexture({source:video}),sampler=device.createSampler({minFilter:'linear',magFilter:'linear'}),renderParams=buffer(160,U),lightBuffer=buffer(240*8,B),target=device.createTexture({size:[32,32],format:'rgba16float',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+ let rg=groupFor(pipeline,[[0,renderParams],[1,surface.createView()],[2,sampler],[3,lightBuffer]]);const fg=device.createBindGroup({layout:pipeline.getBindGroupLayout(1),entries:[{binding:0,resource:external}]});
+ const identity=[1,0,0,0,1,0,0,0,1],rotate=[0,-1,0,1,0,0,0,1,1],mirror=[-1,0,0,0,1,0,1,0,1];
+ const draw=async(name,{mode=0,m=identity,aspect=[1,1],count=1,kind=0,softness=.5,bulbs=0,shadow=.7,rect=[0,0,1,1]}={})=>{
+ const params=new ArrayBuffer(160),f=new Float32Array(params),u=new Uint32Array(params);for(const [offset,matrix] of [[0,identity],[12,m]])for(let c=0;c<3;c++)f.set(matrix.slice(c*3,c*3+3),offset+c*4);
+ f.set([...aspect,32,32,...rect],24);u[32]=count;u[33]=bulbs;f.set([.5,.85,.22,shadow,.55],34);u[39]=mode;device.queue.writeBuffer(renderParams,0,params);
+ const data=new ArrayBuffer(240*8),lf=new Float32Array(data),lu=new Uint32Array(data);for(let i=0;i<count;i++){const o=i*60,center=[i%4*.12-.16,Math.floor(i/4)*.12-.05,.42];lf.set([...center,0,.35,0,-Math.sqrt(1-.35*.35),0,1,0,0,0,0,1,0,0,1,.72,.46,1],o);for(let j=0;j<9;j++)lf.set(kind===2?[center[0]+(j%3-1)*.06,center[1]+(Math.floor(j/3)-1)*.04,center[2],0]:[...center,0],o+20+j*4);lf.set([.8,softness,60],o+56);lu[o+59]=kind;}device.queue.writeBuffer(lightBuffer,0,data);
+ const e=device.createCommandEncoder(),p=e.beginRenderPass({colorAttachments:[{view:target.createView(),loadOp:'clear',storeOp:'store'}]});p.setPipeline(pipeline);p.setBindGroup(0,rg);p.setBindGroup(1,fg);p.draw(3);p.end();device.queue.submit([e.finish()]);await save('render-'+name+'.f32',await readTexture(target,32,32));};
+ await draw('zero',{count:0});await draw('point');await draw('point-no-shadow',{shadow:0});await draw('spot-soft',{kind:1,softness:.9});await draw('spot-hard',{kind:1,softness:.05});await draw('shadow-hard',{softness:.05});await draw('shadow-soft',{softness:.9});await draw('area',{kind:2});await draw('eight-area',{count:8,kind:2});await draw('bulbs',{bulbs:1});await draw('normal',{mode:3});await draw('normal-rotate',{mode:3,m:rotate});await draw('normal-mirror',{mode:3,m:mirror});await draw('normal-aspect',{mode:3,aspect:[4/3,1]});await draw('rotate',{m:rotate});await draw('mirror',{m:mirror});
+ const invalid=values.slice();invalid[(23*w+29)*4]=NaN;await compute('invalid',invalid,1);await draw('invalid');
+ const crop=values.slice();for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(x<7||y<5||x>=58||y>=43)crop[(y*w+x)*4]=(x+y)%2===0?10000:-10000;crop[(23*w+29)*4]=NaN;
+ const rect=[7/64,5/48,58/64,43/48],cm=[51/64,0,0,0,38/48,0,7/64,5/48,1];await compute('crop',crop,1,rect);
+ await draw('crop-normal',{mode:3,m:cm,aspect:[4/3,1],rect});await draw('crop-point',{m:cm,aspect:[4/3,1],rect});await draw('crop-area',{m:cm,aspect:[4/3,1],count:8,kind:2,rect});
+ if(new URLSearchParams(location.search).has('models'))for(const model of ['small','base','large']){
+ const response=await fetch('/input/upstream-'+model+'.hwc4-f32');const packed=await response.arrayBuffer();assert(packed.byteLength===448*448*16,model+' real HWC4 input size');w=448;h=448;
+ input=buffer(packed.byteLength,B,packed);new Uint32Array(rp,0,2).set([w*h,w]);device.queue.writeBuffer(rangeParams,0,rp);new Uint32Array(dp,0,3).set([w,h,1]);
+ state=buffer(259*4,B);range=buffer(8,B);stable=buffer(8,B);history=buffer(w*h*4,B);surface=device.createTexture({size:[w,h],format:'rgba16float',usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_SRC});
+ await compute(model+'-reset',packed,1);rg=groupFor(pipeline,[[0,renderParams],[1,surface.createView()],[2,sampler],[3,lightBuffer]]);
+ await draw(model+'-point');await draw(model+'-eight-area',{count:8,kind:2});await draw(model+'-normal-rotate',{mode:3,m:rotate});
+ }
+ video.close();await device.queue.onSubmittedWorkDone();assert(!errors.length,'No WebGPU validation errors: '+errors.join(';'));log.push('Exported range/history/surface and 20 render fixtures');
+ document.querySelector('#result').textContent=JSON.stringify({pass:true,log},null,2);
+}catch(error){document.querySelector('#result').textContent=JSON.stringify({pass:false,error:error.stack,log},null,2)}
+await fetch('/result',{method:'POST',body:document.querySelector('#result').textContent});
+</script>

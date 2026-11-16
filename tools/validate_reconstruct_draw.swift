@@ -1,0 +1,141 @@
+// Production renderer integration check on a real offscreen MTKView/drawable.
+// Compile with ios/Core/*.swift, Rendering/{CameraModelMapping,ReconstructMetal}.swift
+// and a test-only ReconstructGPUFence definition; pass a resources .bundle path.
+import Foundation
+import MetalKit
+import CoreVideo
+import simd
+
+struct DrawCheckFailure: Error { let message: String }
+struct ReconstructGPUFence { let event: MTLSharedEvent; let value: UInt64 }
+@main
+struct ValidateReconstructDraw {
+    @MainActor static func main() async throws {
+        guard CommandLine.arguments.count == 2,
+              let bundle = Bundle(path: CommandLine.arguments[1]), let device = MTLCreateSystemDefaultDevice() else {
+            throw DrawCheckFailure(message: "usage: validate_reconstruct_draw RESOURCES.bundle")
+        }
+        let renderer = try ReconstructMetal(device: device, resourceBundle: bundle)
+        let view = MTKView(frame: CGRect(x: 0, y: 0, width: 32, height: 24), device: device)
+        view.isPaused = true; view.enableSetNeedsDisplay = false
+        view.colorPixelFormat = .bgra8Unorm; view.depthStencilPixelFormat = .invalid
+        view.drawableSize = CGSize(width: 32, height: 24)
+        var image: CVPixelBuffer?
+        let attrs = [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]] as CFDictionary
+        guard CVPixelBufferCreate(kCFAllocatorDefault, 32, 24, kCVPixelFormatType_32BGRA, attrs, &image) == kCVReturnSuccess,
+              let image else { throw DrawCheckFailure(message: "pixel buffer unavailable") }
+        CVPixelBufferLockBaseAddress(image, [])
+        memset(CVPixelBufferGetBaseAddress(image), 127, CVPixelBufferGetDataSize(image))
+        CVPixelBufferUnlockBaseAddress(image, [])
+        func packet(_ id: UInt64) -> FramePacket {
+            let g = FrameGeometry(id: id, timestamp: CACurrentMediaTime(), epoch: 1, imageWidth: 32, imageHeight: 24,
+                                  intrinsics: matrix_identity_float3x3, cameraToWorld: matrix_identity_float4x4)
+            return FramePacket(geometry: g, image: image, displayTransform: .identity,
+                               projection: matrix_identity_float4x4, trackingNormal: true, calibration: nil)
+        }
+        let first = packet(1)
+        var state = RenderState(); state.frame = first; state.epoch = 1
+        var lamp = LightState(basePosition: SIMD3(0, 0, -0.8)); lamp.height = 0; lamp.lightId = "fixture"
+        state.lights = [lamp]
+        let viewport = CGSize(width: 32, height: 24)
+        func count() -> UInt64 { renderer.diagnostics["displaySubmissionCount"] ?? 0 }
+        func draw(_ timing: String = "matched", bulbs: Bool = false) -> FramePacket? {
+            renderer.draw(in: view, state: state, timing: timing, showBulbs: bulbs, viewport: viewport)
+        }
+        func require(_ yes: Bool, _ message: String) throws { if !yes { throw DrawCheckFailure(message: message) } }
+        try require(draw() != nil, "Offscreen drawable unavailable: first camera pass did not submit")
+        await renderer.drain(); view.releaseDrawables()
+        try require(count() == 1 && draw() == nil && count() == 1, "Unchanged camera pass reran")
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Float, width: 32, height: 24, mipmapped: false)
+        descriptor.storageMode = .shared; descriptor.usage = .shaderRead
+        let raw = device.makeTexture(descriptor: descriptor)!
+        let depth = (0..<32*24).map { Float($0 % 32) / 31 }
+        depth.withUnsafeBytes { raw.replace(region: MTLRegionMake2D(0, 0, 32, 24), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: 32 * 4) }
+        func submit() async throws {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                renderer.submitTexture(raw, frame: first, modelToImage: matrix_identity_float3x3,
+                                       validModelRect: CGRect(x: -0.5, y: -0.5, width: 32, height: 24), generation: 0) {
+                    continuation.resume(with: $0)
+                }
+            }
+        }
+        try await submit()
+        try require(draw() != nil && count() == 2, "Camera-only to same-frame first depth was suppressed")
+        await renderer.drain(); view.releaseDrawables()
+        state.frame = packet(2)
+        try require(draw() == nil && count() == 2, "Matched mode redrew on unrelated newer RGB")
+        try require(draw("live") != nil && count() == 3, "Live mode ignored a newer RGB frame")
+        await renderer.drain(); view.releaseDrawables()
+        try require(draw("live") == nil && count() == 3, "Unchanged live frame reran")
+        state.lights[0].intensity = 1.8
+        try require(draw("live") != nil && count() == 4, "Lamp edit was suppressed")
+        await renderer.drain(); view.releaseDrawables()
+        try require(draw("live", bulbs: true) != nil && count() == 5, "Bulb setting edit was suppressed")
+        await renderer.drain(); view.releaseDrawables()
+        state.mode = .normals
+        try require(draw("live", bulbs: true) != nil && count() == 6, "Preview mode edit was suppressed")
+        await renderer.drain(); view.releaseDrawables()
+        try await submit()
+        try require(draw("live", bulbs: true) != nil && count() == 7, "New same-frame surface result was suppressed")
+        await renderer.drain(); view.releaseDrawables()
+        renderer.invalidateDraw()
+        try require(draw("live", bulbs: true) != nil && count() == 8, "Lifecycle invalidation did not redraw")
+        await renderer.drain(); view.releaseDrawables()
+        print("PASS: real drawable camera→first depth; matched/live cache; lamp/bulb/preview/surface/lifecycle changes; submissions=8")
+
+        let producer = device.makeSharedEvent()!, firstRelease = device.makeSharedEvent()!, dropRelease = device.makeSharedEvent()!
+        func submission(_ frame: FramePacket, generation: UInt64, wait: UInt64, release: MTLSharedEvent) -> AsyncStream<Result<Void, Error>> {
+            AsyncStream { continuation in
+                renderer.submitTexture(raw, frame: frame, modelToImage: matrix_identity_float3x3,
+                                       validModelRect: CGRect(x: -0.5, y: -0.5, width: 32, height: 24), generation: generation,
+                                       waits: [ReconstructGPUFence(event: producer, value: wait)],
+                                       release: ReconstructGPUFence(event: release, value: 1)) {
+                    continuation.yield($0); continuation.finish()
+                }
+            }
+        }
+        // Hold the first consumer behind a real GPU wait, so the second request
+        // deterministically takes the busy path rather than racing a fast GPU.
+        let active = submission(first, generation: 0, wait: 1, release: firstRelease)
+        let dropped = submission(packet(2), generation: 0, wait: 1, release: dropRelease)
+        try require(firstRelease.signaledValue == 0 && dropRelease.signaledValue == 0,
+                    "A producer output was released before its GPU dependency")
+        producer.signaledValue = 1 // Test-only producer completion, input bytes were written above.
+        var activeIterator = active.makeAsyncIterator(), droppedIterator = dropped.makeAsyncIterator()
+        try await activeIterator.next()!.get()
+        guard case .failure(let busy) = await droppedIterator.next()! else { throw DrawCheckFailure(message: "Expected bounded busy drop") }
+        let busyError = busy as NSError
+        try require(busyError.domain == "Relight.ReconstructMetal.Stage" && busyError.code == 2 &&
+                    busyError.userInfo["ReconstructRecoverableDrop"] as? Bool == true,
+                    "Busy drop lost its recoverable marker/domain/code")
+        try require(busyError.localizedDescription.contains("stage=accept depth submission") && busyError.localizedDescription.contains("frame=2") &&
+                    (busyError.userInfo[NSUnderlyingErrorKey] as? NSError)?.domain == "Relight.ReconstructMetal",
+                    "Busy drop lost its stage/frame or underlying NSError")
+        try require(firstRelease.signaledValue == 1 && dropRelease.signaledValue == 1, "Dropped output release fence was not GPU-signalled")
+        renderer.reset(generation: 7)
+        let staleRelease = device.makeSharedEvent()!
+        let stale = submission(packet(3), generation: 0, wait: 2, release: staleRelease)
+        try require(staleRelease.signaledValue == 0, "Stale output released before producer completion")
+        producer.signaledValue = 2
+        var staleIterator = stale.makeAsyncIterator()
+        guard case .failure(let staleError) = await staleIterator.next()! else { throw DrawCheckFailure(message: "Expected stale drop") }
+        try require((staleError as NSError).code == 3 && (staleError as NSError).userInfo["ReconstructRecoverableDrop"] as? Bool == true && staleRelease.signaledValue == 1,
+                    "Stale output lost its safe release/recoverable classification")
+        let invalidTexture = device.makeTexture(descriptor: MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 32, height: 24, mipmapped: false))!
+        let invalidRelease = device.makeSharedEvent()!
+        let invalid = AsyncStream<Result<Void, Error>> { continuation in
+            renderer.submitTexture(invalidTexture, frame: packet(4), modelToImage: matrix_identity_float3x3,
+                                   validModelRect: CGRect(x: -0.5, y: -0.5, width: 32, height: 24), generation: 7,
+                                   waits: [ReconstructGPUFence(event: producer, value: 2)],
+                                   release: ReconstructGPUFence(event: invalidRelease, value: 1)) {
+                continuation.yield($0); continuation.finish()
+            }
+        }
+        var invalidIterator = invalid.makeAsyncIterator()
+        guard case .failure(let invalidError) = await invalidIterator.next()! else { throw DrawCheckFailure(message: "Expected unsupported depth format error") }
+        try require((invalidError as NSError).code == 7 && (invalidError as NSError).userInfo["ReconstructRecoverableDrop"] as? Bool == false &&
+                    invalidError.localizedDescription.contains("stage=validate raw texture") && invalidRelease.signaledValue == 1,
+                    "Fatal format error was hidden, treated as busy, or released unsafely")
+        print("PASS: actual GPU busy/stale rejection waits, GPU release signals, contextual NSError stage/frame/domain/code, recoverable classification")
+    }
+}

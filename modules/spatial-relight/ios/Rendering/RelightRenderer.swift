@@ -6,7 +6,7 @@ import simd
 
 /// Both preprocessing and drawing use this queue. The CPU never waits for GPU completion.
 final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @unchecked Sendable {
-    private let device: MTLDevice
+    let device: MTLDevice
     private let queue: MTLCommandQueue
     private let exchange: FrameExchange
     private let onMetrics: (RendererMetrics) -> Void
@@ -225,8 +225,19 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         MainActor.assumeIsolated { drawFrame(in: view) }
     }
 
+    @MainActor var reconstructDraw: ((MTKView) -> Void)?
+
     @MainActor private func drawFrame(in view: MTKView) {
         guard attachedView === view, let generation = workGeneration() else { return }
+        if let reconstructDraw {
+            reconstructDraw(view)
+            var state = exchange.read()
+            if let frame = state.shownFrame {
+                if let light = state.gestureLight, let index = state.lights.firstIndex(where: { $0.lightId == light.lightId }) { state.lights[index] = light }
+                updateLampMarkers(view: view, frame: frame, state: state)
+            }
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
         let interval = previousDisplayTime.map { (now - $0) * 1_000 } ?? 0
         previousDisplayTime = now

@@ -69,6 +69,16 @@ public final class SpatialRelightModule: Module {
         AsyncFunction("getState") { (context: [String: Any], promise: Promise) in
             self.perform(promise, context: context) { try self.host().runtime(for: context).getState(context) }
         }
+        Function("reconstructBenchmarkEnabled") { ReconstructBenchmark.enabled }
+        AsyncFunction("beginReconstructBenchmark") { (promise: Promise) in
+            self.perform(promise) {
+                let registry = try self.host()
+                let state = try await registry.openScene(["mode":"ar","projectId":"device-replay","depthProfile":"computeReconstruct"])
+                let runtime = try registry.runtime(sessionId:state["sessionId"] as! String)
+                try runtime.startBenchmark()
+                return runtime.currentState()
+            }
+        }
         Function("depthARTValidationEnabled") { DepthARTValidation.enabled }
         AsyncFunction("beginDepthARTValidation") { (promise: Promise) in
             self.perform(promise) {
@@ -87,7 +97,7 @@ public final class SpatialRelightModule: Module {
                 if context["sessionId"] as? String == DepthARTValidation.sessionID, self.depthARTValidation != nil {
                     return ArrayBuffer.wrap(dataWithoutCopy: try DepthARTValidation.readBundle(model))
                 }
-                return ArrayBuffer.wrap(dataWithoutCopy: try self.host().runtime(for: context).readDepthARTBundle(context, model: model))
+                return ArrayBuffer.wrap(dataWithoutCopy: try await self.host().runtime(for: context).readDepthARTBundle(context, model: model))
             }
         }
         AsyncFunction("completeDepthARTWork") { (context: [String: Any], id: String, bytes: ArrayBuffer, milliseconds: Double, error: String?, promise: Promise) in
@@ -99,6 +109,25 @@ public final class SpatialRelightModule: Module {
                     try self.registry?.completeDepthARTWork(context, id: id, data: data, milliseconds: milliseconds, error: error)
                 }
                 return nil
+            }
+        }
+        AsyncFunction("setReconstruction") { (context: [String:Any], options: [String:Any], promise: Promise) in
+            self.perform(promise, context: context) { try await self.host().runtime(for:context).setReconstruction(context,options:options) }
+        }
+        AsyncFunction("nextReconstructWork") { (context: [String:Any], promise: Promise) in
+            self.perform(promise, allowDuringHostClose: true) {
+                guard let id = context["sessionId"] as? String, let broker = self.registry?.reconstructBroker(id) else { return ["kind":"finished"] }
+                return await broker.next()
+            }
+        }
+        AsyncFunction("finishReconstructWork") { (context: [String:Any], id: String, receipt: [String:Any], promise: Promise) in
+            self.perform(promise, allowDuringHostClose:true) {
+                self.registry?.reconstructBroker(context["sessionId"] as? String ?? "")?.finish(id:id,receipt:receipt) ?? false
+            }
+        }
+        AsyncFunction("reportReconstructTiming") { (context: [String:Any], id: String, info: [String:Any], promise: Promise) in
+            self.perform(promise, allowDuringHostClose:true) {
+                self.registry?.reconstructBroker(context["sessionId"] as? String ?? "")?.reportTiming(id:id,measurement:info) ?? false
             }
         }
         AsyncFunction("setDepthModel") { (context: [String: Any], model: String, promise: Promise) in

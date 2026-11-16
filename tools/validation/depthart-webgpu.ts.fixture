@@ -73,9 +73,9 @@ const rgba = pixels(448, 448);
 canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(rgba), 448, 448), 0, 0);
 await save('fixture-448.rgba8', rgba.buffer);
 await save('fixture-448.png', await (await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!)))).arrayBuffer());
-async function run(kind: 'upstream' | 'native', model: 'small' | 'base') {
+async function run(kind: 'upstream' | 'native', model: 'small' | 'base' | 'large') {
   const name = `${kind}-${model}`; write(`Loading ${name}`);
-  const response = await fetch(`/weights/depthart-relative-${model === 'small' ? 's' : 'b'}-448-balanced.depthart`);
+  const response = await fetch(`/weights/depthart-relative-${model === 'small' ? 's' : model === 'base' ? 'b' : 'l'}-448-balanced.depthart`);
   const bytes = await response.arrayBuffer(); const bundle = parseDepthBundle(bytes);
   const plan = kind === 'upstream' ? new UpstreamPlan(root, bundle) : new NativePlan(root, bundle);
   const before = performance.now(); await plan.initAsync(); const loaded = performance.now();
@@ -128,6 +128,6 @@ async function preprocess() {
   }
   await save('preprocess.json',JSON.stringify({reports,errors},null,2));write(JSON.stringify(reports,null,2));return reports;
 }
-for (const kind of ['upstream','native'] as const) for (const model of ['small','base'] as const) document.querySelector(`#${kind}-${model}`)!.addEventListener('click',()=>run(kind,model).catch(e=>write(e.stack??String(e))));
+for (const kind of ['upstream','native'] as const) for (const model of ['small','base','large'] as const) document.querySelector(`#${kind}-${model}`)!.addEventListener('click',()=>run(kind,model).catch(e=>write(e.stack??String(e))));
 document.querySelector('#preprocess')!.addEventListener('click',()=>preprocess().catch(e=>write(e.stack??String(e))));
 Object.assign(window,{depthartOracle:{run,preprocess}});write('Ready. Real browser WebGPU only.');

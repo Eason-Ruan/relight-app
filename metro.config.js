@@ -1,2 +1,4 @@
-const { getDefaultConfig } = require('expo/metro-config');
-module.exports = getDefaultConfig(__dirname);
+require('./tools/withDemoWorkletMetro.cjs')();
+const {getDefaultConfig}=require('expo/metro-config');
+const {getBundleModeMetroConfig}=require('react-native-worklets/bundleMode');
+module.exports=getBundleModeMetroConfig(getDefaultConfig(__dirname));

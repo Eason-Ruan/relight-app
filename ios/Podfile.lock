@@ -2616,7 +2616,7 @@ SPEC CHECKSUMS:
   ExpoFont: 77eaad26c6a7ef6be8d431963358def09d8e3a73
   ExpoKeepAwake: fd18a5d233329013c578030ad399d8e10b252b5f
   ExpoLogBox: ba4cb945593f38ea8b8d0a01bcb24f4ea458918f
-  ExpoModulesCore: ed26d6addd8372381992e20a4d0fdcd4201045ae
+  ExpoModulesCore: 13d062b46c7c9c32461831a2030d0619e58d2039
   ExpoModulesJSI: 0c41d2327b3002cc736e81465a3e5e55b6d93b94
   ExpoModulesWorklets: 8908bee33c6f95479b209bc05ea24346da9ff606
   ExpoModulesWorkletsAdapter: b8715f7f83c78d3204ac5a436a670cc9a90dbc3b
@@ -2670,7 +2670,7 @@ SPEC CHECKSUMS:
   React-mutationobservernativemodule: b97a67c29f724d18a92379e7390f24350acb433a
   react-native-safe-area-context: b1c9f15a36e597e9cef4c5526e209ef2645bc2e0
   react-native-slider: 92596cf8c74eb17d7c7879a277a7a5488a3e06f2
-  react-native-webgpu: a09ae76b92271a9b05a3b749d8e1ccdb7bb9d98c
+  react-native-webgpu: 9c19de72f8e3004229545ebc8571bde40ffe89fe
   React-NativeModulesApple: 8cfb2f308f48c48068c96b932e7f0e4297c23342
   React-networking: 3325cf73ecbdaacab0da91260b094baf36061a56
   React-oscompat: a776760fdfa152e12114f8c30d833963daac27e1

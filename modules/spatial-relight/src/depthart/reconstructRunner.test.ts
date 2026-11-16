@@ -1,0 +1,83 @@
+import {beforeEach,expect,it,vi} from 'vitest';
+import type {SessionState} from '../types';
+import type {ReconstructWork,ReconstructNative} from './reconstructContracts';
+const gpu=vi.hoisted(()=>({execute:vi.fn(),ack:vi.fn(),close:vi.fn(),install:vi.fn(),runtimeCreate:vi.fn()}));
+vi.mock('react-native-worklets',()=>({createWorkletRuntime:(config:unknown)=>gpu.runtimeCreate(config),scheduleOnRuntime:(_runtime:unknown,fn:(...args:unknown[])=>unknown,...args:unknown[])=>fn(...args),scheduleOnRN:(fn:(...args:unknown[])=>unknown,...args:unknown[])=>fn(...args)}));
+vi.mock('react-native-webgpu',()=>({installWebGPU:gpu.install}));
+vi.mock('./reconstructWorker',()=>({executeReconstructWork:gpu.execute,acknowledgeReconstructWorker:gpu.ack,closeReconstructWorker:gpu.close}));
+import {createReconstructRunner} from './reconstructRunner';
+const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
+const load=(id:string,pipeline:'typegpu'|'typegpuMetal'='typegpu')=>({kind:'load',id,model:'depthartLarge',generation:1,pipeline,timing:'matched'} as ReconstructWork);
+beforeEach(()=>{vi.clearAllMocks();gpu.install.mockImplementation(()=>undefined);gpu.runtimeCreate.mockImplementation(()=>({}));Object.assign(globalThis,{RNWebGPU:{}});gpu.execute.mockImplementation(async(work:ReconstructWork)=>({generation:'generation'in work?work.generation:0,milliseconds:1,error:null,cpuReadbackBytes:0}));});
+it('holds the work lease and exported fences until native acknowledgement, then reuses selected weights',async()=>{
+  let give!: (work:ReconstructWork|null)=>void;
+  let acknowledge!:()=>void;
+  const native:ReconstructNative={nextReconstructWork:vi.fn(()=>new Promise<ReconstructWork|null>(resolve=>{give=resolve;})),readDepthARTBundle:vi.fn(async()=>new ArrayBuffer(8)),finishReconstructWork:vi.fn(()=>new Promise<void>(resolve=>{acknowledge=resolve;}))};
+  const runner=createReconstructRunner(native);
+  runner.observe({sessionId:'session',sceneEpoch:1,pipeline:'typegpu',lifecycle:'running'} as unknown as SessionState);
+  expect(native.nextReconstructWork).toHaveBeenCalledTimes(1);
+  give(load('first'));await flush();
+  expect(native.finishReconstructWork).toHaveBeenCalledTimes(1);
+  expect(gpu.ack).not.toHaveBeenCalled();
+  expect(native.nextReconstructWork).toHaveBeenCalledTimes(1);
+  acknowledge();await flush();expect(gpu.ack).toHaveBeenCalledOnce();expect(native.nextReconstructWork).toHaveBeenCalledTimes(2);
+  give(load('second','typegpuMetal'));await flush();
+  expect(native.readDepthARTBundle).toHaveBeenCalledOnce();
+  expect(gpu.execute.mock.calls[1][1]).toBeUndefined();
+  acknowledge();await flush();
+  give({kind:'finished'});await flush();expect(gpu.close).toHaveBeenCalledOnce();
+});
+it('acknowledges failed GPU work without a pixel payload and keeps the native waiter singular',async()=>{
+  let give!:(work:ReconstructWork|null)=>void;
+  gpu.execute.mockRejectedValueOnce(new Error('GPU lost'));
+  const native:ReconstructNative={nextReconstructWork:vi.fn(()=>new Promise<ReconstructWork|null>(resolve=>{give=resolve;})),readDepthARTBundle:vi.fn(async()=>new ArrayBuffer(8)),finishReconstructWork:vi.fn(async()=>undefined)};
+  const runner=createReconstructRunner(native);runner.observe({sessionId:'session',sceneEpoch:1,pipeline:'typegpu',lifecycle:'running'} as unknown as SessionState);
+  give(load('first'));await flush();
+  expect(native.finishReconstructWork).toHaveBeenCalledWith(expect.anything(),'first',expect.objectContaining({error:'GPU lost',cpuReadbackBytes:0}));
+  expect(gpu.ack).toHaveBeenCalledOnce();expect(native.nextReconstructWork).toHaveBeenCalledTimes(2);
+  give({kind:'finished'});await flush();
+});
+it('keeps consuming the native detach barrier after a close request',async()=>{
+  let give!:(work:ReconstructWork|null)=>void;
+  const native:ReconstructNative={nextReconstructWork:vi.fn(()=>new Promise<ReconstructWork|null>(resolve=>{give=resolve;})),readDepthARTBundle:vi.fn(async()=>new ArrayBuffer(8)),finishReconstructWork:vi.fn(async()=>undefined)};
+  const runner=createReconstructRunner(native);runner.observe({sessionId:'session',sceneEpoch:1,pipeline:'typegpu',lifecycle:'running'} as unknown as SessionState);
+  runner.close('session');
+  give({kind:'detach',id:'detach',model:'depthartLarge',generation:1,pipeline:'typegpu',timing:'matched'});await flush();
+  expect(native.finishReconstructWork).toHaveBeenCalledWith(expect.anything(),'detach',expect.objectContaining({error:null}));
+  expect(native.nextReconstructWork).toHaveBeenCalledTimes(2);
+  expect(gpu.close).not.toHaveBeenCalled();
+  give({kind:'finished'});await flush();expect(gpu.close).toHaveBeenCalledOnce();
+});
+it('forwards late timestamp telemetry independently of the work receipt',async()=>{
+  let give!:(work:ReconstructWork|null)=>void;
+  let timing!: (id:string,value:import('./reconstructContracts').ReconstructTimingMeasurement)=>void;
+  gpu.execute.mockImplementationOnce(async(work:ReconstructWork,_bytes:unknown,sink:typeof timing)=>{timing=sink;return {generation:'generation'in work?work.generation:0,milliseconds:1,error:null,cpuReadbackBytes:0};});
+  const native:ReconstructNative={nextReconstructWork:vi.fn(()=>new Promise<ReconstructWork|null>(resolve=>{give=resolve;})),readDepthARTBundle:vi.fn(async()=>new ArrayBuffer(8)),finishReconstructWork:vi.fn(async()=>undefined),reportReconstructTiming:vi.fn(async()=>undefined)};
+  const runner=createReconstructRunner(native);runner.observe({sessionId:'session',sceneEpoch:1,pipeline:'typegpu',lifecycle:'running'} as unknown as SessionState);
+  give(load('first'));await flush();expect(native.nextReconstructWork).toHaveBeenCalledTimes(2);
+  const measured={generation:1,frameId:2,measurement:'timestamp-query' as const,inferenceGpuMilliseconds:4.25,telemetryReadbackBytes:16};
+  timing('first',measured);expect(native.reportReconstructTiming).toHaveBeenCalledWith(expect.anything(),'first',measured);
+  give({kind:'finished'});await flush();
+});
+it('reloads bundle bytes after an explicit model retirement and C round trip',async()=>{
+  let give!:(work:ReconstructWork|null)=>void;
+  const native:ReconstructNative={nextReconstructWork:vi.fn(()=>new Promise<ReconstructWork|null>(resolve=>{give=resolve;})),readDepthARTBundle:vi.fn(async()=>new ArrayBuffer(8)),finishReconstructWork:vi.fn(async()=>undefined)};
+  const runner=createReconstructRunner(native);runner.observe({sessionId:'session',sceneEpoch:1,pipeline:'typegpu',lifecycle:'running'} as unknown as SessionState);
+  give(load('first'));await flush();expect(native.readDepthARTBundle).toHaveBeenCalledOnce();
+  give({kind:'detach',id:'retire',model:'depthartLarge',generation:2,pipeline:'typegpu',timing:'matched',releaseModel:true});await flush();
+  give(load('back-from-coreml'));await flush();
+  expect(native.readDepthARTBundle).toHaveBeenCalledTimes(2);
+  expect(gpu.execute.mock.calls[2][1]).toBeInstanceOf(ArrayBuffer);
+  give({kind:'finished'});await flush();
+});
+
+it('installs the lazy native SDK before capturing its global for the worklet initializer',async()=>{
+  vi.stubGlobal('RNWebGPU',undefined);
+  gpu.install.mockImplementation(()=>{globalThis.RNWebGPU={} as typeof RNWebGPU;});
+  gpu.runtimeCreate.mockImplementation((config:unknown)=>{(config as {initializer:()=>void}).initializer();return {};});
+  let give!:(work:ReconstructWork|null)=>void;
+  const native:ReconstructNative={nextReconstructWork:vi.fn(()=>new Promise<ReconstructWork|null>(resolve=>{give=resolve;})),readDepthARTBundle:vi.fn(async()=>new ArrayBuffer(8)),finishReconstructWork:vi.fn(async()=>undefined)};
+  const runner=createReconstructRunner(native);runner.observe({sessionId:'lazy-native',sceneEpoch:1,pipeline:'typegpu',lifecycle:'running'} as unknown as SessionState);
+  expect(gpu.install).toHaveBeenCalledTimes(2);expect(globalThis.RNWebGPU).toBeDefined();
+  give({kind:'finished'});await flush();vi.unstubAllGlobals();
+});

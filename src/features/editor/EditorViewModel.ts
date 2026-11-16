@@ -2,7 +2,7 @@ import type {SceneReferenceDTO,TranslationResultDTO} from '../../core/models/lig
 import type {SavePresetOptionsDTO} from '../preset/models/contracts';
 import {validateSceneReference} from '../../core/models/validation';
 import type { ProjectEditorPort } from './ProjectEditorPort';
-import type { CapturedSnapshot, Capabilities, DepthModel, InteractionMode, LightDraft, LightKind, SceneMetrics, Quaternion, NativeError, RenderMode, SceneContext, SessionState, SpatialRelightAdapter } from '../../../modules/spatial-relight/src/types';
+import type { CapturedSnapshot, Capabilities, DepthModel, ReconstructionOptions, InteractionMode, LightDraft, LightKind, SceneMetrics, Quaternion, NativeError, RenderMode, SceneContext, SessionState, SpatialRelightAdapter } from '../../../modules/spatial-relight/src/types';
 import { ObservableViewModel } from '../../shared/ObservableViewModel';
 import { hexToLinearRGB, linearRGBToHex } from '../../shared/color';
 
@@ -19,6 +19,7 @@ export interface EditorSnapshot {
   interactionMode: InteractionMode;
   busy: boolean;
   applying: boolean;
+  reconstructionBusy: boolean;
   error: string | null;
   notice: string | null;
   colorHex: string;
@@ -32,7 +33,7 @@ export interface EditorSnapshot {
 const initialSnapshot = (): EditorSnapshot => ({
   phase: 'idle', capabilities: null, session: null, drafts: [], draftSeq: 0,
   renderMode: 'relight', interactionMode: 'light', busy: false, applying: false,
-  error: null, notice: null, colorHex: '#FFE0B8', lastSnapshot: null, restoring: false, restorationPending: false,
+  reconstructionBusy: false, error: null, notice: null, colorHex: '#FFE0B8', lastSnapshot: null, restoring: false, restorationPending: false,
 });
 function draftsFrom(state: SessionState): LightDraft[] {
   return state.lights.map(({colorLinearRGB, colorTransformVersion, basePositionM, heightM, ...draft}) => draft);
@@ -54,6 +55,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
   private sceneGeneration = 0;
   private requestSequence = 0;
   private modelRequestSequence = 0;
+  private preferredDepthARTModel?: DepthModel;
   private unsubscribe: (() => void)[] = [];
   private draftTimer: ReturnType<typeof setTimeout> | null = null;
   private draining: Promise<void> | null = null;
@@ -65,8 +67,9 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
   private activityWork: Promise<void> = Promise.resolve();
 
   constructor(private readonly engine: SpatialRelightAdapter, private readonly projectPort?: ProjectEditorPort,
-              private readonly options: {technicalDemo?: boolean} = {}) { super(initialSnapshot()); }
+              private readonly options: {technicalDemo?: boolean; reconstruct?: boolean} = {}) { super(initialSnapshot()); }
   get technicalDemo(): boolean { return this.options.technicalDemo === true; }
+  get reconstruct(): boolean { return this.technicalDemo && this.options.reconstruct === true; }
 
   private patch(patch: Partial<EditorSnapshot>): void { this.publish({ ...this.snapshot, ...patch }); }
   private context(): SceneContext {
@@ -161,7 +164,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     this.colorInputDirty = false;
     this.viewReadySessionId = null;
     this.startingSessionId = null;
-    this.patch({ session: null, drafts: [], draftSeq: 0, selectedLightId: undefined, placement: undefined, metrics: undefined, applying: false, busy: true, phase: 'loading', error: null, notice: null, restoring: !!mapId, interactionMode: 'light' });
+    this.patch({ session: null, drafts: [], draftSeq: 0, selectedLightId: undefined, placement: undefined, metrics: undefined, applying: false, reconstructionBusy:false, busy: true, phase: 'loading', error: null, notice: null, restoring: !!mapId, interactionMode: 'light' });
     try {
       // The native host runs one opener at a time. An abandoned open must close
       // its late result before a StrictMode remount can create another runtime.
@@ -170,7 +173,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       if (old) { await this.engine.closeScene(old.sessionId); oldClosed = true; }
       if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
       // 'demo' identifies this harness only; it is not a persisted Project record.
-      const opened = await this.engine.openScene({ projectId: this.projectId, mode: 'ar', ...(this.technicalDemo ? {depthProfile: 'depthartDemo' as const} : {}), ...(mapId ? { mapId } : {}) });
+      const opened = await this.engine.openScene({ projectId: this.projectId, mode: 'ar', ...(this.technicalDemo ? {depthProfile: this.reconstruct ? 'computeReconstruct' as const : 'depthartDemo' as const} : {}), ...(mapId ? { mapId } : {}) });
       if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) {
         await this.engine.closeScene(opened.sessionId);
         return;
@@ -306,7 +309,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       const started = await this.engine.startScene(this.context());
       if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
       this.receive(started);
-      this.patch({ phase: 'ready', busy: false, notice: this.snapshot.restoring ? '请对准参考图中的原场景，等待重定位后即可放灯。' : '缓慢移动 iPhone 扫描场景，点击目标即可放置点光源。深度会自动准备。' });
+      this.patch({ phase: 'ready', busy: false, notice: this.snapshot.restoring ? '请对准参考图中的原场景，等待重定位后即可放灯。' : started.pipeline ? '点击位置在相机前方 1 米处放灯；单指拖动移动，双指捏合调整距离。' : '缓慢移动 iPhone 扫描场景，点击目标即可放置点光源。深度会自动准备。' });
       if (!this.active) await this.updateActivity();
     } catch (error) {
       if (generation === this.generation && sceneGeneration === this.sceneGeneration) this.patch({ phase: 'error', busy: false, error: errorMessage(error) });
@@ -316,6 +319,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
   }
   readonly setDepthModel = async (model: DepthModel): Promise<void> => {
     const session = this.snapshot.session;
+    if(session?.pipeline){await this.setReconstruction({model});return;}
     if (!session || this.snapshot.busy || session.lifecycle === 'closed' || session.lifecycle === 'failed' ||
       !this.snapshot.capabilities?.models.includes(model)) return;
     const context = this.context(), generation = this.generation, sceneGeneration = this.sceneGeneration;
@@ -329,11 +333,38 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
         sceneGeneration === this.sceneGeneration && this.matches(context)) this.patch({ error: errorMessage(error) });
     }
   };
+  /** Resolve a supported pair before making one atomic native mutation. */
+  readonly setReconstruction = async (changes: Partial<ReconstructionOptions>): Promise<void> => {
+    const session=this.snapshot.session, method=this.engine.setReconstruction;
+    if(!session?.pipeline || this.snapshot.busy || this.snapshot.reconstructionBusy || session.lifecycle==='closed')return;
+    if(!method){this.patch({error:'请更新原生补光模块后切换计算管线。'});return;}
+    if(session.depthModel.startsWith('depthart'))this.preferredDepthARTModel=session.depthModel;
+    const pipeline=changes.pipeline??session.pipeline;
+    const pairs=this.snapshot.capabilities?.reconstructCombinations?.filter(pair=>pair.pipeline===pipeline)??[];
+    const supported=(model:DepthModel|undefined)=>model!==undefined&&pairs.some(pair=>pair.model===model);
+    const model=changes.model??(supported(session.depthModel)?session.depthModel:supported(this.preferredDepthARTModel)?this.preferredDepthARTModel:pairs[0]?.model);
+    if(!model || !supported(model)){this.patch({error:'该模型与所选管线不匹配。'});return;}
+    const options:ReconstructionOptions={pipeline,model,timing:changes.timing??session.timing??'matched',showBulbs:changes.showBulbs??session.showBulbs??true};
+    const context=this.context(),generation=this.generation,sceneGeneration=this.sceneGeneration;
+    const request=++this.modelRequestSequence;
+    this.patch({reconstructionBusy:true,error:null});
+    try{
+      const state=await method.call(this.engine,context,options);
+      if(generation===this.generation&&sceneGeneration===this.sceneGeneration&&this.matches(context)){
+        this.receive(state);
+        if(state.depthModel.startsWith('depthart'))this.preferredDepthARTModel=state.depthModel;
+      }
+    }catch(error){
+      if(request===this.modelRequestSequence&&generation===this.generation&&sceneGeneration===this.sceneGeneration&&this.matches(context))this.patch({error:errorMessage(error)});
+    }finally{
+      if(request===this.modelRequestSequence&&generation===this.generation&&sceneGeneration===this.sceneGeneration)this.patch({reconstructionBusy:false});
+    }
+  };
   readonly useDeviceDepth = async (): Promise<void> => { await this.depthCommand('useDeviceDepth'); };
   readonly resumeAutomaticCalibration = async (): Promise<void> => { await this.depthCommand('resumeAutomaticCalibration'); };
   private async depthCommand(name: 'useDeviceDepth' | 'resumeAutomaticCalibration'): Promise<void> {
     const method = this.engine[name];
-    if (!this.snapshot.session || !method || this.snapshot.busy) return;
+    if (!this.snapshot.session || this.snapshot.session.pipeline || !method || this.snapshot.busy) return;
     const context = this.context(), generation = this.generation, sceneGeneration = this.sceneGeneration;
     const request = ++this.modelRequestSequence;
     try {
@@ -344,7 +375,10 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     }
   }
   readonly setRenderMode = (renderMode: RenderMode): void => this.patch({ renderMode });
-  readonly setInteractionMode = (interactionMode: InteractionMode): void => this.patch({ interactionMode, placement: undefined });
+  readonly setInteractionMode = (interactionMode: InteractionMode): void => {
+    if(interactionMode==='calibrate'&&this.snapshot.session?.pipeline)return;
+    this.patch({ interactionMode, placement: undefined });
+  };
 
   readonly selectLight = (id: string): void => {
     const light = this.snapshot.drafts.find(item => item.lightId === id);

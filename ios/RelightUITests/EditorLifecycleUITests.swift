@@ -115,7 +115,7 @@ final class EditorLifecycleUITests: XCTestCase {
             app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "深度模型：就绪 · " + backend)).firstMatch
         }
         let coreMLReady = readyModel("CoreML CPU+ANE")
-        let open = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "打开演示")).firstMatch
+        let open = app.buttons["打开旧版 AR / LiDAR"]
         XCTAssertTrue(open.waitForExistence(timeout: 30))
         for index in 0..<3 {
             open.tap()

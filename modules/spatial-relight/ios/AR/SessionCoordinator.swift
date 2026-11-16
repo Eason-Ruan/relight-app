@@ -42,6 +42,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     private var patch: CalibrationPatch?
     private var calibrationLocked = false
     private var usesSceneDepth = false
+    private var freePlacement = false
     private var requiresDepthVariation = true
     private var continuity = CalibrationContinuity()
     private var automaticCenters: [UUID: [(point: SIMD2<Float>, id: UUID)]] = [:]
@@ -87,7 +88,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     func run(epoch: UInt64, map: ARWorldMap? = nil, light: LightState? = nil) async throws {
         try await run(epoch: epoch, map: map, lights: light.map { [$0] } ?? [])
     }
-    func run(epoch: UInt64, map: ARWorldMap? = nil, lights: [LightState], sceneDepth: Bool = false, model: DepthModelKind = .defaultModel) async throws {
+    func run(epoch: UInt64, map: ARWorldMap? = nil, lights: [LightState], sceneDepth: Bool = false, model: DepthModelKind = .defaultModel, freePlacement: Bool = false) async throws {
         try await perform {
             guard !self.isClosed else { throw RelightError(code: "SESSION_CLOSED", message: "This scene is closed.") }
             self.epoch = epoch; self.isPaused = false; self.patch = nil; self.selectedPlane = nil
@@ -100,7 +101,8 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             self.expectedLampNames = map == nil ? [] : Set(lights.map(\.anchorName))
             self.restoredLampNames.removeAll(); self.restoreTimedOut = false
             let configuration = ARWorldTrackingConfiguration()
-            configuration.planeDetection = [.horizontal, .vertical]
+            self.freePlacement = freePlacement
+            configuration.planeDetection = freePlacement ? [] : [.horizontal, .vertical]
             if sceneDepth && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { configuration.frameSemantics.insert(.sceneDepth) }
             configuration.worldAlignment = .gravity; configuration.isLightEstimationEnabled = false
             configuration.videoHDRAllowed = false
@@ -207,13 +209,22 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         return try await placeLight(at: point, epoch: epoch,
                                     lightId: existing?.lightId ?? UUID().uuidString.lowercased(), kind: existing?.kind ?? "point")
     }
-    func placeLight(at point: CGPoint, epoch: UInt64, lightId: String, kind: String) async throws -> LightState {
+    func placeLight(at point: CGPoint, epoch: UInt64, lightId: String, kind: String, displayedFrame: FramePacket? = nil) async throws -> LightState {
         try await perform {
             try self.requireActive(epoch)
-            guard self.restoreStart == nil, !self.restoreTimedOut,
-                  let frame = self.session.currentFrame, case .normal = frame.camera.trackingState,
-                  let hit = self.raycast(point) else {
-                throw RelightError(code: "NO_PLANE", message: "Wait for normal tracking and tap a recognized plane to place the light.")
+            let position: SIMD3<Float>
+            var cameraOrigin: SIMD3<Float>?
+            if self.freePlacement {
+                let frame = try self.placementFrame(epoch: epoch, displayed: displayedFrame)
+                cameraOrigin = ReconstructProjection.origin(frame)
+                position = ReconstructProjection.worldPoint(point, distance: 1, frame: frame)
+            } else {
+                guard self.restoreStart == nil, !self.restoreTimedOut, let frame = self.session.currentFrame,
+                      case .normal = frame.camera.trackingState, let hit = self.raycast(point) else {
+                    throw RelightError(code: "NO_PLANE", message: "Tap a recognized surface during normal tracking.")
+                }
+                let p = hit.worldTransform.columns.3
+                position = SIMD3(p.x, p.y, p.z)
             }
             let current = self.exchange.read().lights
             let existing = current.first { $0.lightId == lightId }
@@ -223,34 +234,63 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             var light = existing ?? LightState(basePosition: .zero)
             light.lightId = lightId
             if existing == nil { light.kind = kind }
-            let p = hit.worldTransform.columns.3
-            light.basePosition = SIMD3(p.x, p.y, p.z)
+            light.basePosition = self.freePlacement ? position - SIMD3(0,light.height,0) : position
             if existing == nil, light.kind != "point" {
-                light.orientationQuat = Self.orientation(toward: light.basePosition - light.worldPosition)
+                let direction = cameraOrigin.map { position - $0 } ?? (light.basePosition - light.worldPosition)
+                light.orientationQuat = Self.orientation(toward: direction)
             }
             self.replaceLamp(light)
             return light
         }
     }
-    func aimLight(at point: CGPoint, epoch: UInt64, lightId: String) async throws -> LightState {
+    func aimLight(at point: CGPoint, epoch: UInt64, lightId: String, displayedFrame: FramePacket? = nil) async throws -> LightState {
         try await perform {
             try self.requireActive(epoch)
-            guard self.restoreStart == nil, !self.restoreTimedOut,
-                  let frame = self.session.currentFrame, case .normal = frame.camera.trackingState,
-                  let hit = self.raycast(point) else {
-                throw RelightError(code: "NO_PLANE", message: "Tap a recognized surface to aim this light.")
+            let target: SIMD3<Float>
+            if self.freePlacement {
+                let frame = try self.placementFrame(epoch: epoch, displayed: displayedFrame)
+                let distance = self.exchange.read().lights.first(where: { $0.lightId == lightId }).map {
+                    simd_distance($0.worldPosition, ReconstructProjection.origin(frame))
+                } ?? 1
+                target = ReconstructProjection.worldPoint(point, distance: distance + 0.5, frame: frame)
+            } else {
+                guard self.restoreStart == nil, !self.restoreTimedOut, let frame = self.session.currentFrame,
+                      case .normal = frame.camera.trackingState, let hit = self.raycast(point) else {
+                    throw RelightError(code: "NO_PLANE", message: "Tap a recognized surface to aim this light.")
+                }
+                let p = hit.worldTransform.columns.3
+                target = SIMD3(p.x,p.y,p.z)
             }
             guard var light = self.exchange.read().lights.first(where: { $0.lightId == lightId }) else {
                 throw RelightError(code: "LIGHT_NOT_FOUND", message: "The selected light no longer exists.")
             }
-            let p = hit.worldTransform.columns.3
-            let direction = SIMD3(p.x,p.y,p.z) - light.worldPosition
+            let direction = target - light.worldPosition
             guard simd_length_squared(direction) > 0.000001 else {
                 throw RelightError(code: "INVALID_AIM", message: "Aim at a surface away from the light emitter.")
             }
             light.orientationQuat = Self.orientation(toward: direction)
             self.replaceLamp(light)
             return light
+        }
+    }
+    private func placementFrame(epoch: UInt64, displayed: FramePacket? = nil) throws -> FramePacket {
+        guard restoreStart == nil, !restoreTimedOut, let frame = displayed ?? exchange.read().shownFrame,
+              frame.trackingNormal, frame.geometry.epoch == epoch,
+              let current = session.currentFrame, case .normal = current.camera.trackingState else {
+            throw RelightError(code: "TRACKING_NOT_READY", message: "等待正常追踪和相机画面后再放灯。")
+        }
+        return frame
+    }
+
+    func commitFreeMove(lightId: String, position: SIMD3<Float>, epoch: UInt64) async throws {
+        try await perform {
+            try self.requireActive(epoch)
+            _ = try self.placementFrame(epoch: epoch)
+            guard self.freePlacement, var light = self.exchange.read().lights.first(where: { $0.lightId == lightId }) else {
+                throw RelightError(code: "LIGHT_NOT_FOUND", message: "所选灯已经移除。")
+            }
+            light.basePosition = position - SIMD3(0, light.height, 0)
+            self.replaceLamp(light)
         }
     }
     private static func orientation(toward direction: SIMD3<Float>) -> [Float] {
@@ -405,7 +445,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             packet.sceneDepth = SensorDepthBuffers(depth: sensor.depthMap, confidence: sensor.confidenceMap)
         }
         let display = packet.displayTransform
-        if !calibrationLocked && !usesSceneDepth && packet.trackingNormal {
+        if !freePlacement && !calibrationLocked && !usesSceneDepth && packet.trackingNormal {
             var ranked: [RankedCalibrationCandidate] = []
             let feedback = exchange.read()
             let current = feedback.selectedCalibration?.anchorID

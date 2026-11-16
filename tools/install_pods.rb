@@ -103,6 +103,18 @@ module RelightPods
     raw = spec_path.read
     verify_portable_spec!(raw, root)
     after = Pod::Lockfile.from_file(lock_path).to_hash
+    # Dawn's include directory is absolute in the generated react-native-webgpu podspec.
+    # Verify all normalized bytes before accepting its worktree-specific checksum.
+    if before.fetch('SPEC CHECKSUMS').key?('react-native-webgpu')
+      webgpu = root.join('ios/Pods/Local Podspecs/react-native-webgpu.podspec.json').read
+      prefix = root.to_s + '/'
+      normalized = webgpu.gsub(prefix, '${PROJECT_ROOT}/')
+      unless webgpu.scan(prefix).length == 1 && Digest::SHA256.hexdigest(normalized) == 'a9697b8050e81fdf18acdf937b346b78b077340de3664643c0d8fa3a0590ec58' &&
+             Digest::SHA1.hexdigest(webgpu) == after.fetch('SPEC CHECKSUMS').fetch('react-native-webgpu')
+        raise 'Pinned react-native-webgpu portable podspec changed.'
+      end
+      before.fetch('SPEC CHECKSUMS')['react-native-webgpu'] = after.fetch('SPEC CHECKSUMS').fetch('react-native-webgpu')
+    end
     if allow_storage_additions || allow_cloud_additions
       pins_file = allow_cloud_additions ? 'cloud-pods.json' : 'local-storage-pods.json'
       verify_storage_specs!(root, after, pins_file: pins_file)

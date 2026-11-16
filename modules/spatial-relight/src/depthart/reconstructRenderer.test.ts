@@ -1,0 +1,28 @@
+import {afterEach,expect,it,vi} from 'vitest';
+import type {TgpuRoot} from 'typegpu';
+import type {DepthInferencePlan} from './inference/depthart';
+import type {ReconstructFrameWork} from './reconstructContracts';
+import {ReconstructRenderer} from './reconstructRenderer';
+import {RelightParams} from './reconstructShaders';
+afterEach(()=>vi.unstubAllGlobals());
+it('keeps native camera ownership through initialization and uses camera mode until a surface exists',async()=>{
+  const configure=vi.fn(),unconfigure=vi.fn(),present=vi.fn(),acquire=vi.fn(()=>({configure,unconfigure,present}));
+  vi.stubGlobal('RNWebGPU',{MakeWebGPUCanvasContextFromNativeWindow:acquire});
+  const buffers=()=>{const buffer={write:vi.fn(),destroy:vi.fn(),$usage:()=>buffer};return buffer;};
+  const uniforms: {schema:unknown;write:ReturnType<typeof vi.fn>}[]=[];
+  const pipeline=()=>{const p={initAsync:async()=>undefined,with:()=>p,draw:vi.fn(),dispatchWorkgroups:vi.fn()};return p;};
+  const texture=()=>{const t={destroy:vi.fn(),createView:()=>({}),$usage:()=>t};return t;};
+  const root={device:{},createBuffer:buffers,createUniform:(schema:unknown)=>{const u={schema,write:vi.fn(),buffer:{destroy:vi.fn()}};uniforms.push(u);return u;},createReadonly:()=>({write:vi.fn(),buffer:{destroy:vi.fn()}}),createSampler:()=>({}),createTexture:texture,createComputePipeline:pipeline,createRenderPipeline:pipeline,createBindGroup:()=>({})} as unknown as TgpuRoot;
+  const plan={outputSize:[448,448],outputBuffer:{}} as unknown as DepthInferencePlan;
+  const renderer=new ReconstructRenderer(root,plan);
+  await renderer.initAsync();expect(acquire).not.toHaveBeenCalled();
+  const work={layer:{pointer:'123',width:64,height:96},cameraDisplayToImage:[1,0,0,0,1,0,0,0,1],cameraDisplayToModel:[1,0,0,0,1,0,0,0,1],contentRect:[0,0,1,1],render:{mode:0,aspectScale:[1,1.5],showBulbs:true,exposure:.5,relief:.85,specular:.22,shadow:.7,occlusion:.55,lights:[{kind:0,position:[0,0,.42],direction:[0,0,-1],right:[1,0,0],up:[0,1,0],samples:[[0,0,.42]],color:[1,1,1],intensity:3,softness:.5,coneAngleDeg:45}]}} as unknown as ReconstructFrameWork;
+  const encoder={beginRenderPass:()=>({end:vi.fn()})} as unknown as Parameters<ReconstructRenderer['encodeDraw']>[0];
+  renderer.encodeDraw(encoder,{} as GPUExternalTexture,work);
+  expect(acquire).toHaveBeenCalledOnce();expect(configure).toHaveBeenCalledOnce();
+  const values=uniforms.find(u=>u.schema===RelightParams)!.write.mock.calls.at(-1)![0];
+  expect(values.mode).toBe(1);expect(values.lightCount).toBe(1);
+  renderer.present();expect(present).toHaveBeenCalledOnce();
+  renderer.encodeDraw(encoder,{} as GPUExternalTexture,work);expect(acquire).toHaveBeenCalledOnce();
+  renderer.detach();expect(unconfigure).toHaveBeenCalledOnce();renderer.destroy();
+});

@@ -7,10 +7,11 @@ import type { DepthModel, LightKind, RelightLook, RenderMode } from '../../../mo
 import {lightAngles, lightQuaternion} from '../../shared/lightOrientation';
 import {linearRGBToHex} from '../../shared/color';
 import type { EditorViewModel } from './EditorViewModel';
+import {reconstructionPipelines,reconstructionMetricsText} from './reconstructionPresentation';
 
 const modes: readonly [RenderMode, string][] = [['camera', '原图'], ['relight', '补光'], ['depth', '深度'], ['normals', '法线']];
-const depthModels: readonly [DepthModel, string][] = [['depthartSmall', 'DepthART Small'], ['depthartBase', 'DepthART Base'], ['daV2Small', 'DA V2 Small'], ['da3', 'DA3']];
-const depthModelLabels: Record<DepthModel, string> = { daV2Small: 'DA V2 Small · 518×392', da3: 'DA3 · 336×252', depthartSmall: 'DepthART Small · 448×448', depthartBase: 'DepthART Base · 448×448' };
+const depthModels: readonly [DepthModel, string][] = [['depthartSmall', 'DepthART Small'], ['depthartBase', 'DepthART Base'], ['depthartLarge', 'DepthART Large'], ['daV2Small', 'DA V2 Small'], ['da3', 'DA3']];
+const depthModelLabels: Record<DepthModel, string> = { daV2Small: 'DA V2 Small · 518×392', da3: 'DA3 · 336×252', depthartSmall: 'DepthART Small · 448×448', depthartBase: 'DepthART Base · 448×448', depthartLarge: 'DepthART Large · 448×448' };
 const trackingLabels = { initializing: '初始化', normal: '正常', limited: '受限', relocalizing: '重定位中', unavailable: '不可用', notApplicable: '不适用' };
 const geometryLabels = { waitingCalibration: '等待校准', valid: '可用', stale: '等待刷新', failed: '失败' };
 const modelLabels = { ready: '就绪', loading: '加载中', failed: '失败' };
@@ -51,6 +52,8 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
     return () => {subscription.remove(); viewModel.setAppActive(false);};
   }, [viewModel, active]);
   const session = state.session;
+  const reconstructed=!!session?.pipeline || viewModel.reconstruct;
+  const reconstructionDisabled=!session || state.busy || state.reconstructionBusy || session.lifecycle==='closed';
   const light = state.drafts.find(item => item.lightId === state.selectedLightId);
   const rollHint = useRef<{id: string; value: number} | null>(null);
   const angles = light && lightAngles(light.pose.orientationQuat, rollHint.current?.id === light.lightId ? rollHint.current.value : 0);
@@ -59,7 +62,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
   const canManage = session?.lifecycle === 'running' && !state.busy && !state.restorationPending;
   const placing = panel === '放置' && !!state.placement;
   const sensorDepth = session?.depthSource === 'sceneDepth';
-  const previewMode = panel === '校准' ? sensorDepth ? 'none' : 'calibrate' : panel === '放置' ? state.interactionMode : 'none';
+  const previewMode = panel === '校准' && !reconstructed ? sensorDepth ? 'none' : 'calibrate' : panel === '放置' ? state.interactionMode : 'none';
   const base = session?.lights.find((item) => item.lightId === light?.lightId)?.basePositionM;
   const lightHeight = light?.space === 'arWorld' && base ? Math.max(0, Math.min(3, light.pose.positionM.y - base.y)) : 0.6;
   const editable = !!light && session?.lifecycle === 'running' && !state.busy && !state.restorationPending;
@@ -79,7 +82,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
       <View style={[styles.previewColumn, { width: previewWidth }]}>
         <View pointerEvents={(panel === '放置' || panel === '校准') && session?.lifecycle === 'running' && !state.busy && session.appliedDraftSeq >= state.draftSeq ? 'auto' : 'none'} style={[styles.preview, { width: previewWidth, aspectRatio: landscape ? 4 / 3 : 3 / 4 }]}>
           {session ? <SpatialRelightView
-            key={session.sessionId} relightLook={relightLook} testID="spatial-relight-preview" sessionId={session.sessionId} renderMode={panel === '校准' ? sensorDepth ? 'depth' : 'calibration' : state.renderMode} interactionMode={previewMode}
+            key={session.sessionId} relightLook={relightLook} testID="spatial-relight-preview" sessionId={session.sessionId} renderMode={panel === '校准' && !reconstructed ? sensorDepth ? 'depth' : 'calibration' : state.renderMode} interactionMode={previewMode}
             activeLightId={placing ? state.placement?.lightId : state.selectedLightId} placementKind={placing ? state.placement?.kind : undefined}
             style={StyleSheet.absoluteFill}
             onPreviewReady={(event) => viewModel.previewReady(event.nativeEvent.sessionId, event.nativeEvent.viewportRevision)}
@@ -87,7 +90,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
           /> : <View style={styles.previewEmpty}><Text style={styles.emptyIcon}>◉</Text><Text style={styles.emptyText}>{state.phase === 'unsupported' ? '此设备不支持 AR' : state.phase === 'error' ? '场景未就绪' : '正在启动相机…'}</Text></View>}
           {session && !session.previewReady && <View pointerEvents="none" style={styles.previewNotice}><Text style={styles.previewNoticeText}>等待原生相机预览</Text></View>}
         </View>
-        {session && <Text style={styles.status}>追踪：{trackingLabels[session.tracking]}　深度：{session.depthStatus === 'preparing' ? '准备中' : session.depthStatus === 'waiting' ? '等待恢复' : geometryLabels[session.geometryStatus]}　来源：{session.depthSource === 'sceneDepth' ? 'LiDAR' : depthModelLabels[session.depthModel]}{state.applying ? '　应用参数中' : ''}</Text>}
+        {session && <Text style={styles.status}>追踪：{trackingLabels[session.tracking]}　深度：{session.depthStatus === 'preparing' ? '准备中' : session.depthStatus === 'waiting' ? '等待恢复' : reconstructed && session.geometryStatus === 'waitingCalibration' ? '等待深度' : geometryLabels[session.geometryStatus]}　来源：{session.depthSource === 'sceneDepth' ? 'LiDAR' : depthModelLabels[session.depthModel]}{state.applying ? '　应用参数中' : ''}</Text>}
       </View>
       <ScrollView key={panel} testID="editor-scroll" style={{ flex: 1, alignSelf: 'stretch' }} contentContainerStyle={styles.panel} keyboardShouldPersistTaps="handled">
         <View testID="editor-controls" collapsable={false} style={styles.controls}>
@@ -96,38 +99,62 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
         {session?.modelMessage && <Text style={styles.status}>{session.modelMessage}</Text>}
         {session?.geometryMessage && <Text style={styles.status}>{session.geometryMessage}</Text>}
         {session?.message && <Text style={styles.status}>{session.message}</Text>}
-        {panel === '校准' && <View style={styles.card}>
+        {panel === '校准' && !reconstructed && <View style={styles.card}>
           <Text style={styles.sectionTitle}>{sensorDepth ? 'LiDAR 传感器深度' : '自动选面与手动锁定'}</Text>
           <Text style={styles.helper}>{sensorDepth ? '当前显示原始 sceneDepth；没有传感器数据时等待恢复，不使用单目回退。此模式无需选择校准区域。' : `自动选择可见的 36 厘米区域${session && session.depthModel !== 'da3' ? '，需要充足的远近跨度' : ''}。青色为边界，绿色为候选范围，黄色为当前区域。点选后手动锁定。`}</Text>
           {!sensorDepth && <Text style={styles.label}>{session?.calibrationMode === 'manualLocked' ? '手动锁定' : '自动选面'} · {session?.candidateCount ?? 0} 个候选 · {session?.calibrationRegionId?.slice(0,8) ?? '等待区域'}</Text>}
           {!sensorDepth && <Button label="恢复自动选面" disabled={!canManage} onPress={() => {void viewModel.resumeAutomaticCalibration();}} />}
         </View>}
         {panel === '对比' && <View style={styles.card}>
-        <Text style={styles.sectionTitle}>补光外观 · 同一组灯光</Text>
-        <View testID="relight-look-selector" style={styles.row}>
-          <Button label="经典" selected={relightLook === 'classic'} disabled={!session} onPress={() => setRelightLook('classic')} />
-          <Button label="TypeGPU" selected={relightLook === 'typegpu'} disabled={!session} onPress={() => setRelightLook('typegpu')} />
-        </View>
-        <Text style={styles.helper}>切换外观后选择补光或法线查看差异；阴影仅来自当前画面内可见几何。</Text>
-        {showCalibrationPanel && state.metrics && <Text style={styles.status}>
-          {state.metrics.fps.toFixed(1)} FPS　GPU {state.metrics.gpuMilliseconds.toFixed(1)} ms　推理 {state.metrics.inferenceMilliseconds?.toFixed(1) ?? '—'} ms　覆盖 {Math.round(state.metrics.coverage * 100)}%
-          {'\n'}后端 {session?.inferenceBackend ?? '—'} · 实际推理 {state.metrics.successfulPredictionCount ?? 0} 次 · 首次可用 {state.metrics.firstDepthReadyMilliseconds?.toFixed(0) ?? '—'} ms · 换面 {state.metrics.lastRegionSwitchMilliseconds?.toFixed(0) ?? '—'} ms{'\n'}深度年龄 {state.metrics.depthAgeMilliseconds?.toFixed(0) ?? '—'} ms · 有效强度 {state.metrics.depthFreshness == null ? '—' : Math.round(state.metrics.depthFreshness * 100) + '%'}{'\n'}P95 帧间隔 {state.metrics.p95FrameMilliseconds?.toFixed(1) ?? '—'} ms　温控 {state.metrics.thermalState ?? '—'}
-        </Text>}
+        {reconstructed ? <>
+          <Text style={styles.sectionTitle}>计算管线{state.reconstructionBusy?' · 切换中…':''}</Text>
+          <View testID="reconstruction-pipeline-selector" style={styles.row}>
+            {reconstructionPipelines.filter(([pipeline])=>state.capabilities?.reconstructCombinations?.some(pair=>pair.pipeline===pipeline)).map(([pipeline,label])=>
+              <Button key={pipeline} label={label} selected={session?.pipeline===pipeline} disabled={reconstructionDisabled}
+                onPress={()=>{void viewModel.setReconstruction({pipeline});}} />)}
+          </View>
+          {!state.capabilities?.reconstructCombinations?.length && <Text style={styles.helper}>请更新开发构建以使用计算管线对比。</Text>}
+          <View testID="reconstruction-model-selector" style={styles.row}>
+            {depthModels.filter(([model])=>state.capabilities?.reconstructCombinations?.some(pair=>pair.pipeline===session?.pipeline&&pair.model===model)).map(([model,label])=>
+              <Button key={model} label={label} selected={session?.depthModel===model} disabled={reconstructionDisabled}
+                onPress={()=>{void viewModel.setReconstruction({model});}} />)}
+          </View>
+          <Text style={styles.label}>画面与深度的时间对齐</Text>
+          <View testID="reconstruction-timing-selector" style={styles.row}>
+            <Button label="同帧" selected={session?.timing==='matched'} disabled={reconstructionDisabled} onPress={()=>{void viewModel.setReconstruction({timing:'matched'});}} />
+            <Button label="实时" selected={session?.timing==='live'} disabled={reconstructionDisabled} onPress={()=>{void viewModel.setReconstruction({timing:'live'});}} />
+            <Button label={session?.showBulbs===false?'灯泡：隐藏':'灯泡：显示'} selected={session?.showBulbs!==false} disabled={reconstructionDisabled} onPress={()=>{void viewModel.setReconstruction({showBulbs:session?.showBulbs===false});}} />
+          </View>
+          <Text style={styles.helper}>{session?.timing==='live'?'实时模式使用最新相机画面与最近完成的深度，移动时可能出现轮廓错位。':'同帧模式将同一次拍摄的画面与深度一起显示；模型较慢时，画面更新也会较慢。'}</Text>
+          {state.metrics && <Text testID="reconstruction-metrics" style={styles.status}>{reconstructionMetricsText(state.metrics)}</Text>}
+          <Text style={styles.helper}>呈现/提交包含重复画面；TypeGPU 以已完成的呈现提交计数。GPU 时间仅显示实际可用的测量值。</Text>
+        </> : <>
+          <Text style={styles.sectionTitle}>补光外观 · 同一组灯光</Text>
+          <View testID="relight-look-selector" style={styles.row}>
+            <Button label="经典" selected={relightLook === 'classic'} disabled={!session} onPress={() => setRelightLook('classic')} />
+            <Button label="TypeGPU" selected={relightLook === 'typegpu'} disabled={!session} onPress={() => setRelightLook('typegpu')} />
+          </View>
+          <Text style={styles.helper}>切换外观后选择补光或法线查看差异；阴影仅来自当前画面内可见几何。</Text>
+          {showCalibrationPanel && state.metrics && <Text style={styles.status}>
+            {state.metrics.fps.toFixed(1)} FPS　GPU {state.metrics.gpuMilliseconds?.toFixed(1) ?? '—'} ms　推理 {state.metrics.inferenceMilliseconds?.toFixed(1) ?? '—'} ms　覆盖 {Math.round(state.metrics.coverage * 100)}%
+            {'\n'}后端 {session?.inferenceBackend ?? '—'} · 实际推理 {state.metrics.successfulPredictionCount ?? 0} 次 · 首次可用 {state.metrics.firstDepthReadyMilliseconds?.toFixed(0) ?? '—'} ms · 换面 {state.metrics.lastRegionSwitchMilliseconds?.toFixed(0) ?? '—'} ms{'\n'}深度年龄 {state.metrics.depthAgeMilliseconds?.toFixed(0) ?? '—'} ms · 有效强度 {state.metrics.depthFreshness == null ? '—' : Math.round(state.metrics.depthFreshness * 100) + '%'}{'\n'}P95 帧间隔 {state.metrics.p95FrameMilliseconds?.toFixed(1) ?? '—'} ms　温控 {state.metrics.thermalState ?? '—'}
+          </Text>}
+          <View testID="depth-model-selector" style={styles.row}><Button label="设备默认" selected={session?.depthSelection === 'deviceDefault'} disabled={!session || state.busy} onPress={() => {void viewModel.useDeviceDepth();}} />{depthModels.filter(([model]) => state.capabilities?.models.includes(model) && (viewModel.technicalDemo || !model.startsWith('depthart'))).map(([model, label]) =>
+            <Button key={model} label={label} selected={session?.depthSelection !== 'deviceDefault' && session?.depthModel === model}
+              onPress={() => { void viewModel.setDepthModel(model); }}
+              disabled={!session || state.busy || session.lifecycle === 'closed' || session.lifecycle === 'failed'} />)}</View>
+        </>}
         <View style={styles.row}>{modes.map(([mode, label]) => <Button key={mode} label={label} selected={mode === state.renderMode} onPress={() => viewModel.setRenderMode(mode)} disabled={!session} />)}</View>
-        <View testID="depth-model-selector" style={styles.row}><Button label="设备默认" selected={session?.depthSelection === 'deviceDefault'} disabled={!session || state.busy} onPress={() => {void viewModel.useDeviceDepth();}} />{depthModels.filter(([model]) => state.capabilities?.models.includes(model) && (viewModel.technicalDemo || !model.startsWith('depthart'))).map(([model, label]) =>
-          <Button key={model} label={label} selected={session?.depthSelection !== 'deviceDefault' && session?.depthModel === model}
-            onPress={() => { void viewModel.setDepthModel(model); }}
-            disabled={!session || state.busy || session.lifecycle === 'closed' || session.lifecycle === 'failed'} />)}</View>
         {session && <Text testID="selected-depth-model" style={styles.status}>当前来源：{session.depthSource === 'sceneDepth' ? '原始 LiDAR sceneDepth' : depthModelLabels[session.depthModel]}</Text>}
         {session && <Text style={styles.status}>深度模型：{modelLabels[session.modelState]} · {session.inferenceBackend ?? 'CoreML CPU+ANE'} · 实际推理 {session.successfulPredictionCount ?? 0} 次</Text>}
         </View>}
         {panel === '放置' && <View testID="editor-placement-card" collapsable={false} style={styles.card}>
-          <Text style={styles.sectionTitle}>{placing ? '点击平面添加' + kindLabels[state.placement!.kind] : previewMode === 'aim' ? '点击要照亮的位置' : '点击预览放置'}</Text>
+          <Text style={styles.sectionTitle}>{placing ? (reconstructed?'点击位置添加':'点击平面添加') + kindLabels[state.placement!.kind] : previewMode === 'aim' ? '点击要照亮的位置' : '点击预览放置'}</Text>
           {(placing || previewMode === 'aim') && <Button label="取消" onPress={() => {viewModel.cancelPlacement(); setPanel('灯光');}} />}
           <View style={styles.row}>
             <Button label="放置 / 移动灯" selected={state.interactionMode === 'light'} onPress={() => light ? viewModel.setInteractionMode('light') : viewModel.beginPlacement('point')} disabled={session?.lifecycle !== 'running' || state.busy} />
           </View>
-          <Text testID="editor-placement-help" style={styles.helper}>{'缓慢移动设备扫描场景，直接点击目标放置点光源。再次点击可移动选中灯；未命中时继续点选。'}</Text>
+          <Text testID="editor-placement-help" style={styles.helper}>{reconstructed?'点击位置在相机前方 1 米处放灯；单指拖动移动，双指捏合调整距离。无需选择校准平面。':'缓慢移动设备扫描场景，直接点击目标放置点光源。再次点击可移动选中灯；未命中时继续点选。'}</Text>
         </View>}
         {panel === '灯光' && <View style={styles.card}>
           <Text style={styles.sectionTitle}>灯光</Text>
@@ -152,8 +179,8 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
             {light.kind && light.kind !== 'point' && <Button label="点选照向位置" disabled={!editable}
               onPress={() => {viewModel.setInteractionMode('aim'); setPanel('放置');}} />}
           </View>}
-          <View style={styles.labelRow}><Text style={styles.label}>离地高度</Text><Text style={styles.value}>{lightHeight.toFixed(2)} m</Text></View>
-          <Slider accessibilityLabel="灯光离地高度，零到三米" minimumValue={0} maximumValue={3} value={lightHeight} disabled={!editable} onValueChange={viewModel.setHeight} onSlidingComplete={viewModel.completeHeight} minimumTrackTintColor="#D6F28D" maximumTrackTintColor="#3B4853" thumbTintColor="#D6F28D" />
+          <View style={styles.labelRow}><Text style={styles.label}>{reconstructed?'相对灯座高度':'离地高度'}</Text><Text style={styles.value}>{lightHeight.toFixed(2)} m</Text></View>
+          <Slider accessibilityLabel={reconstructed?'相对灯座高度，零到三米':'灯光离地高度，零到三米'} minimumValue={0} maximumValue={3} value={lightHeight} disabled={!editable} onValueChange={viewModel.setHeight} onSlidingComplete={viewModel.completeHeight} minimumTrackTintColor="#D6F28D" maximumTrackTintColor="#3B4853" thumbTintColor="#D6F28D" />
           <View style={styles.labelRow}><Text style={styles.label}>强度</Text><Text style={styles.value}>{(light?.intensityScale ?? 1).toFixed(2)} ×</Text></View>
           <Slider accessibilityLabel="灯光强度，零到四倍" minimumValue={0} maximumValue={4} value={light?.intensityScale ?? 1} disabled={!editable} onValueChange={viewModel.setIntensity} onSlidingComplete={viewModel.completeIntensity} minimumTrackTintColor="#D6F28D" maximumTrackTintColor="#3B4853" thumbTintColor="#D6F28D" />
           {angles && light && (light.kind === 'area' || light.kind === 'spot') && <>
@@ -192,7 +219,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
         {panel === '存档' && <>
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>本机保存</Text>
-          <Text style={styles.helper}>保存 AR 地图、灯光与参考图。恢复需返回同一场景，等待重定位并重新校准。</Text>
+          <Text style={styles.helper}>保存 AR 地图、灯光与参考图。{reconstructed?'恢复需返回同一场景并等待重定位。':'恢复需返回同一场景，等待重定位并重新校准。'}</Text>
           <View style={styles.row}>
             <Button label="新场景" disabled={state.busy || !state.capabilities?.arSupported} onPress={() => { void viewModel.newScene(); }} />
             <Button label={state.busy ? '处理中…' : '保存'} disabled={!saveEnabled} onPress={() => { void viewModel.save(); }} />
@@ -206,7 +233,7 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
         </View>
       </ScrollView>
     </View>
-    <View style={styles.toolbar}>{(['放置', '校准', '灯光', '对比', '存档'] as const).filter(item => item !== '校准' || showCalibrationPanel).map(item =>
+    <View style={styles.toolbar}>{(['放置', '校准', '灯光', '对比', '存档'] as const).filter(item => item !== '校准' || (showCalibrationPanel && !reconstructed)).map(item =>
       <Button key={item} label={item} selected={panel === item} onPress={() => {if (item !== '放置' && (state.placement || state.interactionMode === 'aim')) viewModel.cancelPlacement(); setPanel(item);}} />
     )}</View>
   </View>;

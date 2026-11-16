@@ -575,3 +575,307 @@ fragment float4 relightCompositeFragment(FullscreenVaryings input [[stage_in]],
     float3 lit = baseline + (1.0f - baseline) * (contribution / (1.0f + contribution));
     return float4(encodeSRGB(lit), 1);
 }
+
+// Dense reconstruction is shared by the IOSurface TypeGPU and Core ML paths.
+// The source depth can be R16Float or R32Float; no CPU depth readback is required.
+struct ReconstructDepthUniforms {
+    uint2 size;
+    uint2 origin;
+    uint reset;
+    uint3 validEnd;
+};
+struct ReconstructDrawUniforms {
+    float3x3 displayToImage;
+    float3x3 surfaceFromDisplay;
+    ColorUniforms color;
+    float2 aspect;
+    uint mode;
+    uint lightCount;
+    uint hasDepth;
+    uint showBulbs;
+    float2 viewportSize;
+    float4 look;    // ambient exposure, relief, specular, shadow
+    float4 effects; // AO, exposure, reserved
+    float4 contentRect;
+};
+struct ReconstructLampUniforms {
+    float4 position; // xy centered +Y down, units of the viewport's short side
+    float4 direction;
+    float4 right;
+    float4 up;
+    float4 colorIntensity;
+    float4 options;
+    float4 samples[9];
+};
+uint reconstructOrdered(float value) {
+    uint bits = as_type<uint>(value);
+    return (bits & 0x80000000u) != 0 ? bits ^ 0xffffffffu : bits ^ 0x80000000u;
+}
+float reconstructUnordered(uint value) {
+    return as_type<float>((value & 0x80000000u) != 0 ? value ^ 0x80000000u : value ^ 0xffffffffu);
+}
+kernel void reconstructRangeReset(device atomic_uint *state [[buffer(1)]], uint tid [[thread_position_in_grid]]) {
+    if (tid < 256) atomic_store_explicit(state + 3 + tid, 0u, memory_order_relaxed);
+    if (tid == 0) {
+        atomic_store_explicit(state, 0xffffffffu, memory_order_relaxed);
+        atomic_store_explicit(state + 1, 0u, memory_order_relaxed);
+        atomic_store_explicit(state + 2, 0u, memory_order_relaxed);
+    }
+}
+kernel void reconstructRangeReduce(texture2d<float, access::read> raw [[texture(0)]],
+                                    constant ReconstructDepthUniforms &params [[buffer(0)]],
+                                    device atomic_uint *state [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
+    if (any(gid >= params.size) || any(gid < params.origin) || any(gid >= params.validEnd.xy)) return;
+    float value = raw.read(gid).x;
+    if (!isfinite(value)) return;
+    uint ordered = reconstructOrdered(value);
+    atomic_fetch_min_explicit(state, ordered, memory_order_relaxed);
+    atomic_fetch_max_explicit(state + 1, ordered, memory_order_relaxed);
+    atomic_fetch_add_explicit(state + 2, 1u, memory_order_relaxed);
+}
+kernel void reconstructHistogram(texture2d<float, access::read> raw [[texture(0)]],
+                                  constant ReconstructDepthUniforms &params [[buffer(0)]],
+                                  device atomic_uint *state [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
+    if (any(gid >= params.size) || any(gid < params.origin) || any(gid >= params.validEnd.xy)) return;
+    float value = raw.read(gid).x;
+    if (!isfinite(value)) return;
+    float minimum = reconstructUnordered(atomic_load_explicit(state, memory_order_relaxed));
+    float maximum = reconstructUnordered(atomic_load_explicit(state + 1, memory_order_relaxed));
+    uint bin = maximum > minimum ? uint(clamp((value - minimum) / (maximum - minimum) * 256.0f, 0.0f, 255.0f)) : 0u;
+    atomic_fetch_add_explicit(state + 3 + bin, 1u, memory_order_relaxed);
+}
+kernel void reconstructRangeFinalize(constant ReconstructDepthUniforms &params [[buffer(0)]],
+                                      device atomic_uint *state [[buffer(1)]], device float2 *stable [[buffer(2)]]) {
+    uint count = atomic_load_explicit(state + 2, memory_order_relaxed);
+    float2 range = float2(0, 1);
+    if (count > 0) {
+        float minimum = reconstructUnordered(atomic_load_explicit(state, memory_order_relaxed));
+        float maximum = reconstructUnordered(atomic_load_explicit(state + 1, memory_order_relaxed));
+        float span = maximum - minimum;
+        if (span <= 0) range = float2(minimum, minimum + max(0.001f, abs(minimum) * 0.001f));
+        else {
+            uint lowTarget = max(1u, uint(float(count) * 0.02f));
+            uint highTarget = max(lowTarget, uint(float(count) * 0.98f));
+            uint cumulative = 0, low = 0, high = 255;
+            bool foundLow = false, foundHigh = false;
+            for (uint bin = 0; bin < 256; ++bin) {
+                cumulative += atomic_load_explicit(state + 3 + bin, memory_order_relaxed);
+                if (!foundLow && cumulative >= lowTarget) { low = bin; foundLow = true; }
+                if (!foundHigh && cumulative >= highTarget) { high = bin; foundHigh = true; }
+            }
+            range.x = minimum + float(low) / 256.0f * span;
+            range.y = max(minimum + float(high + 1) / 256.0f * span, range.x + 0.001f);
+        }
+    }
+    *stable = params.reset != 0 ? range : mix(*stable, range, 0.12f);
+}
+kernel void reconstructNormalize(texture2d<float, access::read> raw [[texture(0)]],
+                                  texture2d<float, access::read_write> history [[texture(1)]],
+                                  constant ReconstructDepthUniforms &params [[buffer(0)]],
+                                  const device float2 *stable [[buffer(2)]], uint2 gid [[thread_position_in_grid]]) {
+    if (any(gid >= params.size)) return;
+    float value = raw.read(gid).x;
+    if (any(gid < params.origin) || any(gid >= params.validEnd.xy) || !(abs(value) < FLT_MAX)) {
+        history.write(float4(-1, 0, 0, 1), gid);
+        return;
+    }
+    float normalized = saturate((value - stable->x) / max(stable->y - stable->x, 0.001f));
+    float filtered = normalized;
+    if (params.reset == 0) {
+        float previous = history.read(gid).x;
+        if (previous >= 0) {
+            float motion = smoothstep(0.02f, 0.09f, abs(normalized - previous));
+            filtered = mix(previous, normalized, mix(0.32f, 0.8f, motion));
+        }
+    }
+    history.write(float4(filtered, 0, 0, 1), gid);
+}
+float reconstructDepthTexel(texture2d<float, access::read> history, int2 position, constant ReconstructDepthUniforms &params) {
+    return history.read(uint2(clamp(position, int2(params.origin), int2(params.validEnd.xy) - 1))).x;
+}
+float reconstructDepthNeighbor(texture2d<float, access::read> history, int2 position, float center, constant ReconstructDepthUniforms &params) {
+    float value = reconstructDepthTexel(history, position, params);
+    return value >= 0 ? value : center;
+}
+float reconstructGentler(float backward, float forward) {
+    float b = abs(backward), f = abs(forward);
+    return (backward * f + forward * b) / max(b + f, 1.0e-9f);
+}
+kernel void reconstructSurface(texture2d<float, access::read> history [[texture(1)]],
+                                texture2d<float, access::write> surface [[texture(2)]],
+                                constant ReconstructDepthUniforms &params [[buffer(0)]], uint2 gid [[thread_position_in_grid]]) {
+    if (any(gid >= params.size)) return;
+    if (any(gid < params.origin) || any(gid >= params.validEnd.xy)) {
+        surface.write(float4(0, 0, 1, -1), gid); return;
+    }
+    int2 p = int2(gid);
+    float center = reconstructDepthTexel(history, p, params);
+    if (center < 0) { surface.write(float4(0, 0, 1, -1), gid); return; }
+    float left = reconstructDepthNeighbor(history, p + int2(-7, 0), center, params);
+    float right = reconstructDepthNeighbor(history, p + int2(7, 0), center, params);
+    float up = reconstructDepthNeighbor(history, p + int2(0, -7), center, params);
+    float down = reconstructDepthNeighbor(history, p + int2(0, 7), center, params);
+    float2 gradient = float2(reconstructGentler(center - left, right - center), reconstructGentler(center - up, down - center)) / 7.0f;
+    float steepness = max(length(gradient), 1.0e-9f);
+    float shrunk = sqrt(max(steepness * steepness - 0.0003f * 0.0003f, 0.0f));
+    gradient *= 0.009f * tanh(shrunk / 0.009f) / steepness;
+    float occlusion = 0;
+    for (int radiusIndex = 0; radiusIndex < 2; ++radiusIndex) {
+        int radius = radiusIndex == 0 ? 3 : 9;
+        for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) continue;
+            float difference = reconstructDepthNeighbor(history, p + int2(x, y) * radius, center, params) - center;
+            float contact = 1 - saturate(abs(difference) / 0.25f);
+            occlusion += saturate(max(difference - 0.012f, 0.0f) / 0.07f) * contact;
+        }
+    }
+    surface.write(float4(gradient, 1 - saturate(occlusion / 16.0f), center), gid);
+}
+float reconstructZ(float value) { return mix(-0.7f, 0.0f, value); }
+float reconstructShadowZ(float value) { return mix(-1.25f, 0.0f, value); }
+float reconstructSampleDepth(texture2d<float> surface, float2 position, constant ReconstructDrawUniforms &params) {
+    float2 uv = (params.surfaceFromDisplay * float3(position / params.aspect + 0.5f, 1)).xy;
+    if (any(uv < params.contentRect.xy) || any(uv >= params.contentRect.zw)) return -1;
+    return surface.sample(linearClamp, uv).w;
+}
+float reconstructDither(float2 uv) {
+    float2 p = uv * 1024.0f;
+    return fract(52.9829189f * fract(0.06711056f * p.x + 0.00583715f * p.y));
+}
+float reconstructShadow(texture2d<float> surface, float3 origin, float3 light, constant ReconstructDrawUniforms &params, float jitter, float softness) {
+    float3 delta = light - origin;
+    float distance = max(length(delta), 0.0001f);
+    float3 direction = delta / distance;
+    float reach = distance * (0.3f / max(length(delta.xy), 0.3f));
+    float stride = reach / 32.0f;
+    float baseline = reach * (0.005f / 0.3f);
+    float3 trail = origin - direction * baseline;
+    float trailDepth = reconstructSampleDepth(surface, trail.xy, params);
+    float receiverRise = trailDepth >= 0 ? max(origin.z - reconstructShadowZ(trailDepth) - baseline * direction.z, 0.0f) : 0;
+    float risePerTravel = receiverRise / max(baseline, 0.00001f);
+    float occlusion = 0;
+    // All 32 probes run for every light sample, including rectangular 9-sample lamps.
+    for (int step = 0; step < 32; ++step) {
+        float travel = (float(step) + jitter) * stride;
+        float3 probe = origin + direction * travel;
+        float sampleDepth = reconstructSampleDepth(surface, probe.xy, params);
+        if (sampleDepth < 0) continue;
+        float sampleZ = reconstructShadowZ(sampleDepth);
+        float difference = sampleZ - probe.z;
+        float bias = 0.014f + travel * (0.02f + risePerTravel);
+        float thickness = 0.7f * (1 + travel / 0.3f * 2.6f);
+        if (difference > bias && difference < thickness) {
+            float behindLight = 1 - saturate((sampleZ - light.z) / 0.2f);
+            occlusion += saturate((difference - bias) / (0.089f * max(softness, 0.05f))) * behindLight;
+            // The remaining probes add nonnegative occlusion. Once saturated,
+            // all remaining work is provably unable to change this result.
+            if (occlusion >= 12.8f) break;
+        }
+    }
+    return 1 - saturate(occlusion / 32.0f * 2.5f);
+}
+float3 reconstructTone(float3 color) {
+    float luminance = max(dot(color, float3(0.2126f, 0.7152f, 0.0722f)), 0.0001f);
+    float mapped = luminance * (luminance / (2.6f * 2.6f) + 1) / (luminance + 1);
+    float3 channel = color * (color / (2.6f * 2.6f) + 1) / (color + 1);
+    return saturate(mix(color * (mapped / luminance), channel, pow(saturate(mapped), 2.0f)));
+}
+float3 reconstructDepthRamp(float value) {
+    if (value < 0.4f) return mix(float3(0.03f, 0.02f, 0.12f), float3(0.11f, 0.45f, 0.94f), value / 0.4f);
+    if (value < 0.75f) return mix(float3(0.11f, 0.45f, 0.94f), float3(0.85f, 0.36f, 0.96f), (value - 0.4f) / 0.35f);
+    return mix(float3(0.85f, 0.36f, 0.96f), float3(0.97f, 0.97f, 0.87f), (value - 0.75f) / 0.25f);
+}
+float3 reconstructBulb(texture2d<float> surface, float2 centered, float depth, constant ReconstructLampUniforms &lamp,
+                        constant ReconstructDrawUniforms &params, float3 lit) {
+    float radius = 0.05f * (2.0f - 0.42f) / max(0.1f, 2.0f - lamp.position.z);
+    float spread = length(centered - lamp.position.xy) / radius;
+    float limb = saturate(spread), dome = sqrt(max(1 - limb * limb, 0.0f)), facing = dome * dome;
+    float front = lamp.position.z + 0.05f * dome;
+    float solid = smoothstep(0.0f, 0.02f, front - reconstructZ(depth));
+    float2 delta = centered - lamp.position.xy;
+    float2 radial = abs(delta) / max(length(delta), 0.00001f);
+    float2 pixelSpan = params.aspect / params.viewportSize;
+    float edge = clamp(dot(radial, pixelSpan) / radius * 0.75f, 0.004f, 0.3f);
+    float coverage = (1 - smoothstep(1 - edge, 1 + edge, spread)) * solid;
+    float presence = saturate(lamp.colorIntensity.w / 0.6f);
+    float3 hue = mix(lamp.colorIntensity.rgb, float3(1), facing * facing);
+    lit = mix(lit, hue * (8.0f * mix(0.28f, 1.0f, facing)) * presence, coverage * presence);
+    float open = 0;
+    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+        float2 probe = lamp.position.xy + float2(x, y) * (radius * 0.6f);
+        float sampleDepth = reconstructSampleDepth(surface, probe, params);
+        open += sampleDepth < 0 ? 1 : smoothstep(0.0f, 0.08f, lamp.position.z - reconstructZ(sampleDepth));
+    }
+    float halo = exp(-spread / 1.2f), veil = exp(-spread / 4.0f);
+    return lit + lamp.colorIntensity.rgb * (halo * 1.6f + veil * 0.12f) * (open / 9.0f) * presence;
+}
+fragment float4 reconstructFragment(FullscreenVaryings input [[stage_in]],
+                                     texture2d<float> cameraY [[texture(0)]], texture2d<float> cameraCbcr [[texture(1)]],
+                                     texture2d<float> surface [[texture(2)]],
+                                     constant ReconstructDrawUniforms &params [[buffer(0)]],
+                                     constant ReconstructLampUniforms *lamps [[buffer(1)]]) {
+    float2 uv = input.uv;
+    float2 imageUV = (params.displayToImage * float3(uv, 1)).xy;
+    if (any(imageUV < 0) || any(imageUV > 1)) return float4(0, 0, 0, 1);
+    float3 camera = encodeSRGB(cameraLinear(cameraY, cameraCbcr, imageUV, params.color));
+    if (params.mode == 0 || params.hasDepth == 0 || (params.mode == 1 && params.lightCount == 0)) return float4(camera, 1);
+    float2 modelUV = (params.surfaceFromDisplay * float3(uv, 1)).xy;
+    if (any(modelUV < params.contentRect.xy) || any(modelUV >= params.contentRect.zw)) return float4(camera, 1);
+    float4 field = surface.sample(linearClamp, modelUV);
+    if (field.w < 0) return float4(camera, 1);
+    if (params.mode == 2 || params.mode == 4) return float4(reconstructDepthRamp(saturate(field.w)), 1);
+    float2 slopeModel = field.xy * (params.look.y * 200.0f);
+    float2 slope = float2(dot(slopeModel, params.surfaceFromDisplay[0].xy) / params.aspect.x,
+                         dot(slopeModel, params.surfaceFromDisplay[1].xy) / params.aspect.y);
+    float2 tilt = -slope / (1 + length(slope) * 0.55f);
+    float3 normal = normalize(float3(tilt, 1));
+    if (params.mode == 3) return float4(normal * 0.5f + 0.5f, 1);
+    float2 centered = (uv - 0.5f) * params.aspect;
+    float3 position = float3(centered, reconstructZ(field.w));
+    float3 shadowOrigin = float3(centered, reconstructShadowZ(field.w));
+    float noise = reconstructDither(uv);
+    float ao = mix(1.0f, field.z, params.effects.x);
+    float3 albedo = pow(camera, float3(2.2f));
+    float3 lit = albedo * float3(0.78f, 0.86f, 1) * (params.look.x * ao);
+    for (uint lightIndex = 0; lightIndex < min(params.lightCount, 8u); ++lightIndex) {
+        constant ReconstructLampUniforms &lamp = lamps[lightIndex];
+        int kind = int(lamp.position.w + 0.5f);
+        int count = kind == 2 ? 9 : 1;
+        float3 sum = 0;
+        for (int sample = 0; sample < count; ++sample) {
+            float3 source = lamp.samples[sample].xyz;
+            float3 delta = source - position;
+            float distance = max(length(delta), 0.0001f);
+            float3 direction = delta / distance;
+            float falloff = 1 / (1 + distance * distance / (0.85f * 0.85f));
+            float wrapped = saturate((dot(normal, direction) + 0.25f) / 1.25f);
+            float lambert = wrapped * wrapped;
+            float cone = 1;
+            if (kind == 1) {
+                float cosine = dot(lamp.direction.xyz, -direction);
+                float outer = cos(lamp.direction.w);
+                cone = smoothstep(outer, mix(outer, 1.0f, clamp(lamp.options.x, 0.001f, 1.0f)), cosine);
+            }
+            if (kind == 2) cone = max(dot(lamp.direction.xyz, -direction), 0.0f);
+            // Emission is multiplied into every direct-light term. A closed
+            // cone/back face contributes exactly zero regardless of tracing.
+            if (cone <= 0) continue;
+            float shadow = 1;
+            if (params.look.w > 0) {
+                float traced = reconstructShadow(surface, shadowOrigin, source, params, noise, max(lamp.options.x * 2, 0.05f));
+                shadow = mix(1.0f, traced, params.look.w);
+            }
+            float3 halfDirection = normalize(direction + float3(0, 0, 1));
+            float lobe = pow(saturate(dot(normal, halfDirection)), 36.0f);
+            float grazing = pow(1 - saturate(normal.z), 5.0f);
+            float highlight = lobe * (0.06f + 0.94f * grazing);
+            float energy = lamp.colorIntensity.w * falloff * shadow * cone;
+            sum += lamp.colorIntensity.rgb * (albedo * lambert + highlight * ao * params.look.z) * energy;
+        }
+        lit += sum / float(count);
+    }
+    if (params.showBulbs != 0) {
+        for (uint i = 0; i < min(params.lightCount, 8u); ++i) lit = reconstructBulb(surface, centered, field.w, lamps[i], params, lit);
+    }
+    return float4(pow(reconstructTone(lit * params.effects.y), float3(1 / 2.2f)) + (noise - 0.5f) / 255.0f, 1);
+}
