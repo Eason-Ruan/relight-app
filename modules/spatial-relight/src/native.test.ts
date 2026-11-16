@@ -39,7 +39,8 @@ it('forwards one atomic reconstruction command and observes its returned state',
   mocked.setReconstruction.mockResolvedValue(selected);
   expect(await spatialRelight.setReconstruction!(context,options)).toBe(selected);await settle();
   expect(mocked.setReconstruction).toHaveBeenCalledWith(context,options);expect(loader).toHaveBeenCalledOnce();
-  expect(runner.observe).toHaveBeenCalledWith(selected);expect(await spatialRelight.getCapabilities()).toBe(capabilities);
+  expect(runner.observe).toHaveBeenCalledWith(selected);
+  expect(await spatialRelight.getCapabilities()).toEqual({...capabilities,reconstructSupport:{javascriptRuntimeRegistered:true}});
 });
 it('observes benchmark startup and starts GPU work after a later native pipeline switch',async()=>{
   mocked.reconstructBenchmarkEnabled.mockReturnValue(true);

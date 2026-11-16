@@ -87,5 +87,26 @@ struct ValidateReconstructBenchmark {
         try expect(exact["p95"] as? Double == 95, "Nearest-rank P95 wrong")
         _ = try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
         print("PASS: genuine submitted/presentation/unique/prediction FPS, duplicate suppression, P95, missing GPU/latency values, valid JSON")
+        var pure = ReconstructBenchmarkSamples()
+        pure.presentation(cameraID: 3, depthID: 1, time: 12, gpuMilliseconds: nil, sourceAgeMilliseconds: 5, depthAgeMilliseconds: 80)
+        pure.renderGPU(workID: "draw-live-3", milliseconds: 0.75)
+        pure.renderGPU(workID: "draw-live-3", milliseconds: 0.75)
+        pure.renderGPU(workID: "draw-live-4", milliseconds: 1.25)
+        pure.renderGPU(workID: "invalid", milliseconds: .nan)
+        pure.renderTimestampStatus(workID:"draw-live-3",status:"zero-begin")
+        pure.renderTimestampStatus(workID:"draw-live-3",status:"zero-begin")
+        pure.renderTimestampStatus(workID:"draw-live-4",status:"valid")
+        pure.queueCompletionWall(workID:"draw-live-3",milliseconds:33)
+        pure.queueCompletionWall(workID:"draw-live-3",milliseconds:33)
+        pure.queueCompletionWall(workID:"draw-live-4",milliseconds:44)
+        let pureReport = pure.dictionary(seconds: 1)
+        let pureGPU = pureReport["renderGPUMilliseconds"] as! [String: Any]
+        try expect(pureGPU["samples"] as? Int == 2 && pureGPU["mean"] as? Double == 1,
+                   "Asynchronous pure render GPU duration was missing or double-counted")
+        try expect(pureReport["presentations"] as? Int == 1, "GPU timing invented another presentation")
+        try expect(pureReport["renderTimestampReliability"] as? String == "incomplete-or-unreliable","Counter failure was not marked unreliable")
+        let queueWall=pureReport["submittedWorkQueueCompletionWallMilliseconds"] as! [String:Any]
+        try expect(queueWall["samples"] as? Int==2 && queueWall["mean"] as? Double==38.5,"Queue wall time was lost or conflated with render GPU time")
+        print("PASS: asynchronous pure-Dawn render GPU timing, work-ID deduplication, preserved presentation counts")
     }
 }

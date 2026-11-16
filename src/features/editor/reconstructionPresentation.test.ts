@@ -10,3 +10,9 @@ it('distinguishes image, presentation and inference rates without inventing unav
   expect(measured).toContain('呈现/提交 60.0 FPS');expect(measured).toContain('推理 5.0 Hz');
   expect(measured).toContain('推理 GPU 84.2 ms');expect(measured).toContain('绘制 GPU 3.1 ms');
 });
+it('hides unreliable pure fragment timing and previous-pipeline counters immediately',()=>{
+  const previous={...metric,inferenceBackend:'typegpuMetal',gpuMilliseconds:138.32};
+  expect(reconstructionMetricsText(previous,'typegpu')).toContain('绘制 GPU — ms');
+  expect(reconstructionMetricsText({...previous,inferenceBackend:'typegpu'},'typegpuMetal')).toContain('绘制 GPU — ms');
+  expect(reconstructionMetricsText(previous,'typegpuMetal')).toContain('绘制 GPU 138.3 ms');
+});

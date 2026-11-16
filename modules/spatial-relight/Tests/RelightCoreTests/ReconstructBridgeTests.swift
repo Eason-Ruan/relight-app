@@ -357,6 +357,59 @@ final class ReconstructBridgeTests: XCTestCase {
         bridge.abandonDestroyedJavaScriptRuntime()
     }
 
+    func testRenderTimestampMatchesDisplayedLiveCameraAndDoesNotBecomeInferenceOnRedraw() async throws {
+        let bridge=try makeBridge(timing:"live")
+        bridge.setTimingDebugEnabled(true)
+        try await load(bridge)
+        bridge.offer(frame:try frame(1));let infer=try await next(bridge)
+        bridge.offer(frame:try frame(2))
+        XCTAssertTrue(bridge.finish(id:try string(infer,"id"),receipt:receipt()))
+        let draw=try await next(bridge)
+        XCTAssertEqual(draw["op"] as? String,"draw")
+        XCTAssertEqual((draw["cameraFrameId"] as? NSNumber)?.uint64Value,2)
+        var values:[ReconstructTimingMeasurement]=[];bridge.onTiming={values.append($0)}
+        var timing:[String:Any]=["generation":1,"frameId":1,"cameraFrameId":1,"measurement":"timestamp-query","renderGpuMilliseconds":0.75,"telemetryReadbackBytes":16]
+        XCTAssertFalse(bridge.reportTiming(id:try string(draw,"id"),measurement:timing),"The previous depth source is not the displayed live camera")
+        timing["cameraFrameId"]=2
+        XCTAssertTrue(bridge.reportTiming(id:try string(draw,"id"),measurement:timing))
+        XCTAssertEqual(values.first?.cameraFrameID,2)
+        XCTAssertEqual(values.first?.renderGpuMilliseconds,0.75)
+        XCTAssertNil(values.first?.inferenceGpuMilliseconds)
+        XCTAssertFalse(bridge.reportTiming(id:try string(draw,"id"),measurement:timing))
+        var both:[String:Any]=["generation":1,"frameId":1,"cameraFrameId":1,"measurement":"timestamp-query","renderGpuMilliseconds":0.5,"inferenceGpuMilliseconds":6.25,"telemetryReadbackBytes":32]
+        XCTAssertTrue(bridge.reportTiming(id:try string(infer,"id"),measurement:both))
+        both["telemetryReadbackBytes"]=16
+        XCTAssertFalse(bridge.reportTiming(id:try string(infer,"id"),measurement:both))
+        bridge.abandonDestroyedJavaScriptRuntime()
+    }
+
+    func testBenchmarkRawTimestampDiagnosticsAreBoundedAndInvalidRenderRemainsUnavailable() async throws {
+        let bridge=try makeBridge()
+        bridge.setTimingDebugEnabled(true)
+        let loading=try await next(bridge)
+        XCTAssertEqual(loading["timingDebug"] as? Bool,true)
+        XCTAssertTrue(bridge.finish(id:try string(loading,"id"),receipt:receipt()))
+        var arrivals:[ReconstructTimingMeasurement]=[];bridge.onTiming={arrivals.append($0)}
+        for id in 1...10 {
+            bridge.offer(frame:try frame(UInt64(id)));let work=try await next(bridge)
+            let diagnostic:[String:Any]=["backend":"separate-query-sets/raw-render-pass-v2","slot":0,
+                "render":["begin":"0","end":"0","status":"zero-begin"]]
+            XCTAssertTrue(bridge.reportTiming(id:try string(work,"id"),measurement:["generation":1,"frameId":id,"cameraFrameId":id,
+                "measurement":"timestamp-query","renderTimestampStatus":"zero-begin","diagnostic":diagnostic,"telemetryReadbackBytes":32]))
+            XCTAssertTrue(bridge.finish(id:try string(work,"id"),receipt:receipt()))
+        }
+        XCTAssertEqual(arrivals.count,10)
+        XCTAssertEqual(arrivals.filter{$0.diagnostic != nil}.count,8)
+        XCTAssertTrue(arrivals.allSatisfy{$0.renderGpuMilliseconds == nil})
+        XCTAssertTrue(arrivals.allSatisfy{$0.renderTimestampStatus=="zero-begin"})
+        bridge.setTimingDebugEnabled(false)
+        bridge.offer(frame:try frame(11));let last=try await next(bridge)
+        XCTAssertFalse(bridge.reportTiming(id:try string(last,"id"),measurement:["generation":1,"frameId":11,"cameraFrameId":11,
+            "measurement":"timestamp-query","renderTimestampStatus":"zero-end","diagnostic":["backend":"should-not-record"],"telemetryReadbackBytes":16]))
+        XCTAssertNil(arrivals.last?.diagnostic)
+        bridge.abandonDestroyedJavaScriptRuntime()
+    }
+
     func testHybridKeepsOneInferenceUntilMetalCompletesAndOnlyQueuesLatestCamera() async throws {
         let bridge=try makeBridge(pipeline:"typegpuMetal")
         XCTAssertEqual(bridge.interopCapability["slots"] as? Int,3)

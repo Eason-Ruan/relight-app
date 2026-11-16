@@ -35,6 +35,11 @@ final class ReconstructBenchmark: NSObject {
     }
     nonisolated static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("-ReconstructBenchmark") }
     nonisolated static var captureEnabled: Bool { ProcessInfo.processInfo.arguments.contains("-ReconstructBenchmarkCapture") }
+    /// Unverified hardware timestamp investigation is separate from a normal
+    /// benchmark and must never change the normal app's render pass.
+    nonisolated static var experimentalTimestampProbeEnabled:Bool {
+        enabled && ProcessInfo.processInfo.arguments.contains("-ReconstructBenchmarkTimestampProbe")
+    }
     nonisolated static var requestedReplayDirectory: URL? {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: "-ReconstructBenchmarkReplay"), args.indices.contains(index + 1) else { return nil }
@@ -47,6 +52,9 @@ final class ReconstructBenchmark: NSObject {
     private let duration: Double
     private let warmup: Double
     private let readyTimeout: Double
+    private let variants: [ReconstructBenchmarkVariant]
+    private let groups: [LampGroup]
+    private var finalDrain: [String: Any] = [:]
     let runID: String
     private var link: CADisplayLink?
     private var phase: Phase?
@@ -95,6 +103,18 @@ final class ReconstructBenchmark: NSObject {
                   value.isFinite, value > 0 else { return fallback }
             return value
         }
+        func selected<T>(_ values: [T], flag: String, name: (T) -> String) throws -> [T] {
+            guard let index = args.firstIndex(of: flag) else { return values }
+            guard args.indices.contains(index + 1) else { throw ReconstructReplayError.invalid("Missing selection for " + flag) }
+            let names = Set(args[index + 1].split(separator: ",").map(String.init))
+            let chosen = values.filter { names.contains(name($0)) }
+            guard !chosen.isEmpty, chosen.count == names.count else {
+                throw ReconstructReplayError.invalid("Unknown benchmark selection for " + flag)
+            }
+            return chosen
+        }
+        variants = try selected(ReconstructBenchmarkVariant.all, flag: "-ReconstructVariants") { $0.id }
+        groups = try selected(LampGroup.allCases, flag: "-ReconstructLampGroups") { $0.rawValue }
         // A short explicit smoke run is labelled as such and cannot masquerade
         // as the required 60-second measurements in the JSON artifact.
         duration = argument("-ReconstructBenchmarkSeconds", fallback: 60)
@@ -109,7 +129,7 @@ final class ReconstructBenchmark: NSObject {
     var resultURL: URL { outputDirectory.appendingPathComponent("performance.json") }
     var progress: [String: Any] {
         ["running": running, "finished": finished, "cancelled": cancelled, "runID": runID,
-         "caseIndex": currentIndex, "caseCount": ReconstructBenchmarkVariant.all.count * LampGroup.allCases.count,
+         "caseIndex": currentIndex, "caseCount": variants.count * groups.count,
          "variant": currentVariant?.id ?? "", "lampGroup": currentGroup?.rawValue ?? "",
          "phase": phase.map { $0.measured ? "measuring" : "warmup" } ?? "configuring",
          "elapsedSeconds": phase.map { max(0, CACurrentMediaTime() - $0.start) } ?? 0,
@@ -124,8 +144,8 @@ final class ReconstructBenchmark: NSObject {
         let previousIdleTimerSetting = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
         defer { UIApplication.shared.isIdleTimerDisabled = previousIdleTimerSetting }
-        for variant in ReconstructBenchmarkVariant.all {
-            for group in LampGroup.allCases {
+        for variant in variants {
+            for group in groups {
                 guard !cancelled else { break }
                 currentIndex += 1; currentVariant = variant; currentGroup = group; runEpoch += 1
                 errors.removeAll(); environment.removeAll(); samples = ReconstructBenchmarkSamples()
@@ -174,7 +194,11 @@ final class ReconstructBenchmark: NSObject {
                 try? save(); onProgress(progress)
             }
         }
-        finishPhase(); await hooks.drain()
+        finishPhase()
+        finalDrain["before"] = hooks.diagnostics()
+        await hooks.drain()
+        finalDrain["after"] = hooks.diagnostics()
+        finalDrain["environment"] = Self.environmentSample(elapsed: 0)
         running = false; finished = true
         try? save(); onProgress(progress)
     }
@@ -221,6 +245,16 @@ final class ReconstructBenchmark: NSObject {
     func recordRenderGPU(workID:String,cameraFrameID:UInt64,milliseconds:Double){
         guard phase?.measured==true,measuredInputIDs.contains(cameraFrameID)else{return}
         samples.renderGPU(workID:workID,milliseconds:milliseconds)
+    }
+    func recordRenderTimestampStatus(workID:String,cameraFrameID:UInt64,status:String){
+        guard phase?.measured==true,measuredInputIDs.contains(cameraFrameID)else{return}
+        samples.renderTimestampStatus(workID:workID,status:status)
+    }
+    /// CPU wall time for encode+submit+all submitted GPU work, which may include
+    /// model inference. It is never substituted for a render GPU duration.
+    func recordQueueCompletionWall(workID:String,cameraFrameID:UInt64,milliseconds:Double){
+        guard phase?.measured==true,measuredInputIDs.contains(cameraFrameID)else{return}
+        samples.queueCompletionWall(workID:workID,milliseconds:milliseconds)
     }
     func recordTiming(frameID: UInt64, inferenceGPUMilliseconds: Double?,
                       producerCompletionLatencyMilliseconds: Double?, telemetryReadbackBytes: Int) {
@@ -308,9 +342,9 @@ final class ReconstructBenchmark: NSObject {
                                     "physicalDevice": physicalDevice, "required60SecondSweep": duration == 60,
                                     "requiredSweepCompleted": requiredSweepCompleted,
                                     "secondsPerCase": duration, "minimumWarmupSeconds": warmup, "readinessTimeoutSeconds": readyTimeout,
-                                    "caseCount": 21, "completedCaseCount": rows.count, "replay": replay.summary,
-                                    "variants": ReconstructBenchmarkVariant.all.map { ["id": $0.id, "pipeline": $0.pipeline, "model": $0.model, "timing": $0.timing] },
-                                    "lampGroups": LampGroup.allCases.map { ["id": $0.rawValue, "count": $0.count] as [String: Any] },
+                                    "caseCount": variants.count * groups.count, "postDrain": finalDrain, "completedCaseCount": rows.count, "replay": replay.summary,
+                                    "variants": variants.map { ["id": $0.id, "pipeline": $0.pipeline, "model": $0.model, "timing": $0.timing] },
+                                    "lampGroups": groups.map { ["id": $0.rawValue, "count": $0.count] as [String: Any] },
                                     "measurementPolicy": ["input": "preloaded immutable NV12 replay at the recorded targetFPS (60Hz for synthetic); missed input deadlines counted",
                                                           "presentationFPS": "actual drawable presentation or completed WebGPU presentation receipts",
                                                           "uniqueFPS": "unique source frame IDs only; repeated display draws do not count as new depth",

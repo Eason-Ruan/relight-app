@@ -14,7 +14,7 @@ vi.mock('./reconstructRenderer',()=>({ReconstructRenderer:class {initAsync=fake.
 vi.mock('./hybridDepthOutput',()=>({HybridDepthOutput:class {initAsync=async()=>undefined;destroy=fake.hybridDestroy;releaseFences=fake.fencesReleased;abort=async()=>[];}}));
 vi.mock('./reconstructTelemetry',()=>({
   reconstructRequiredFeatures:()=>['shader-f16'],preflightReconstructDevice:fake.preflight,
-  ReconstructTelemetry:class {destroy=fake.telemetryDestroy;cancelEncoding=()=>undefined;},
+  ReconstructTelemetry:class {destroy=fake.telemetryDestroy;cancelEncoding=()=>undefined;configureDiagnostics=()=>undefined;},
 }));
 import {closeReconstructWorker,executeReconstructWork} from './reconstructWorker';
 const load=(id='load',pipeline:'typegpu'|'typegpuMetal'='typegpu'):ReconstructLoadWork=>({id,kind:'load',pipeline,model:'depthartLarge',generation:1,timing:'matched'});

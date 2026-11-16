@@ -19,6 +19,18 @@ struct ReconstructBenchmarkSamples {
     var producerCompletionLatencyMilliseconds: [Double] = []
     var telemetryReadbackBytes = 0
     private var renderGPUWorkIDs:Set<String>=[]
+    private var renderStatusWorkIDs:Set<String>=[]
+    private var queueWallWorkIDs:Set<String>=[]
+    var renderTimestampStatusCounts:[String:Int]=[:]
+    var submittedWorkQueueCompletionWallMilliseconds:[Double]=[]
+
+    mutating func renderTimestampStatus(workID:String,status:String){
+        if renderStatusWorkIDs.insert(workID).inserted {renderTimestampStatusCounts[status,default:0]+=1}
+    }
+    mutating func queueCompletionWall(workID:String,milliseconds:Double){
+        guard milliseconds.isFinite,milliseconds>=0,queueWallWorkIDs.insert(workID).inserted else{return}
+        submittedWorkQueueCompletionWallMilliseconds.append(milliseconds)
+    }
 
     mutating func renderGPU(workID:String,milliseconds:Double){
         guard milliseconds.isFinite,milliseconds>0,renderGPUWorkIDs.insert(workID).inserted else{return}
@@ -67,6 +79,9 @@ struct ReconstructBenchmarkSamples {
                 "presentationIntervalMilliseconds": Self.statistics(intervals),
                 "predictionMilliseconds": Self.statistics(predictionMilliseconds),
                 "renderGPUMilliseconds": Self.statistics(renderGPUMilliseconds),
+                "renderTimestampStatusCounts":renderTimestampStatusCounts,
+                "renderTimestampReliability":renderTimestampStatusCounts.isEmpty ? "unavailable" : renderTimestampStatusCounts.keys.allSatisfy{$0=="valid"} ? "observed-valid" : "incomplete-or-unreliable",
+                "submittedWorkQueueCompletionWallMilliseconds":Self.statistics(submittedWorkQueueCompletionWallMilliseconds),
                 "gpuStagesMilliseconds": stageGPUMilliseconds.mapValues(Self.statistics),
                 "producerCompletionLatencyMilliseconds": Self.statistics(producerCompletionLatencyMilliseconds),
                 "telemetryReadbackBytes": telemetryReadbackBytes,

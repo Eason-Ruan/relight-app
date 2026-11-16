@@ -126,8 +126,8 @@ export function EditorView({ viewModel, onBack, templatePanel, onExport, showCal
             <Button label={session?.showBulbs===false?'灯泡：隐藏':'灯泡：显示'} selected={session?.showBulbs!==false} disabled={reconstructionDisabled} onPress={()=>{void viewModel.setReconstruction({showBulbs:session?.showBulbs===false});}} />
           </View>
           <Text style={styles.helper}>{session?.timing==='live'?'实时模式使用最新相机画面与最近完成的深度，移动时可能出现轮廓错位。':'同帧模式将同一次拍摄的画面与深度一起显示；模型较慢时，画面更新也会较慢。'}</Text>
-          {state.metrics && <Text testID="reconstruction-metrics" style={styles.status}>{reconstructionMetricsText(state.metrics)}</Text>}
-          <Text style={styles.helper}>呈现/提交包含重复画面；TypeGPU 以已完成的呈现提交计数。GPU 时间仅显示实际可用的测量值。</Text>
+          {state.metrics && <Text testID="reconstruction-metrics" style={styles.status}>{reconstructionMetricsText(state.metrics,session?.pipeline)}</Text>}
+          <Text style={styles.helper}>呈现/提交包含重复画面；TypeGPU 以已完成的呈现提交计数。{session?.pipeline==='typegpu'?'纯 TypeGPU 绘制 GPU 计数尚未可靠验证，暂不显示。':'GPU 时间仅显示实际可用的测量值。'}</Text>
         </> : <>
           <Text style={styles.sectionTitle}>补光外观 · 同一组灯光</Text>
           <View testID="relight-look-selector" style={styles.row}>

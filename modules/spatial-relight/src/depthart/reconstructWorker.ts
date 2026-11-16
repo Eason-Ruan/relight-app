@@ -48,6 +48,7 @@ export async function executeReconstructWork(work:ReconstructWork,bundleBytes?:A
       if(deviceFailure)await closeReconstructWorker();
       // Switching only the renderer keeps the selected model's GPU allocations.
       if(loaded===work.model && root && plan){
+        telemetry?.configureDiagnostics(work.timingDebug===true);
         const capabilities=await preflightReconstructDevice(root.device,work);
         renderer?.resetHistory();return {generation:work.generation,milliseconds:performance.now()-start,error:null,cpuReadbackBytes:0,capabilities};
       }
@@ -61,6 +62,7 @@ export async function executeReconstructWork(work:ReconstructWork,bundleBytes?:A
       root=tgpu.initFromDevice({device});
       const capabilities=await preflightReconstructDevice(device,work);
       telemetry=new ReconstructTelemetry(root);
+      telemetry.configureDiagnostics(work.timingDebug===true);
       const bundle=parseDepthBundle(bundleBytes);
       const output=bundle.tensorById.get(bundle.output.tensorId);
       if(!output||output.dtype!=='f32'||output.layout!=='hwc4'||output.shape.slice(-2).some(n=>n!==448))throw new Error('DepthART output must be 448×448 f32 HWC4');

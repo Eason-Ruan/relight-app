@@ -21,6 +21,7 @@ struct ReconstructHybridInput {
 }
 
 struct ReconstructCompletion {
+    let workID:String
     let sourceFrame: FramePacket
     let cameraFrame: FramePacket
     let generation: UInt64
@@ -43,6 +44,8 @@ struct ReconstructTimingMeasurement {
     let measurement: String
     let inferenceGpuMilliseconds: Double?
     let renderGpuMilliseconds: Double?
+    let renderTimestampStatus:String?
+    let diagnostic:[String:Any]?
     let producerCompletionLatencyMilliseconds: Double?
     let telemetryReadbackBytes: Int
 }
@@ -164,6 +167,8 @@ final class ReconstructBridge: @unchecked Sendable {
     private var timingOrder: [String] = []
     private var recoverableDropCount: UInt64 = 0
     private var lastRecoverableDrop: String?
+    private var timingDebugEnabled=false
+    private var timingDiagnosticsRemaining=0
 
     /// Set callbacks once at construction. All callbacks run outside the lock.
     /// drawMetadata always runs synchronously on the main thread. Other callbacks
@@ -212,6 +217,9 @@ final class ReconstructBridge: @unchecked Sendable {
         return ["presentationOwner": presentationOwner.rawValue, "modelResourcesResident": residentModelPossible,
                 "releaseModelPending": releaseModelPending,"recoverableDropCount":recoverableDropCount,
                 "lastRecoverableDrop":lastRecoverableDrop ?? NSNull() as Any]
+    }
+    func setTimingDebugEnabled(_ enabled:Bool){
+        lock.lock();timingDebugEnabled=enabled;timingDiagnosticsRemaining=enabled ? 8:0;lock.unlock()
     }
     /// Owner handoff barrier: disable first, then await this before another API
     /// starts acquiring drawables from the same CAMetalLayer. Late/stale receipts
@@ -304,19 +312,25 @@ final class ReconstructBridge: @unchecked Sendable {
               Self.uint64(measurement["frameId"]) == context.frameID,
               measurement["measurement"] as? String == "timestamp-query",!context.gpuReported else { lock.unlock(); return false }
         let inference=(measurement["inferenceGpuMilliseconds"] as? NSNumber)?.doubleValue
-        let render=(measurement["renderGpuMilliseconds"] as? NSNumber)?.doubleValue
+        let render=timingDebugEnabled ? (measurement["renderGpuMilliseconds"] as? NSNumber)?.doubleValue:nil
         let bytes=(measurement["telemetryReadbackBytes"] as? NSNumber)?.intValue ?? 0
         let durations=[inference,render].compactMap{$0}
-        guard !durations.isEmpty,durations.allSatisfy({$0.isFinite && $0>0 && $0<=60_000}),
+        let status=timingDebugEnabled ? measurement["renderTimestampStatus"] as? String:nil
+        var diagnostic:[String:Any]?
+        if timingDebugEnabled,timingDiagnosticsRemaining>0,let candidate=measurement["diagnostic"] as? [String:Any],
+           JSONSerialization.isValidJSONObject(candidate),let data=try? JSONSerialization.data(withJSONObject:candidate),data.count<=2048 {diagnostic=candidate}
+        guard (!durations.isEmpty || diagnostic != nil || status != nil),durations.allSatisfy({$0.isFinite && $0>0 && $0<=60_000}),
               [16,32].contains(bytes),!(inference != nil && render != nil && bytes != 32),
               inference == nil || context.operation == "infer",
-              render == nil || (context.configuration.pipeline == "typegpu" && Self.uint64(measurement["cameraFrameId"]) == context.cameraFrameID) else {
+              (render == nil && status == nil) || (context.configuration.pipeline == "typegpu" && Self.uint64(measurement["cameraFrameId"]) == context.cameraFrameID),
+              status == nil || ["valid","zero-begin","zero-end","non-increasing","out-of-range"].contains(status!) else {
             lock.unlock();return false
         }
+        if diagnostic != nil {timingDiagnosticsRemaining-=1}
         context.gpuReported = true; timingContexts[id] = context; lock.unlock()
         onTiming?(ReconstructTimingMeasurement(workID: id, generation: context.configuration.generation, frameID: context.frameID,
             cameraFrameID:context.cameraFrameID,measurement:"timestamp-query",inferenceGpuMilliseconds:inference,renderGpuMilliseconds:render,
-            producerCompletionLatencyMilliseconds:nil,telemetryReadbackBytes:bytes))
+            renderTimestampStatus:status,diagnostic:diagnostic,producerCompletionLatencyMilliseconds:nil,telemetryReadbackBytes:bytes))
         return true
     }
 
@@ -464,6 +478,7 @@ final class ReconstructBridge: @unchecked Sendable {
                                        "pipeline": config.pipeline, "timing": config.timing]
         if loadedGeneration != config.generation {
             descriptor["kind"] = "load"
+            descriptor["timingDebug"] = timingDebugEnabled
             descriptor["nativeCapabilities"] = interopCapability
             if let first = slots.first { descriptor["preflightSurface"] = first.descriptor }
             active = Work(id: id, configuration: config, source: nil, camera: nil, mapping: nil, slot: nil, op: "load", layer: nil, descriptor: descriptor)
@@ -507,6 +522,7 @@ final class ReconstructBridge: @unchecked Sendable {
         drawRequested = false
         descriptor.merge(Self.frameDescriptor(source: source, camera: camera, mapping: mapping)) { _, new in new }
         descriptor["kind"] = "frame"; descriptor["op"] = op
+        descriptor["timingDebug"] = timingDebugEnabled
         descriptor["layer"] = ["pointer": String(UInt(bitPattern: Unmanaged.passUnretained(layer).toOpaque())),
             "width": Int(layer.drawableSize.width), "height": Int(layer.drawableSize.height), "format": "bgra8unorm"]
         if let slot { descriptor["outputSurface"] = slot.descriptor }
@@ -593,13 +609,14 @@ final class ReconstructBridge: @unchecked Sendable {
         lock.unlock()
         onTiming?(ReconstructTimingMeasurement(workID: id, generation: context.configuration.generation, frameID: context.frameID,
             cameraFrameID:context.cameraFrameID,measurement:"shared-event-wall",inferenceGpuMilliseconds:nil,renderGpuMilliseconds:nil,
+            renderTimestampStatus:nil,diagnostic:nil,
             producerCompletionLatencyMilliseconds: milliseconds, telemetryReadbackBytes: 0))
     }
 
     private func publish(_ work: Work, receipt: [String: Any], error: String?) {
         if let error { onFailure?(error); return }
         guard let source = work.source, let camera = work.camera else { return }
-        onCompletedFrame?(ReconstructCompletion(sourceFrame: source, cameraFrame: camera, generation: work.configuration.generation,
+        onCompletedFrame?(ReconstructCompletion(workID:work.id,sourceFrame: source, cameraFrame: camera, generation: work.configuration.generation,
             pipeline: work.configuration.pipeline, milliseconds: (receipt["milliseconds"] as? NSNumber)?.doubleValue ?? 0,
             gpuMilliseconds: (receipt["gpuMilliseconds"] as? NSNumber)?.doubleValue,
             presented: (receipt["presented"] as? Bool) ?? false, operation: work.op,

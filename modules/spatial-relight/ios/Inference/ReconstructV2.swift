@@ -177,6 +177,10 @@ final class ReconstructV2: @unchecked Sendable {
                     let milliseconds = (CACurrentMediaTime() - start) * 1000
                     count("predictionCount")
                     onInferenceCompleted?(frame, milliseconds)
+                    let outputStride = UInt64(CVPixelBufferGetBytesPerRow(image))
+                    lock.lock()
+                    measured["actualOutputRowStride"] = outputStride
+                    lock.unlock()
                     let usedBacking = Unmanaged.passUnretained(image).toOpaque() == Unmanaged.passUnretained(backing).toOpaque()
                     count(usedBacking ? "outputBackingMatches" : "outputBackingReplacements")
                     // Core ML may legitimately supply another IOSurface instead of

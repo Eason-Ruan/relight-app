@@ -96,9 +96,15 @@ export class ReconstructRenderer {
     this.lights.write(Array.from({length:8},(_,i)=>packLight(active[i] ?? zeroLight)));
     this.relightParams.write({displayToImage:matrix(work.cameraDisplayToImage),displayToModel:matrix(work.cameraDisplayToModel),aspectScale:d.vec2f(p.aspectScale[0],p.aspectScale[1]),viewportSize:d.vec2f(work.layer.width,work.layer.height),contentRect:d.vec4f(...work.contentRect as [number,number,number,number]),lightCount:active.length,showBulbs:p.showBulbs?1:0,exposure:p.exposure,relief:p.relief,specular:p.specular,shadow:p.shadow,occlusion:p.occlusion,mode:this.surfaceReady?p.mode:1});
     const group=this.root.createBindGroup(relightFrameLayout,{frame});
-    const pass=encoder.beginRenderPass({colorAttachments:{view:this.context!},timestampWrites});
-    this.relight.with(pass).with(this.renderGroup).with(group).draw(3);
-    pass.end();
+    if(timestampWrites&&work.timingDebug===true){
+      // A raw pass makes the timestamp descriptor directly auditable at the
+      // native WebGPU boundary, independent of TypeGPU's typed pass wrapper.
+      const pass=this.root.unwrap(encoder).beginRenderPass({colorAttachments:[{view:this.context!.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store'}],timestampWrites});
+      this.relight.with(pass).with(this.renderGroup).with(group).draw(3);pass.end();
+    }else{
+      const pass=encoder.beginRenderPass({colorAttachments:{view:this.context!}});
+      this.relight.with(pass).with(this.renderGroup).with(group).draw(3);pass.end();
+    }
   }
   present():void {this.context?.present();}
   detach():void {this.context?.unconfigure();this.context=undefined;this.layerKey='';}

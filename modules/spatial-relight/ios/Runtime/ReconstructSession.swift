@@ -30,7 +30,8 @@ final class ReconstructSession {
     weak var benchmark: ReconstructBenchmark?
     private var capabilityReport: [String:Any] = [:]
     private var inferenceGPU: Double?
-    private var renderGPU:Double?
+    private var renderTimestampStatusCounts:[String:Int]=[:]
+    private var timestampDebugRecords:[[String:Any]]=[]
     private var producerLatency: Double?
     private var producerLatencyByFrame: [UInt64: Double] = [:]
     private var telemetryBytes = 0
@@ -60,8 +61,16 @@ final class ReconstructSession {
             guard let self, self.active, self.generation == value.generation else { return }
             if let ms = value.inferenceGpuMilliseconds { self.inferenceGPU = ms }
             if let ms=value.renderGpuMilliseconds,let cameraID=value.cameraFrameID {
-                self.renderGPU=ms
                 self.benchmark?.recordRenderGPU(workID:value.workID,cameraFrameID:cameraID,milliseconds:ms)
+            }
+            if let status=value.renderTimestampStatus,let cameraID=value.cameraFrameID {
+                self.renderTimestampStatusCounts[status,default:0]+=1
+                self.benchmark?.recordRenderTimestampStatus(workID:value.workID,cameraFrameID:cameraID,status:status)
+            }
+            if self.benchmark != nil,self.timestampDebugRecords.count<8,var diagnostic=value.diagnostic {
+                diagnostic["workID"]=value.workID;diagnostic["sourceFrameID"]=value.frameID
+                diagnostic["cameraFrameID"]=value.cameraFrameID;diagnostic["arrivalUptime"]=CACurrentMediaTime()
+                self.timestampDebugRecords.append(diagnostic)
             }
             if let ms = value.producerCompletionLatencyMilliseconds {
                 self.producerLatency = ms
@@ -85,6 +94,9 @@ final class ReconstructSession {
         }
         bridge.onCompletedFrame = { [weak self] receipt in Task { @MainActor in
             guard let self, self.active, self.generation == receipt.generation else { return }
+            if let wall=receipt.queueCompletionMilliseconds {
+                self.benchmark?.recordQueueCompletionWall(workID:receipt.workID,cameraFrameID:receipt.cameraFrame.geometry.id,milliseconds:wall)
+            }
             if receipt.operation == "infer" {
                 let duration = receipt.queueCompletionMilliseconds ?? self.producerLatencyByFrame.removeValue(forKey: receipt.sourceFrame.geometry.id)
                 self.prediction(receipt.sourceFrame, milliseconds: duration)
@@ -129,7 +141,9 @@ final class ReconstructSession {
         lastDepth = nil; lastOffered = nil; predictions = 0; inferenceMS = nil; previousID = nil
         submits = 0; unique = 0; predictionsAtStart = 0; intervals = []; lastUniqueTime = nil; sampleStart = CACurrentMediaTime()
         exchange.update { $0.shownFrame = nil; $0.gestureLight = nil }
-        inferenceGPU = nil; renderGPU=nil; producerLatency = nil; producerLatencyByFrame.removeAll(); telemetryBytes = 0; capabilityReport = [:]
+        inferenceGPU = nil; producerLatency = nil; producerLatencyByFrame.removeAll(); telemetryBytes = 0; capabilityReport = [:]
+        renderTimestampStatusCounts.removeAll();timestampDebugRecords.removeAll()
+        bridge.setTimingDebugEnabled(benchmark != nil && ReconstructBenchmark.experimentalTimestampProbeEnabled)
         active = running
         guard running else { return }
         if pipeline == "coremlMetal" {
@@ -169,7 +183,7 @@ final class ReconstructSession {
     }
 
     func redraw() { if active && pipeline == "typegpu" { bridge.requestDraw() } }
-    var diagnostics: [String: Any] { var d = bridge.interopCapability; d.merge(bridge.ownershipDiagnostics) { _, new in new }; d["presentationSource"] = pipeline == "typegpu" ? "WebGPU queue completion after present" : "Metal presented drawable (simulator uses command completion)"; d["cpuPixelTransferBytes"] = 0; d["telemetryReadbackBytes"] = telemetryBytes; d["capabilities"] = capabilityReport; d["metal"] = metal.diagnostics; if let v2 { d["coreml"] = v2.diagnostics }; return d }
+    var diagnostics: [String: Any] { var d = bridge.interopCapability; d.merge(bridge.ownershipDiagnostics) { _, new in new }; d["presentationSource"] = pipeline == "typegpu" ? "WebGPU queue completion after present" : "Metal presented drawable (simulator uses command completion)"; d["cpuPixelTransferBytes"] = 0; d["telemetryReadbackBytes"] = telemetryBytes; d["capabilities"] = capabilityReport; d["renderTimestampStatusCounts"]=renderTimestampStatusCounts;d["timestampArrivalDebug"]=timestampDebugRecords;d["renderTimestampReliability"]=renderTimestampStatusCounts.isEmpty ? "unavailable" : renderTimestampStatusCounts.keys.allSatisfy{$0=="valid"} ? "observed-valid":"incomplete-or-unreliable"; d["metal"] = metal.diagnostics; if let v2 { d["coreml"] = v2.diagnostics }; return d }
     func close(abandon: Bool) async {
         active = false; generation &+= 1
         if abandon { bridge.abandonDestroyedJavaScriptRuntime() } else { bridge.close() }
@@ -195,7 +209,7 @@ final class ReconstructSession {
         var m: [String: Any] = ["fps": Double(unique) / elapsed, "presentationFPS": Double(submits) / elapsed,
             "inferenceFPS": Double(predictions - predictionsAtStart) / elapsed, "successfulPredictionCount": predictions,
             "coverage": lastDepth == nil ? 0 : 1, "p95FrameMilliseconds": sorted.isEmpty ? 0 : sorted[Int(Double(sorted.count-1)*0.95)]]
-        if let actual=gpu ?? (pipeline=="typegpu" ? renderGPU:nil) { m["gpuMilliseconds"] = actual }; if let inferenceGPU { m["inferenceGpuMilliseconds"] = inferenceGPU }
+        if pipeline != "typegpu",let gpu {m["gpuMilliseconds"] = gpu}; if let inferenceGPU { m["inferenceGpuMilliseconds"] = inferenceGPU }
         if let lastDepth { m["depthAgeMilliseconds"] = max(0, (now - lastDepth.timestamp)*1000) }
         if let inferenceMS { m["inferenceMilliseconds"] = inferenceMS }
         onMetrics?(m)

@@ -25,7 +25,7 @@ interface ReconstructBase {
   pipeline: ReconstructPipeline; timing: ReconstructTiming;
 }
 export interface ReconstructLoadWork extends ReconstructBase {
-  kind: 'load'; preflightSurface?: ReconstructOutputSurface;
+  kind: 'load'; preflightSurface?: ReconstructOutputSurface; timingDebug?:boolean;
   nativeCapabilities?: {r32FloatIOSurface: boolean; sharedEvent: boolean; slots: number; error: string | null; nativePresentationHandoff?: boolean};
 }
 /** Unconfigure Dawn's native canvas and drain before another owner acquires it. */
@@ -36,6 +36,8 @@ export interface ReconstructDetachWork extends ReconstructBase {
 }
 export interface ReconstructFrameWork extends FrameWork, ReconstructBase {
   kind: 'frame'; op: 'infer' | 'draw';
+  /** Experimental render probe, only with the explicit native benchmark flag. */
+  timingDebug?:boolean;
   /** Inference always samples pointer. Presentation samples cameraPointer. */
   cameraPointer: string; cameraFrameId: number; cameraTimestamp: number;
   cameraImageWidth: number; cameraImageHeight: number;
@@ -64,6 +66,9 @@ export interface ReconstructTimingMeasurement {
   inferenceGpuMilliseconds?: number;
   /** Only the camera/lighting render pass, excluding model and surface compute. */
   renderGpuMilliseconds?: number;
+  renderTimestampStatus?: string;
+  /** Benchmark-only, bounded samples of decimal uint64s; never camera pixels. */
+  diagnostic?: {backend:string;slot:number;readbackArrivalWallMilliseconds?:number;inference?:{begin:string;end:string;status:string};render?:{begin:string;end:string;status:string}};
   /** CPU monotonic time from native work lease to all producer events completing. */
   producerCompletionLatencyMilliseconds?: number;
   /** Two uint64 timestamps only. Pixel readback remains zero bytes. */
@@ -82,6 +87,8 @@ export interface ReconstructCapabilities {
     telemetryBytesPerSample: 0 | 16 | 32; pixelReadbackBytes: 0;
     renderGpuTiming: 'timestamp-query' | 'unavailable';
     presentationOwner: 'native-preroll-then-dawn' | 'native-metal';
+    timestampBackend:'standard-typegpu/inference-only'|'separate-query-sets/raw-render-pass-v2';
+    experimentalRenderProbe:boolean;
   };
 }
 export interface ReconstructNative {

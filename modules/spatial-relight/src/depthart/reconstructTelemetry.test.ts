@@ -11,13 +11,13 @@ function globals(){
 function timingHarness(supported=true){
   globals();
   const reads:Array<{finish:()=>void;mapAsync:ReturnType<typeof vi.fn>;destroy:ReturnType<typeof vi.fn>}>=[];
-  const query={destroy:vi.fn()};
-  const device={features:new Set(supported?['timestamp-query']:[]),createQuerySet:vi.fn(()=>query),createBuffer:vi.fn((descriptor:{size:number})=>{
-    if(descriptor.size===256)return {destroy:vi.fn()};
+  const device={features:new Set(supported?['timestamp-query']:[]),createQuerySet:vi.fn(()=>({destroy:vi.fn()})),createBuffer:vi.fn((descriptor:{size:number})=>{
+    if(descriptor.size>=256)return {destroy:vi.fn()};
     let finish!:()=>void;
-    const bytes=new ArrayBuffer(16),view=new DataView(bytes);
+    const bytes=new ArrayBuffer(32),view=new DataView(bytes);
     // Above the largest exactly representable JS integer: subtract as uint64.
     view.setBigUint64(0,9007199254740993n,true);view.setBigUint64(8,9007199255975560n,true);
+    view.setBigUint64(16,9007199254740993n,true);view.setBigUint64(24,9007199257240993n,true);
     const buffer={mapState:'unmapped',getMappedRange:vi.fn(()=>bytes),unmap:vi.fn(()=>{buffer.mapState='unmapped';}),destroy:vi.fn(),
       mapAsync:vi.fn(()=>new Promise<void>(resolve=>{finish=()=>{buffer.mapState='mapped';resolve();};}))};
     reads.push({...buffer,finish:()=>finish()});return buffer;
@@ -26,7 +26,7 @@ function timingHarness(supported=true){
   const root={device,unwrap:()=>raw} as unknown as TgpuRoot;
   const encoder={beginComputePass:vi.fn(()=>({end:vi.fn()}))} as unknown as TgpuCommandEncoder;
   const timer=new ReconstructTelemetry(root);
-  const work=(id:number)=>({id:`frame-${id}`,frameId:id,generation:9} as ReconstructFrameWork);
+  const work=(id:number)=>({id:`frame-${id}`,frameId:id,generation:9,timingDebug:true} as ReconstructFrameWork);
   return {timer,encoder,reads,raw,device,work};
 }
 
@@ -36,6 +36,7 @@ describe('inference timestamp telemetry',()=>{
     for(let i=1;i<=4;i++){
       h.timer.beginInferencePass(h.encoder,h.work(i));h.timer.resolve(h.encoder);h.timer.afterSubmit((_id,value)=>measured.push(value));
     }
+    expect(h.device.createQuerySet).toHaveBeenCalledTimes(1);
     expect(h.device.createQuerySet).toHaveBeenCalledWith(expect.objectContaining({type:'timestamp',count:6}));
     expect(h.device.createBuffer).toHaveBeenCalledTimes(6);
     expect(h.raw.resolveQuerySet.mock.calls.map(call=>call.slice(1,3))).toEqual([[0,2],[2,2],[4,2]]);
@@ -43,7 +44,7 @@ describe('inference timestamp telemetry',()=>{
     expect(measured).toEqual([]); // No waiting for telemetry in the submission path.
     for(const read of h.reads){expect(read.mapAsync).toHaveBeenCalledWith(1,0,16);read.finish();}
     await vi.waitFor(()=>expect(measured).toHaveLength(3));
-    expect(measured[0]).toEqual({generation:9,frameId:1,measurement:'timestamp-query',inferenceGpuMilliseconds:1.234567,telemetryReadbackBytes:16});
+    expect(measured[0]).toEqual({generation:9,frameId:1,cameraFrameId:1,measurement:'timestamp-query',inferenceGpuMilliseconds:1.234567,renderGpuMilliseconds:undefined,telemetryReadbackBytes:16});
     h.timer.destroy();for(const read of h.reads)expect(read.destroy).toHaveBeenCalledOnce();
   });
   it('does not fabricate a GPU duration or allocate query/readback buffers when unsupported',()=>{
@@ -51,6 +52,51 @@ describe('inference timestamp telemetry',()=>{
     h.timer.beginInferencePass(h.encoder,h.work(1));h.timer.resolve(h.encoder);h.timer.afterSubmit(sink);
     expect(h.timer.available).toBe(false);expect(h.device.createQuerySet).not.toHaveBeenCalled();
     expect(h.device.createBuffer).not.toHaveBeenCalled();expect(sink).not.toHaveBeenCalled();h.timer.destroy();
+  });
+  it('returns separate inference and actual render GPU durations with one asynchronous 32-byte readback',async()=>{
+    const h=timingHarness(),measurements:ReconstructTimingMeasurement[]=[];
+    h.timer.configureDiagnostics(true);
+    const work={...h.work(7),cameraFrameId:12};
+    h.timer.beginInferencePass(h.encoder,work);
+    expect(h.timer.renderTimestampWrites(work)).toMatchObject({beginningOfPassWriteIndex:0,endOfPassWriteIndex:1});
+    h.timer.resolve(h.encoder);h.timer.afterSubmit((_id,value)=>measurements.push(value));
+    expect(h.raw.resolveQuerySet.mock.calls.map(call=>call.slice(1,3))).toEqual([[0,2],[0,2]]);
+    expect(h.raw.resolveQuerySet.mock.calls[0]?.[0]).not.toBe(h.raw.resolveQuerySet.mock.calls[1]?.[0]);
+    expect(h.reads[0]!.mapAsync).toHaveBeenCalledWith(1,0,32);
+    h.reads[0]!.finish();await vi.waitFor(()=>expect(measurements).toHaveLength(1));
+    expect(measurements[0]).toMatchObject({frameId:7,cameraFrameId:12,inferenceGpuMilliseconds:1.234567,renderGpuMilliseconds:2.5,telemetryReadbackBytes:32});
+    h.timer.destroy();
+  });
+  it('times camera/light redraws without inventing inference or advancing its history, using 16 bytes',async()=>{
+    const h=timingHarness(),measurements:ReconstructTimingMeasurement[]=[];
+    h.timer.configureDiagnostics(true);
+    const work={...h.work(3),op:'draw' as const,cameraFrameId:20};
+    h.timer.renderTimestampWrites(work);h.timer.resolve(h.encoder);h.timer.afterSubmit((_id,value)=>measurements.push(value));
+    expect(h.raw.resolveQuerySet.mock.calls[0]?.slice(1,3)).toEqual([0,2]);
+    expect(h.reads[0]!.mapAsync).toHaveBeenCalledWith(1,0,16);
+    h.reads[0]!.finish();await vi.waitFor(()=>expect(measurements).toHaveLength(1));
+    expect(measurements[0]).toMatchObject({frameId:3,cameraFrameId:20,renderGpuMilliseconds:1.234567,telemetryReadbackBytes:16});
+    expect(measurements[0]?.inferenceGpuMilliseconds).toBeUndefined();h.timer.destroy();
+  });
+  it('keeps experimental render probes off for the ordinary application path',()=>{
+    const h=timingHarness();
+    expect(h.timer.renderTimestampWrites(h.work(1))).toBeUndefined();
+    expect(h.device.createQuerySet).toHaveBeenCalledTimes(1);
+    h.timer.configureDiagnostics(true);
+    expect(h.timer.renderTimestampWrites({...h.work(1),timingDebug:false})).toBeUndefined();
+    h.timer.destroy();
+  });
+  it('records bounded raw decimal timestamps only when benchmark diagnostics opt in',async()=>{
+    const h=timingHarness(),measurements:ReconstructTimingMeasurement[]=[];
+    h.timer.configureDiagnostics(true);
+    for(let index=0;index<10;index++){
+      const work={...h.work(index),cameraFrameId:index+10};
+      h.timer.renderTimestampWrites(work);h.timer.resolve(h.encoder);h.timer.afterSubmit((_id,value)=>measurements.push(value));
+      h.reads[0]!.finish();await vi.waitFor(()=>expect(measurements).toHaveLength(index+1));
+    }
+    expect(measurements.filter(value=>value.diagnostic)).toHaveLength(8);
+    expect(measurements[0]?.diagnostic?.render).toEqual({begin:'9007199254740993',end:'9007199255975560',status:'valid'});
+    h.timer.destroy();
   });
 });
 

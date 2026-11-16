@@ -26,6 +26,11 @@ def main() -> int:
     parser.add_argument("--report-source", default="Documents/ReconstructBenchmark/performance.json", help="report path inside the app data container")
     parser.add_argument("--replay", help="absolute on-device replay directory; otherwise the app chooses recorded or deterministic input")
     parser.add_argument("--smoke-seconds", type=float, help="explicit short smoke phase, labelled invalid for the required sweep")
+    parser.add_argument("--variant", action="append", choices=[
+        *(f"{pipeline}-depthart{size}-matched" for pipeline in ("typegpu", "typegpuMetal") for size in ("Small", "Base", "Large")),
+        "coremlMetal-daV2Small-matched"], help="limit a follow-up run to this variant; repeatable")
+    parser.add_argument("--group", action="append", choices=["onePoint", "threeMixed", "eightArea"],
+                        help="limit a follow-up run to this lamp group; repeatable")
     parser.add_argument("--warmup-seconds", type=float, default=5)
     parser.add_argument("--timeout", type=float, default=4500)
     parser.add_argument("--poll-seconds", type=float, default=10)
@@ -37,6 +42,10 @@ def main() -> int:
     run_id = str(uuid.uuid4())
     launch_args = ["-ReconstructBenchmark", "-ReconstructBenchmarkRunID", run_id,
                    "-ReconstructBenchmarkWarmupSeconds", str(args.warmup_seconds)]
+    if args.variant:
+        launch_args += ["-ReconstructVariants", ",".join(args.variant)]
+    if args.group:
+        launch_args += ["-ReconstructLampGroups", ",".join(args.group)]
     if args.replay:
         launch_args += ["-ReconstructBenchmarkReplay", args.replay]
     if args.smoke_seconds is not None:
@@ -70,11 +79,11 @@ def main() -> int:
                 count = len(report.get("runs", []))
                 if count != previous_count:
                     previous_count = count
-                    print(f"{count}/21 cases saved to {args.output}", flush=True)
+                    print(f"{count}/{report.get('caseCount')} cases saved to {args.output}", flush=True)
                 if report.get("finished"):
                     failed = [row for row in report.get("runs", []) if row.get("status") != "complete" or not row.get("validMeasurement")]
                     print(f"Finished: {count} cases, {len(failed)} invalid/failed; report={args.output}", flush=True)
-                    if args.smoke_seconds is None and not report.get("requiredSweepCompleted"):
+                    if not (args.smoke_seconds or args.variant or args.group) and not report.get("requiredSweepCompleted"):
                         print("Required physical-device 21×60s sweep was not completed; inspect the JSON diagnostics.", file=sys.stderr)
                         return 2
                     return 0 if not failed else 2
