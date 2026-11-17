@@ -52,4 +52,28 @@ final class ReconstructProjectionTests: XCTestCase {
         XCTAssertEqual(recovered.areaWidth,light.areaWidth);XCTAssertEqual(recovered.areaHeight,light.areaHeight)
         XCTAssertEqual(recovered.lightId,light.lightId);XCTAssertEqual(recovered.kind,"area")
     }
+    func testProductAreaEditorIdentityAndTruePerspectiveCornersPreserveLightingSamples() throws {
+        var f=try frame()
+        var projection=matrix_identity_float4x4
+        projection.columns.2.w = -1; projection.columns.3.w = 0
+        f=FramePacket(geometry:f.geometry,image:f.image,displayTransform:f.displayTransform,projection:projection,trackingNormal:true,calibration:nil)
+        var hidden=LightState(basePosition:SIMD3(0,0,2)); hidden.height=0; hidden.lightId="culled"
+        var area=LightState(basePosition:SIMD3(0.2,0,-1)); area.height=0; area.lightId="selected"; area.kind="area"
+        let rotation=simd_quatf(angle:.pi/4,axis:SIMD3<Float>(0,1,0))
+        area.orientationQuat=[rotation.vector.x,rotation.vector.y,rotation.vector.z,rotation.vector.w]
+        area.areaWidth=0.6; area.areaHeight=0.3
+        var state=RenderState(); state.productPreview=true; state.lights=[hidden,area]
+        let lamps=ReconstructProjection.lamps(frame:f,state:state,viewport:CGSize(width:400,height:400))
+        XCTAssertEqual(lamps.map(\.lightId),["selected"])
+        let lamp=try XCTUnwrap(lamps.first); XCTAssertEqual(lamp.editorCorners.count,4)
+        let world=area.worldPosition-rotation.act(SIMD3<Float>(1,0,0))*area.areaWidth/2-rotation.act(SIMD3<Float>(0,1,0))*area.areaHeight/2
+        let clip=projection*SIMD4(world,1)
+        XCTAssertEqual(lamp.editorCorners[0].x,0.5*clip.x/clip.w,accuracy:1e-6)
+        XCTAssertEqual(lamp.editorCorners[0].y,-0.5*clip.y/clip.w,accuracy:1e-6)
+        state.productPreview=false
+        let demo=try XCTUnwrap(ReconstructProjection.lamps(frame:f,state:state,viewport:CGSize(width:400,height:400)).first)
+        XCTAssertTrue(demo.editorCorners.isEmpty)
+        XCTAssertEqual(demo.samples,lamp.samples)
+        XCTAssertEqual(demo.position,lamp.position)
+    }
 }

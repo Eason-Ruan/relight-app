@@ -11,7 +11,8 @@ final class SceneAppearanceTests: XCTestCase {
         state.lights=[on,off,zero]
         for mode in [BulbDisplayMode.body,.outline,.hidden] {
             state.bulbDisplayMode=mode
-            XCTAssertEqual(state.markerLights.count,mode == .hidden ? 0 : 1)
+            XCTAssertEqual(state.markerLights.count,mode == .outline ? 1 : 0)
+            XCTAssertEqual(state.selectableLights.count,mode == .hidden ? 0 : 1)
             XCTAssertEqual(state.drawsBulbBodies,mode == .body)
             state.mode = .camera; XCTAssertTrue(state.markerLights.isEmpty); XCTAssertFalse(state.drawsBulbBodies)
             state.mode = .lightReference; XCTAssertEqual(state.markerLights.map(\.lightId),["on","off","zero"]); XCTAssertFalse(state.drawsBulbBodies)
@@ -45,7 +46,8 @@ final class SceneAppearanceTests: XCTestCase {
         state.productPreview = true
         XCTAssertTrue(state.markerLights.isEmpty)
         state.showBulbs = true
-        XCTAssertEqual(state.markerLights.count, 1)
+        XCTAssertTrue(state.markerLights.isEmpty)
+        XCTAssertEqual(state.selectableLights.count, 1)
         state.mode = .camera
         XCTAssertTrue(state.markerLights.isEmpty)
         state.mode = .relight

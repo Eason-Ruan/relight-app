@@ -601,7 +601,7 @@ final class RelightRuntime {
         if sceneMode == "image" {
             guard let imageUV = try? imagePoint(uv) else { return }
             light.u = Float(imageUV.x); light.v = Float(imageUV.y)
-            light.zPreview = max(0.2, min(2, gesture.distance / Float(scale)))
+            light.zPreview = isProductPhoto ? PhotoLightDepth.pinched(start:gesture.distance,scale:Float(scale)) : max(0.2, min(2, gesture.distance / Float(scale)))
             exchange.update { $0.gestureLight = light }
             reconstruction?.redraw()
             return
@@ -641,7 +641,7 @@ final class RelightRuntime {
     func hitPhotoLight(at point: CGPoint, viewport: CGSize) -> String? {
         let state = exchange.read()
         guard sceneMode == "image", let frame = state.shownFrame ?? state.frame else { return nil }
-        return state.markerLights.reversed().first { light in
+        return state.selectableLights.reversed().first { light in
             let shown = state.gestureLight?.lightId == light.lightId ? state.gestureLight! : light
             return ImageGeometry.marker(shown, imageSize: CGSize(width:frame.geometry.imageWidth,height:frame.geometry.imageHeight),
                                         viewport:viewport, imageToDisplay:frame.displayTransform).contains(point)
@@ -700,7 +700,7 @@ final class RelightRuntime {
             guard let index = next.firstIndex(where: { $0.lightId == lightId }), let frame = imageFrame else {
                 throw RelightError(code: "LIGHT_NOT_PLACED", message: "Select an existing light before aiming.")
             }
-            let aspect = Float(frame.geometry.imageWidth)/Float(frame.geometry.imageHeight), light = next[index]
+            let light = next[index]
             let targetZ: Float
             let originZ: Float
             if let reconstruction {
@@ -716,12 +716,11 @@ final class RelightRuntime {
                 targetZ = -targetDepth
                 originZ = -1 + light.zPreview
             }
-            let origin = SIMD3((light.u-0.5)*max(1,aspect),(0.5-light.v)*max(1,1/aspect),originZ)
-            let target = SIMD3((Float(uv.x)-0.5)*max(1,aspect),(0.5-Float(uv.y))*max(1,1/aspect),targetZ)
-            let direction = target-origin
-            guard simd_length_squared(direction)>1e-10 else { throw RelightError(code:"INVALID_AIM",message:"Choose a target away from the emitter.") }
-            let q = simd_quatf(from:SIMD3(0,0,-1),to:simd_normalize(direction)).vector
-            next[index].orientationQuat = [q.x,q.y,q.z,q.w]
+            guard let orientation=ImageGeometry.aimOrientation(light:light,targetUV:SIMD2(Float(uv.x),Float(uv.y)),targetZ:targetZ,
+                originZ:originZ,imageSize:CGSize(width:frame.geometry.imageWidth,height:frame.geometry.imageHeight)) else {
+                throw RelightError(code:"INVALID_AIM",message:"Choose a target away from the emitter.")
+            }
+            next[index].orientationQuat = orientation
             exchange.update { $0.lights = next }
         } else { _ = try await coordinator.aimLight(at: point, epoch: epoch, lightId: lightId, displayedFrame: tappedFrame); try ensureEpoch(epoch) }
         let latest=exchange.read().lights

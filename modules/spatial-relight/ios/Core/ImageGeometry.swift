@@ -2,9 +2,31 @@ import Foundation
 import CoreGraphics
 import simd
 
+/// Photo Z is signed, in image short-side units; it is never an AR distance.
+enum PhotoLightDepth {
+    static let minimum: Float = -0.66
+    static let maximum: Float = 2
+    static func contains(_ value: Float) -> Bool { value.isFinite && (minimum...maximum).contains(value) }
+    static func pinched(start: Float, scale: Float) -> Float {
+        guard contains(start), scale.isFinite, scale > 0 else { return start }
+        // A spread brings the lamp toward the viewer. Addition allows a lamp on
+        // either side of zero to cross it; multiplicative distance cannot do so.
+        return max(minimum,min(maximum,start + log(scale)))
+    }
+}
+
 /// Still-image depth is a relative preview surface measured in image short-side units.
 /// It never claims AR metres or depends on a selected plane.
 enum ImageGeometry {
+    static func aimOrientation(light: LightState, targetUV: SIMD2<Float>, targetZ: Float,
+                               originZ: Float, imageSize: CGSize) -> [Float]? {
+        let aspect=Float(imageSize.width/max(1,imageSize.height))
+        let scale=SIMD2(max(1,aspect),max(1,1/aspect))
+        let direction=SIMD3((targetUV.x-light.u)*scale.x,(light.v-targetUV.y)*scale.y,targetZ-originZ)
+        guard simd_length_squared(direction)>1e-10 else { return nil }
+        let q=simd_quatf(from:SIMD3(0,0,-1),to:simd_normalize(direction)).vector
+        return [q.x,q.y,q.z,q.w]
+    }
     struct LampMarker {
         let center: CGPoint
         let path: CGPath

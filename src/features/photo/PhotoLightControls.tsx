@@ -4,6 +4,7 @@ import Slider from '@react-native-community/slider';
 import type {PhotoLight} from '../../integration/PhotoLighting';
 import {lightAngles, lightQuaternion} from '../../shared/lightOrientation';
 import {photoLightColorHex, photoLightDisplayRGB, photoAreaDimensions} from './photoNativeDrafts';
+import {PHOTO_DEPTH_MIN, PHOTO_DEPTH_MAX} from '../../core/models/photoDepth';
 
 export function photoLightAngles(light: PhotoLight) {
   const {yaw, pitch, roll} = lightAngles(light.orientationQuat ?? [0, 0, 0, 1]);
@@ -21,7 +22,7 @@ export function PhotoLightControls({light, onChange}: {light: PhotoLight; onChan
     <PhotoControl label="强度" value={light.intensity} min={0} max={4} onChange={intensity => onChange({intensity})} />
     <PhotoControl label="水平位置" value={light.u} min={0} max={1} onChange={u => onChange({u})} />
     <PhotoControl label="垂直位置" value={light.v} min={0} max={1} onChange={v => onChange({v})} />
-    <PhotoControl label="前后距离 / 原图短边" value={light.zPreview} min={0.2} max={2} onChange={zPreview => onChange({zPreview})} />
+    <PhotoControl label="前后位置 / 原图短边" value={light.zPreview} min={PHOTO_DEPTH_MIN} max={PHOTO_DEPTH_MAX} onChange={zPreview => onChange({zPreview})} />
     <View style={{flexDirection: 'row', gap: 8}}>{(['temperature', 'rgb'] as const).map(mode => <Pressable key={mode} accessibilityRole="button" accessibilityState={{selected: (light.colorTemperatureK !== undefined) === (mode === 'temperature')}} onPress={() => onChange(mode === 'temperature' ? {colorTemperatureK: light.colorTemperatureK ?? 4500} : {rgb: photoLightDisplayRGB(light), colorTemperatureK: undefined})} style={{padding: 9, borderRadius: 10, backgroundColor: (light.colorTemperatureK !== undefined) === (mode === 'temperature') ? '#DDFB73' : '#E6EAE3'}}><Text>{mode === 'temperature' ? '色温' : 'RGB'}</Text></Pressable>)}</View>
     {light.colorTemperatureK !== undefined ? <PhotoControl label="色温 K" value={light.colorTemperatureK} min={2700} max={8000} onChange={colorTemperatureK => onChange({colorTemperatureK: Math.round(colorTemperatureK)})} /> : (['R', 'G', 'B'] as const).map((channel, index) => <PhotoControl key={channel} label={channel} value={light.rgb[index]} min={0} max={1} onChange={value => {const rgb = [...light.rgb] as [number, number, number]; rgb[index] = value; onChange({rgb, colorTemperatureK: undefined});}} />)}
     {light.kind !== 'point' ? <>

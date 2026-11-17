@@ -156,12 +156,12 @@ it('commits the displayed native gesture before flushing and freezing a snapshot
   const order:string[]=[];
   h.engine.flushGestures=vi.fn(async () => {
     order.push('gesture');
-    return h.emit({source:'gesture',lights:h.state().lights.map(light=>light.lightId === 'first' && light.space === 'imageUV' ? {...light,pose:{...light.pose,u:0.91,zPreview:1.8}} : light)});
+    return h.emit({source:'gesture',lights:h.state().lights.map(light=>light.lightId === 'first' && light.space === 'imageUV' ? {...light,pose:{...light.pose,u:0.91,zPreview:Math.fround(-0.66)}} : light)});
   });
   const capture=h.engine.captureSnapshot;
   h.engine.captureSnapshot=vi.fn(async (context,seq,revision) => {order.push('capture');return capture(context,seq,revision);});
   const result=await h.owner.capture();
-  expect(order).toEqual(['gesture','capture']); expect(result.lights[0].pose).toMatchObject({u:0.91,zPreview:1.8});
+  expect(order).toEqual(['gesture','capture']); expect(result.lights[0].pose).toMatchObject({u:0.91,zPreview:Math.fround(-0.66)});
   h.owner.dispose();
 });
 it('retains newer global exposure while an earlier lighting draft is still in flight', async () => {

@@ -132,7 +132,7 @@ final class NativeLightContractTests: XCTestCase {
         }
         image["areaWidth"] = 0.3
         for (field, good, bad) in [("u", [0.0, 1.0], [-0.01, 1.01]), ("v", [0.0, 1.0], [-0.01, 1.01]),
-                                  ("zPreview", [0.2, 2.0], [0.19, 2.01])] {
+                                  ("zPreview", [-0.66, -0.2, 0.0, 0.2, 2.0], [-0.661, 2.01])] {
             for value in good {
                 var variant = image
                 var pose = try XCTUnwrap(image["pose"] as? [String: Any]); pose[field] = value; variant["pose"] = pose

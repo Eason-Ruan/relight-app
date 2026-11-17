@@ -7,6 +7,13 @@ struct ReconstructLamp {
     let position, direction, right, up, color: SIMD3<Float>
     let samples: [SIMD3<Float>]
     let intensity, softness, coneAngleDeg: Float
+    /// Axial camera distance for bulb visibility; independent of artistic light Z.
+    var bulbDistanceM: Float? = nil
+    /// Stable editor identity survives projection culling; never sent to the shader.
+    var lightId: String = ""
+    /// Full world-space emitter face, with each corner perspective-projected. Lighting keeps
+    /// its original nine inner samples; these corners serve body editing only.
+    var editorCorners: [SIMD3<Float>] = []
 
     var dictionary: [String: Any] {
         func xyz(_ value: SIMD3<Float>) -> [Float] { [value.x, value.y, value.z] }
@@ -46,6 +53,7 @@ enum ReconstructProjection {
         guard state.lightingEnabled, viewport.width > 0, viewport.height > 0 else { return [] }
         if frame.imageMode { return imageLamps(frame: frame, state: state, viewport: viewport) }
         let camera = origin(frame), scale = aspect(viewport)
+        let cameraFromWorld = simd_inverse(frame.geometry.cameraToWorld)
         let projection = frame.projection * simd_inverse(frame.geometry.cameraToWorld)
         func projected(_ world: SIMD3<Float>) -> SIMD3<Float>? {
             let clip = projection * SIMD4(world, 1)
@@ -73,9 +81,18 @@ enum ReconstructProjection {
                     projected(world + x * (Float(i) * light.areaWidth / 3) + y * (Float(j) * light.areaHeight / 3)) ?? center
                 } }
             }
-            return ReconstructLamp(kind: kind, position: center, direction: basis(forward, SIMD3(0,0,-1)),
+            var projectedLamp = ReconstructLamp(kind: kind, position: center, direction: basis(forward, SIMD3(0,0,-1)),
                 right: basis(x, SIMD3(1,0,0)), up: basis(y, SIMD3(0,-1,0)), color: light.color,
                 samples: samples, intensity: light.intensity, softness: light.softness, coneAngleDeg: light.coneAngleDeg)
+            projectedLamp.bulbDistanceM = -(cameraFromWorld * SIMD4(world,1)).z
+            projectedLamp.lightId = light.lightId
+            if state.productPreview && kind == 2 {
+                projectedLamp.editorCorners = [world-x*light.areaWidth/2-y*light.areaHeight/2,
+                    world+x*light.areaWidth/2-y*light.areaHeight/2,
+                    world+x*light.areaWidth/2+y*light.areaHeight/2,
+                    world-x*light.areaWidth/2+y*light.areaHeight/2].compactMap(projected)
+            }
+            return projectedLamp
         }
     }
 
@@ -116,7 +133,7 @@ enum ReconstructProjection {
                 direction: unit(forward, fallback: SIMD3(0,0,-1)),
                 right: unit(right, fallback: SIMD3(1,0,0)), up: unit(up, fallback: SIMD3(0,-1,0)),
                 color: light.color, samples: samples, intensity: light.intensity,
-                softness: light.softness, coneAngleDeg: light.coneAngleDeg)
+                softness: light.softness, coneAngleDeg: light.coneAngleDeg,lightId:light.lightId)
         }
     }
 

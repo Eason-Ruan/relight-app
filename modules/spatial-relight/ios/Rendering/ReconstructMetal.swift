@@ -67,6 +67,7 @@ final class ReconstructMetal: @unchecked Sendable {
     private var generation: UInt64 = 0
     private var computeBusy = false
     private var latest: Snapshot?
+    private var bulbDepthStabilizer = ReconstructBulbDepth.Stabilizer()
     private var slots: [Slot] = []
     private var history: MTLTexture?
     private var stableRange: MTLBuffer?
@@ -123,6 +124,7 @@ final class ReconstructMetal: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         self.generation = generation
         latest = nil
+        bulbDepthStabilizer.reset()
         historyGeneration = nil
         lastSubmittedDraw = nil
     }
@@ -246,15 +248,72 @@ final class ReconstructMetal: @unchecked Sendable {
                 }
                 encoder.endEncoding()
             }
+            // Same-source-frame sparse evidence only. A bounded gather runs once
+            // per completed surface, before publication; display redraws never read it.
+            let bulbLocations = frame.productReconstructAR ? ReconstructBulbDepth.locations(frame:frame,
+                surfaceFromDisplay:surfaceFromDisplay,size:size,contentRect:contentRect) : []
+            let bulbSampleCount = bulbLocations.count >= 8 ? bulbLocations.count : 0
+            var bulbReadback: MTLBuffer?
+            if frame.productReconstructAR,
+               let buffer = device.makeBuffer(length:(bulbSampleCount+1)*256,options:.storageModeShared),
+               let gather = command.makeBlitCommandEncoder() {
+                gather.label = "Bounded same-frame AR bulb scale samples and normalization"
+                for index in 0..<bulbSampleCount {
+                    let location = bulbLocations[index]
+                    gather.copy(from:slot.texture,sourceSlice:0,sourceLevel:0,
+                        sourceOrigin:MTLOrigin(x:location.pixel.x,y:location.pixel.y,z:0),
+                        sourceSize:MTLSize(width:1,height:1,depth:1),to:buffer,
+                        destinationOffset:index*256,destinationBytesPerRow:256,destinationBytesPerImage:256)
+                }
+                // Eight metadata bytes authorize a brief fit hold only while the
+                // new surface still has the same displayed disparity coordinate.
+                gather.copy(from:stableRange,sourceOffset:0,to:buffer,destinationOffset:bulbSampleCount*256,size:8)
+                gather.endEncoding(); bulbReadback = buffer
+            }
             if let release { command.encodeSignalEvent(release.event, value: release.value) }
             historyGeneration = generation
             lock.unlock()
-            command.addCompletedHandler { [self, snapshot, frame, depthTexture] result in
+            command.addCompletedHandler { [self, snapshot, frame, depthTexture, bulbReadback] result in
                 withExtendedLifetime((frame, depthTexture)) {
+                    // Metal completion callbacks are off the main thread. Invalid
+                    // texels or insufficient metric evidence produce relative Z.
+                    var candidate: ReconstructBulbDepth.Fit?
+                    var normalizationRange = SIMD2<Float>.zero
+                    if result.status == .completed, let bulbReadback {
+                        let observations = (0..<bulbSampleCount).map { index in
+                            let disparity = Float(bulbReadback.contents().advanced(by:index*256).assumingMemoryBound(to:Float16.self)[3])
+                            return ReconstructBulbDepth.Observation(disparity:disparity,cameraDepthM:bulbLocations[index].cameraDepthM)
+                        }
+                        candidate = ReconstructBulbDepth.fit(observations)
+                        normalizationRange = bulbReadback.contents().advanced(by:bulbSampleCount*256).load(as:SIMD2<Float>.self)
+                    }
                     lock.lock()
                     let accepted = self.generation == generation
-                    if result.status == .completed { measured["postprocessCompletionCount", default: 0] += 1 }
-                    if accepted, result.status == .completed { latest = snapshot }
+                    if result.status == .completed {
+                        measured["postprocessCompletionCount", default: 0] += 1
+                        if bulbReadback != nil {
+                            measured["bulbDepthSurfaceSampleCount",default:0] += UInt64(bulbSampleCount)
+                            measured["bulbDepthSurfaceReadbackBytes",default:0] += UInt64(bulbSampleCount*8)
+                            measured["bulbDepthRangeReadbackBytes",default:0] += 8
+                        }
+                    }
+                    if accepted, result.status == .completed {
+                        if frame.productReconstructAR {
+                            let resolution = bulbDepthStabilizer.resolve(candidate:candidate,context:.init(
+                                epoch:frame.geometry.epoch,generation:generation,frameID:frame.geometry.id,
+                                timestamp:frame.geometry.timestamp,cameraToWorld:frame.geometry.cameraToWorld,
+                                normalizationRange:normalizationRange,trackingNormal:frame.trackingNormal))
+                            snapshot.bulbDepthFit = resolution.fit
+                            measured["bulbDepthFitHeld"] = resolution.held ? 1 : 0
+                            measured["bulbDepthFitEvidenceFrameID"] = resolution.evidenceFrameID ?? 0
+                            if resolution.held { measured["bulbDepthHeldFrameCount",default:0] += 1 }
+                            measured["bulbDepthSourceFrameID"] = frame.geometry.id
+                            measured["bulbDepthFitAvailable"] = snapshot.bulbDepthFit == nil ? 0 : 1
+                            measured[snapshot.bulbDepthFit == nil ? "bulbDepthRelativeFrameCount" : "bulbDepthFittedFrameCount", default:0] += 1
+                            measured["bulbDepthInlierCount"] = UInt64(snapshot.bulbDepthFit?.inlierCount ?? 0)
+                        }
+                        latest = snapshot
+                    }
                     else if accepted { historyGeneration = nil }
                     if result.status != .completed { measured["postprocessErrorCount", default: 0] += 1 }
                     computeBusy = false
@@ -316,7 +375,12 @@ final class ReconstructMetal: @unchecked Sendable {
         do {
             let projected = ReconstructProjection.lamps(frame: frame, state: state, viewport: viewport)
             let lamps = Array(projected.prefix(8))
-            let gpuLamps = lamps.map(GPULamp.init)
+            let productAR = state.productPreview && !frame.imageMode
+            let bodyHints = state.productPreview && showBulbs && state.mode == .relight
+            let gpuLamps = lamps.map { lamp in
+                GPULamp(lamp,bulbPlacement:productAR ? ReconstructBulbDepth.placement(distanceM:lamp.bulbDistanceM ?? 1,fit:validSnapshot?.bulbDepthFit) : nil,
+                        editorHint:bodyHints ? (lamp.lightId == state.activeLightId ? 2 : 1) : 0)
+            }
             let key = DrawKey(view: ObjectIdentifier(view), viewport: viewport, drawableSize: view.drawableSize,
                               generation: currentGeneration, epoch: frame.geometry.epoch, frameID: frame.geometry.id,
                               surfaceSequence: validSnapshot?.sequence ?? 0, mode: state.mode.rawValue,
@@ -459,7 +523,7 @@ final class ReconstructMetal: @unchecked Sendable {
         CVMetalTextureCacheFlush(cache, 0)
         let camera = try cameraTextures(colorImage)
         let lamps = Array(ReconstructProjection.lamps(frame: frame, state: state,
-            viewport: CGSize(width: frame.geometry.imageWidth, height: frame.geometry.imageHeight)).prefix(8)).map(GPULamp.init)
+            viewport: CGSize(width: frame.geometry.imageWidth, height: frame.geometry.imageHeight)).prefix(8)).map { GPULamp($0) }
         let imageAspect = Float(frame.geometry.imageWidth) / Float(frame.geometry.imageHeight)
         var uniforms = DrawUniforms(displayToImage: matrix_identity_float3x3,
             surfaceFromDisplay: snapshot.surfaceFromDisplay, color: try colorUniforms(colorImage),
@@ -587,6 +651,7 @@ private extension ReconstructMetal {
     }
     final class Slot { let texture: MTLTexture; var occupied = false; init(_ texture: MTLTexture) { self.texture = texture } }
     final class Snapshot {
+        var bulbDepthFit: ReconstructBulbDepth.Fit?
         let slot: Slot; let frame: FramePacket; let sequence: UInt64; let surfaceFromDisplay: simd_float3x3; let contentRect: SIMD4<Float>; let release: () -> Void
         init(slot: Slot, frame: FramePacket, sequence: UInt64, surfaceFromDisplay: simd_float3x3, contentRect: SIMD4<Float>, release: @escaping () -> Void) {
             self.slot = slot; self.frame = frame; self.sequence = sequence; self.surfaceFromDisplay = surfaceFromDisplay; self.contentRect = contentRect; self.release = release
@@ -617,16 +682,28 @@ private extension ReconstructMetal {
         var sample0, sample1, sample2, sample3, sample4, sample5, sample6, sample7, sample8: SIMD4<Float>
         static let zero = GPULamp(position: .zero, direction: .zero, right: .zero, up: .zero, colorIntensity: .zero, options: .zero,
                                   sample0: .zero, sample1: .zero, sample2: .zero, sample3: .zero, sample4: .zero, sample5: .zero, sample6: .zero, sample7: .zero, sample8: .zero)
-        init(_ lamp: ReconstructLamp) {
+        init(_ lamp: ReconstructLamp, bulbPlacement: ReconstructBulbDepth.Placement? = nil, editorHint: Float = 0) {
             self = .zero
             position = SIMD4(lamp.position, Float(lamp.kind)); direction = SIMD4(lamp.direction, lamp.coneAngleDeg * .pi / 360)
-            right = SIMD4(lamp.right, 0); up = SIMD4(lamp.up, 0)
-            colorIntensity = SIMD4(lamp.color, max(0, lamp.intensity)); options = SIMD4(lamp.softness, 0, 0, 0)
-            let samples = (0..<9).map { index -> SIMD4<Float> in
+            // Reconstruct's right.w is a preview-only hint flag, never an emitter
+            // dimension. Area dimensions stay in the nine projected samples.
+            right = SIMD4(lamp.right, editorHint); up = SIMD4(lamp.up, 0)
+            colorIntensity = SIMD4(lamp.color, max(0, lamp.intensity))
+            // y: surface-compatible bulb Z; z: product AR visibility mapping on;
+            // w: trusted same-frame sparse fit (0 is explicit relative fallback).
+            options = SIMD4(lamp.softness,bulbPlacement?.surfaceZ ?? 0,bulbPlacement == nil ? 0 : 1,bulbPlacement?.fitted == true ? 1 : 0)
+            var samples = (0..<9).map { index -> SIMD4<Float> in
                 if index < lamp.samples.count { return SIMD4(lamp.samples[index], 0) }
                 let x = Float(index % 3 - 1), y = Float(index / 3 - 1)
                 let fallback = lamp.position + lamp.right * (x * 0.5) + lamp.up * (y * 0.5)
                 return SIMD4(fallback, 0)
+            }
+            if editorHint > 0 && lamp.editorCorners.count == 4 {
+                up.w = 1
+                for index in 0..<4 {
+                    samples[index*2].w = lamp.editorCorners[index].x
+                    samples[index*2+1].w = lamp.editorCorners[index].y
+                }
             }
             sample0 = samples[0]; sample1 = samples[1]; sample2 = samples[2]; sample3 = samples[3]; sample4 = samples[4]
             sample5 = samples[5]; sample6 = samples[6]; sample7 = samples[7]; sample8 = samples[8]

@@ -54,6 +54,7 @@ final class PhotoReconstructionTests: XCTestCase {
         state.lights = [light]
         let lamp = try XCTUnwrap(ReconstructProjection.lamps(frame: frame, state: state, viewport: viewport).first)
         XCTAssertEqual(lamp.samples.count, 9)
+        XCTAssertEqual(lamp.lightId,"area")
         XCTAssertEqual(lamp.samples[4], lamp.position)
         XCTAssertEqual(lamp.samples[0].x, -0.2, accuracy: 1e-6)
         XCTAssertEqual(lamp.samples[0].y, 0.1, accuracy: 1e-6)

@@ -792,8 +792,11 @@ float3 reconstructBulb(texture2d<float> surface, float2 centered, float depth, c
     float radius = 0.05f * (2.0f - 0.42f) / max(0.1f, 2.0f - lamp.position.z);
     float spread = length(centered - lamp.position.xy) / radius;
     float limb = saturate(spread), dome = sqrt(max(1 - limb * limb, 0.0f)), facing = dome * dome;
-    float front = lamp.position.z + 0.05f * dome;
-    float solid = smoothstep(0.0f, 0.02f, front - reconstructZ(depth));
+    float visibilityZ = lamp.options.z > 0 ? lamp.options.y : lamp.position.z;
+    bool clipGlow = lamp.options.z > 0 || params.effects.w > 0;
+    float surfaceZ = reconstructZ(depth);
+    float front = visibilityZ + 0.05f * dome;
+    float solid = smoothstep(0.0f, 0.02f, front - surfaceZ);
     float2 delta = centered - lamp.position.xy;
     float2 radial = abs(delta) / max(length(delta), 0.00001f);
     float2 pixelSpan = params.aspect / params.viewportSize;
@@ -806,10 +809,77 @@ float3 reconstructBulb(texture2d<float> surface, float2 centered, float depth, c
     for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
         float2 probe = lamp.position.xy + float2(x, y) * (radius * 0.6f);
         float sampleDepth = reconstructSampleDepth(surface, probe, params);
-        open += sampleDepth < 0 ? 1 : smoothstep(0.0f, 0.08f, lamp.position.z - reconstructZ(sampleDepth));
+        open += sampleDepth < 0 ? (clipGlow ? 0.0f : 1.0f) : smoothstep(0.0f, 0.08f, visibilityZ - reconstructZ(sampleDepth));
     }
     float halo = exp(-spread / 1.2f), veil = exp(-spread / 4.0f);
-    return lit + lamp.colorIntensity.rgb * (halo * 1.6f + veil * 0.12f) * (open / 9.0f) * presence;
+    // The nine probes describe the exposed source. The receiving pixel can
+    // still be a foreground finger covering only part of that source.
+    float visibleGlow = clipGlow ? smoothstep(0.0f, 0.02f, visibilityZ - surfaceZ) : 1.0f;
+    return lit + lamp.colorIntensity.rgb * (halo * 1.6f + veil * 0.12f) * (open / 9.0f) * presence * visibleGlow;
+}
+// Lightweight product editing strokes. This reuses the receiving pixel's already
+// fetched surface Z; no depth probe, shadow trace or extra texture pass is needed.
+float reconstructHintSegment(float2 point, float3 a, float3 b, float width, float surfaceZ) {
+    float2 delta = b.xy - a.xy;
+    float t = saturate(dot(point - a.xy, delta) / max(dot(delta, delta), 1.0e-10f));
+    float distance = length(point - mix(a.xy, b.xy, t));
+    float stroke = 1 - smoothstep(width * 0.5f, width * 1.5f, distance);
+    return stroke * smoothstep(0.0f, 0.02f, mix(a.z, b.z, t) - surfaceZ);
+}
+float3 reconstructEditHint(float2 centered, float depth, constant ReconstructLampUniforms &lamp,
+                                float2 pixelSpan, float3 lit) {
+    bool selected = lamp.right.w > 1.5f;
+    float width = max(pixelSpan.x, pixelSpan.y) * (selected ? 2.4f : 1.5f);
+    float surfaceZ = reconstructZ(depth);
+    float3 center = lamp.position.xyz;
+    bool mappedAR = lamp.options.z > 0;
+    float visibilityZ = mappedAR ? lamp.options.y : center.z;
+    int kind = int(lamp.position.w + 0.5f);
+    float coverage = 0;
+    if (kind == 2) {
+        // Samples are at +/- width/3 and height/3. Scale their four corners
+        // to the actual +/- width/2 and height/2 emitter perimeter, retaining Z.
+        float3 a = center + (lamp.samples[0].xyz - center) * 1.5f;
+        float3 b = center + (lamp.samples[2].xyz - center) * 1.5f;
+        float3 c = center + (lamp.samples[8].xyz - center) * 1.5f;
+        float3 d = center + (lamp.samples[6].xyz - center) * 1.5f;
+        if (lamp.up.w > 0) {
+            a.xy=float2(lamp.samples[0].w,lamp.samples[1].w); b.xy=float2(lamp.samples[2].w,lamp.samples[3].w);
+            c.xy=float2(lamp.samples[4].w,lamp.samples[5].w); d.xy=float2(lamp.samples[6].w,lamp.samples[7].w);
+        }
+        // AR's artistic projection Z is independent of source visibility Z.
+        // Keep this glyph in the same fitted plane as its depth-clipped bulb.
+        if (mappedAR) { a.z=visibilityZ; b.z=visibilityZ; c.z=visibilityZ; d.z=visibilityZ; }
+        float2 lo = min(min(a.xy,b.xy),min(c.xy,d.xy)) - width * 2;
+        float2 hi = max(max(a.xy,b.xy),max(c.xy,d.xy)) + width * 2;
+        if (all(centered >= lo) && all(centered <= hi)) {
+            coverage = max(max(reconstructHintSegment(centered,a,b,width,surfaceZ),reconstructHintSegment(centered,b,c,width,surfaceZ)),
+                           max(reconstructHintSegment(centered,c,d,width,surfaceZ),reconstructHintSegment(centered,d,a,width,surfaceZ)));
+        }
+    } else if (kind == 1) {
+        float3 tip = center + lamp.direction.xyz * 0.3f;
+        if (mappedAR) { center.z=visibilityZ; tip.z=visibilityZ; }
+        float2 direction = tip.xy - center.xy;
+        // An emitter facing directly into the image has no projected direction;
+        // draw a short glyph while retaining the tip's real depth for occlusion.
+        if (dot(direction,direction) < 0.0001f) { direction=float2(0,0.1f); tip.xy=center.xy+direction; }
+        float2 unit = normalize(direction), side = float2(-unit.y,unit.x) * 0.025f;
+        float3 wing = float3(tip.xy-unit*0.045f,tip.z);
+        float2 lo = min(center.xy,tip.xy) - 0.04f - width * 2;
+        float2 hi = max(center.xy,tip.xy) + 0.04f + width * 2;
+        if (all(centered >= lo) && all(centered <= hi)) {
+            coverage = max(reconstructHintSegment(centered,center,tip,width,surfaceZ),
+                max(reconstructHintSegment(centered,tip,wing+float3(side,0),width,surfaceZ),
+                    reconstructHintSegment(centered,tip,wing-float3(side,0),width,surfaceZ)));
+        }
+    }
+    float radius = 0.05f * (2.0f - 0.42f) / max(0.1f, 2.0f - lamp.position.z) + (selected ? 0.025f : 0.01f);
+    if (selected || kind == 0) {
+        float ring = 1 - smoothstep(width * 0.5f,width * 1.5f,abs(length(centered-center.xy)-radius));
+        coverage = max(coverage,ring*smoothstep(0.0f,0.02f,visibilityZ-surfaceZ));
+    }
+    float3 color = selected ? float3(5) : mix(lamp.colorIntensity.rgb,float3(1),0.55f)*3;
+    return mix(lit,color,coverage*(selected ? 1.0f : 0.8f));
 }
 fragment float4 reconstructFragment(FullscreenVaryings input [[stage_in]],
                                      texture2d<float> cameraY [[texture(0)]], texture2d<float> cameraCbcr [[texture(1)]],
@@ -878,7 +948,11 @@ fragment float4 reconstructFragment(FullscreenVaryings input [[stage_in]],
         lit += sum / float(count);
     }
     if (params.showBulbs != 0) {
-        for (uint i = 0; i < min(params.lightCount, 8u); ++i) lit = reconstructBulb(surface, centered, field.w, lamps[i], params, lit);
+        float2 hintPixelSpan = fwidth(centered);
+        for (uint i = 0; i < min(params.lightCount, 8u); ++i) {
+            lit = reconstructBulb(surface, centered, field.w, lamps[i], params, lit);
+            if (lamps[i].right.w > 0) lit = reconstructEditHint(centered,field.w,lamps[i],hintPixelSpan,lit);
+        }
     }
     return float4(pow(reconstructTone(lit * params.effects.y), float3(1 / 2.2f)) + (noise - 0.5f) / 255.0f, 1);
 }

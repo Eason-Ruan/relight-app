@@ -30,6 +30,9 @@ struct FramePacket: @unchecked Sendable {
     let projection: simd_float4x4
     let trackingNormal: Bool
     let calibration: CalibrationPatch?
+    /// Bounded same-frame ARKit world feature points, for bulb visibility scale only.
+    var reconstructFeaturePoints: [SIMD3<Float>] = []
+    var productReconstructAR = false
     var imageMode = false
     var sceneDepth: SensorDepthBuffers? = nil
     var calibrationCandidates: [CalibrationPatch] = []
@@ -150,6 +153,12 @@ struct RenderState: @unchecked Sendable {
     var effectiveBulbDisplayMode: BulbDisplayMode { bulbDisplayMode ?? (showBulbs ? .body : .hidden) }
     var drawsBulbBodies: Bool { effectiveBulbDisplayMode == .body && mode == .relight }
     var markerLights: [LightState] {
+        // The Metal pass composites the bulb against the reconstructed scene.
+        // A second Core Animation path above it would shine through occluders.
+        if productPreview && drawsBulbBodies { return [] }
+        return selectableLights
+    }
+    var selectableLights: [LightState] {
         if imageMode && productPreview {
             if mode == .lightReference { return lights }
             guard mode == .relight, effectiveBulbDisplayMode != .hidden, lightingEnabled else { return [] }

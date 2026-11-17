@@ -441,6 +441,12 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         var packet = FramePacket(geometry: geometry, image: frame.capturedImage,
             displayTransform: frame.displayTransform(for: orientation, viewportSize: viewport), projection: projection,
             trackingNormal: normal && restoreStart == nil && !restoreTimedOut, calibration: calibrationLocked ? patch : exchange.read().selectedCalibration)
+        packet.productReconstructAR = freePlacement && exchange.read().productPreview
+        if packet.productReconstructAR, packet.trackingNormal, let points = frame.rawFeaturePoints?.points, !points.isEmpty {
+            // Sampling is bounded before the source frame leaves the AR queue.
+            let step = max(1,Int(ceil(Double(points.count)/256)))
+            packet.reconstructFeaturePoints = stride(from:0,to:points.count,by:step).map { points[$0] }
+        }
         packet.calibrationLocked = calibrationLocked
         if usesSceneDepth, let sensor = frame.sceneDepth {
             packet.sceneDepth = SensorDepthBuffers(depth: sensor.depthMap, confidence: sensor.confidenceMap)

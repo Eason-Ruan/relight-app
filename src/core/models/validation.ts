@@ -1,5 +1,6 @@
 import { LIGHTING_SCHEMA_VERSION } from './common';
 import { BusinessError } from './errors';
+import { isPhotoDepth } from './photoDepth';
 import type { LightingSnapshotDTO, LightDraftDTO, SceneReferenceDTO } from './lighting';
 import type { AssetDTO, PreparedAssetDTO } from '../../features/assets/models/contracts';
 import type { PresetRevisionDTO } from '../../features/preset/models/contracts';
@@ -90,7 +91,7 @@ export function validateLightingSnapshot(input: unknown): asserts input is Light
     } else {
       keys(pose, ['u', 'v', 'zPreview', 'orientationQuat'], 'pose');
       for (const axis of ['u', 'v']) { finite(pose[axis], axis); requireInput(Number(pose[axis]) >= 0 && Number(pose[axis]) <= 1, axis); }
-      finite(pose.zPreview, 'zPreview');
+      requireInput(isPhotoDepth(pose.zPreview), 'zPreview');
     }
     if (light.photoAppearance !== undefined) {
       requireInput(light.space === 'imageUV', 'photoAppearance.space');

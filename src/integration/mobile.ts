@@ -16,6 +16,7 @@ export {PhotoRelightPreview,type PhotoRelightPreviewHandle} from '../features/ph
 export {PhotoLightControls,createPhotoLight,photoLightAngles,photoLightOrientation} from '../features/photo/PhotoLightControls';
 
 export {photoLightColorHex,photoLightDisplayRGB,photoAreaDimensions} from '../features/photo/photoNativeDrafts';
+export {PHOTO_DEPTH_MIN,PHOTO_DEPTH_MAX} from '../core/models/photoDepth';
 
 export {exportPhoto,shareExport,type PhotoExportRequest,type PhotoExportResult} from '../../modules/spatial-relight';
 export {loadSavedExportPlan,photoExportRequest,lightingExportJSON,type SavedExportPlan} from './PhotoExportPlan';

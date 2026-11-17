@@ -111,7 +111,7 @@ final class Harness {
         let rgb = SIMD3<Float>(90 / 255, 130 / 255, 170 / 255)
         let pixels: [UInt8] = Array(repeating: [170,130,90,255], count: 4).flatMap { $0 }
         pixels.withUnsafeBytes { camera.replace(region: MTLRegionMake2D(0,0,2,2), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: 8) }
-        let surface = texture(.rgba16Float, width: 2, height: 2)
+        var surface = texture(.rgba16Float, width: 2, height: 2)
         let field = Array(repeating: SIMD4<Float16>(0,0,1,0.5), count: 4)
         field.withUnsafeBytes { surface.replace(region: MTLRegionMake2D(0,0,2,2), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: 16) }
         let target = texture(.rgba16Float, width: 32, height: 32)
@@ -121,10 +121,11 @@ final class Harness {
         descriptor.colorAttachments[0].pixelFormat = .rgba16Float
         let pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
         // All 15 float4s belong to one production lamp, including nine source samples.
-        let lamp: [SIMD4<Float>] = [SIMD4(0,0,0.5,0),SIMD4(0,0,-1,0.5),SIMD4(1,0,0,0),SIMD4(0,1,0,0),SIMD4(1,0.72,0.46,0.8),SIMD4(0.5,0,0,0)] + Array(repeating: SIMD4(0,0,0.5,0), count: 9)
-        func draw(ambient: Float, mode: UInt32 = 1, count: UInt32 = 0, displayToImage: simd_float3x3 = matrix_identity_float3x3) throws -> [Float] {
-            var params = DrawParams(); params.lightCount = count; params.showBulbs = 0; params.mode = mode; params.displayToImage = displayToImage
-            params.look = SIMD4(ambient,0.85,0.22,0); params.effects = SIMD4(0.55,1,1,0)
+        var lamp: [SIMD4<Float>] = [SIMD4(0,0,0.5,0),SIMD4(0,0,-1,0.5),SIMD4(1,0,0,0),SIMD4(0,1,0,0),SIMD4(1,0.72,0.46,0.8),SIMD4(0.5,0,0,0)] + Array(repeating: SIMD4(0,0,0.5,0), count: 9)
+        func draw(ambient: Float, mode: UInt32 = 1, count: UInt32 = 0, displayToImage: simd_float3x3 = matrix_identity_float3x3,
+                  bulbs: Bool = false, photo: Bool = false) throws -> [Float] {
+            var params = DrawParams(); params.lightCount = count; params.showBulbs = bulbs ? 1 : 0; params.mode = mode; params.displayToImage = displayToImage
+            params.look = SIMD4(ambient,0.85,0.22,0); params.effects = SIMD4(0.55,1,1,photo ? 1 : 0)
             let command = queue.makeCommandBuffer()!, pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = target; pass.colorAttachments[0].loadAction = .clear; pass.colorAttachments[0].storeAction = .store
             let e = command.makeRenderCommandEncoder(descriptor: pass)!; e.setRenderPipelineState(pipeline)
@@ -166,6 +167,109 @@ final class Harness {
         let repeated = try draw(ambient: 0.5,count: 1)
         try check(repeated == litDefault,"Unchanged lamp/ambient produced different pixels")
         print("PASS: original independent of ambient; exact zero-lamp original at 0.50; BGRA color/aspect-fit bounds; ambient 0/0.50/1.20; fixed-lamp monotonic response and deterministic redraw")
+
+        surface = texture(.rgba16Float, width: 32, height: 32)
+        func moveForeground(to column: Int) {
+            let field = (0..<1024).map { SIMD4<Float16>(0, 0, 1, $0 % 32 < column ? 1 : 0) }
+            field.withUnsafeBytes { surface.replace(region: MTLRegionMake2D(0, 0, 32, 32), mipmapLevel: 0,
+                                                    withBytes: $0.baseAddress!, bytesPerRow: 32 * 8) }
+        }
+        for photo in [false, true] {
+            if photo { lamp[0].z = -0.35 }
+            lamp[5] = SIMD4(0.5, -0.35, photo ? 0 : 1, 0)
+            func bodyDelta() throws -> [Float] {
+                let on = try draw(ambient: 0.5, count: 1, bulbs: true, photo: photo)
+                let off = try draw(ambient: 0.5, count: 1, photo: photo)
+                return zip(on, off).map { abs($0 - $1) }
+            }
+            moveForeground(to: 0)
+            let visible = try bodyDelta()
+            let left = (16 * 32 + 15) * 4, right = left + 4
+            try check(visible[left] > 0.1 && visible[right] > 0.1, "Lamp must appear over the background")
+            moveForeground(to: 16)
+            let partial = try bodyDelta()
+            for y in 0..<32 { for x in 0..<16 {
+                let i = (y * 32 + x) * 4
+                try check(partial[i...i+2].allSatisfy { $0 == 0 }, "Bulb or halo leaked onto the foreground")
+            } }
+            try check(partial[right] > 0.1, "Partial occlusion hid the entire bulb")
+            moveForeground(to: 32)
+            let blocked = try bodyDelta()
+            try check(blocked.allSatisfy { $0 == 0 }, "Covered bulb still visible")
+            moveForeground(to: 0)
+            let recovered = try bodyDelta()
+            try check(recovered == visible, "Moving foreground away did not restore the bulb")
+        }
+        print("PASS: AR and photo bulb/halo visible → half covered → fully covered → visible; scene lighting preserved")
+        // Editor strokes share this exact foreground fixture, but are isolated
+        // from the bulb/glow delta so a lost rectangle/arrow cannot pass as a dot.
+        for photo in [false,true] {
+            for kind in 0...2 {
+                let z:Float=photo ? -0.35 : 0.5
+                lamp[0]=SIMD4(0,0,z,Float(kind)); lamp[1]=SIMD4(simd_normalize(SIMD3<Float>(0.7,0.25,-0.65)),0.5)
+                lamp[3].w=0
+                lamp[5]=SIMD4(0.5,-0.35,photo ? 0 : 1,0)
+                func areaSamples(_ angle:Float) {
+                    let right=SIMD3<Float>(cos(angle)*0.22,sin(angle)*0.22,0.025)
+                    let up=SIMD3<Float>(-sin(angle)*0.1,cos(angle)*0.1,0.01)
+                    for j in -1...1 { for i in -1...1 {
+                        lamp[6+(j+1)*3+i+1]=SIMD4(SIMD3<Float>(0,0,z)+right*Float(i)+up*Float(j),0)
+                    } }
+                    if !photo && kind == 2 {
+                        // The production AR path packs full perspective corners
+                        // into spare sample w components, without changing xyz.
+                        let corners=[-right*1.5-up*1.5,right*1.5-up*1.5,right*1.5+up*1.5,-right*1.5+up*1.5]
+                        lamp[3].w=1
+                        for index in 0..<4 {
+                            let p=corners[index]
+                            lamp[6+index*2].w=p.x/(1+p.z)
+                            lamp[6+index*2+1].w=p.y/(1+p.z)
+                        }
+                    }
+                }
+                areaSamples(0.6)
+                func hintDelta(_ selected:Bool=true,bulbs:Bool=true,mode:UInt32=1) throws -> [Float] {
+                    lamp[2].w=0
+                    let off=try draw(ambient:0.5,mode:mode,count:1,bulbs:bulbs,photo:photo)
+                    lamp[2].w=selected ? 2 : 1
+                    let on=try draw(ambient:0.5,mode:mode,count:1,bulbs:bulbs,photo:photo)
+                    return zip(on,off).map { abs($0-$1) }
+                }
+                moveForeground(to:0)
+                let visible=try hintDelta(), ordinary=try hintDelta(false)
+                try check(visible.contains {$0>0.05},"Missing product editor glyph for kind \(kind), photo=\(photo)")
+                try check(ordinary.contains {$0>0.05},"Unselected area/spot lost its own shape and only selected ring remains")
+                try check(visible != ordinary,"Selected product glyph has no visible distinction")
+                if kind == 2 {
+                    areaSamples(0.6 + .pi/2)
+                    let rotated=try hintDelta()
+                    try check(rotated != visible,"Area editor rectangle ignored rotated source samples")
+                    areaSamples(0.6)
+                }
+                if kind == 1 {
+                    let direction=lamp[1]; lamp[1].x = -direction.x; lamp[1].y = -direction.y
+                    let reversed=try hintDelta(false)
+                    try check(reversed != ordinary,"Spot editor arrow ignored projected light direction")
+                    lamp[1]=direction
+                }
+                moveForeground(to:16)
+                let partial=try hintDelta()
+                for y in 0..<32 { for x in 0..<16 {
+                    let i=(y*32+x)*4
+                    try check(partial[i...i+2].allSatisfy {$0==0},"Editor glyph pierced foreground hand: kind=\(kind), photo=\(photo)")
+                } }
+                try check(partial.contains {$0>0.05},"Foreground hid the whole product editor glyph")
+                moveForeground(to:32)
+                let blocked=try hintDelta()
+                try check(blocked.allSatisfy {$0==0},"Covered product glyph remained visible")
+                moveForeground(to:0)
+                let recovered=try hintDelta(), clean=try hintDelta(bulbs:false)
+                try check(recovered == visible,"Editor glyph did not recover after foreground moved away")
+                try check(clean.allSatisfy {$0==0},"Editor glyph leaked into clean/export rendering")
+                for mode:UInt32 in [0,5] { let hidden=try hintDelta(mode:mode); try check(hidden.allSatisfy {$0==0},"Editor glyph changed original/reference shader") }
+            }
+        }
+        print("PASS: photo/AR point, rotated area, oriented spot + selected editor strokes; no hand penetration, clean/original/reference unchanged")
     }
     func checkLighting(surface: MTLTexture) throws {
         try check(MemoryLayout<DrawParams>.stride == 320, "Swift/Metal draw ABI drift")

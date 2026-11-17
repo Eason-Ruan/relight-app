@@ -189,6 +189,96 @@ struct ValidateReconstructDraw {
         let afterReset = await renderer.imageSurfaceZ(at: SIMD2(0.5, 0.5), epoch: 1)
         try require(afterReset == nil, "Aim retained a surface after generation reset")
         print("PASS: static BGRA photo, aspect-fit viewport update without reconstruction, single-texel actual surface aim, stale epoch/generation rejection")
+        try await validateARBulbScale(renderer, view:view, image:image, raw:raw)
+    }
+
+    @MainActor static func validateARBulbScale(_ renderer: ReconstructMetal, view: MTKView,
+                                             image: CVPixelBuffer, raw: MTLTexture) async throws {
+        func require(_ value: Bool, _ message: String) throws { if !value { throw DrawCheckFailure(message:message) } }
+        renderer.reset(generation:10)
+        let geometry = FrameGeometry(id:17,timestamp:CACurrentMediaTime(),epoch:1,imageWidth:32,imageHeight:24,
+            intrinsics:simd_float3x3(columns:(SIMD3(32,0,0),SIMD3(0,24,0),SIMD3(16,12,1))),cameraToWorld:matrix_identity_float4x4)
+        var source = FramePacket(geometry:geometry,image:image,displayTransform:.identity,
+            projection:matrix_identity_float4x4,trackingNormal:true,calibration:nil)
+        source.productReconstructAR = true
+        // A known inverse-depth ramp anchored to the exact texels of the raw
+        // fixture. Duplicate world points test the per-image-cell sample bound.
+        for row in 0..<8 { for column in 0..<8 {
+            let x = column*4+2, y = row*3+1
+            let depth: Float = 1/(0.3+1.5*Float(x)/31)
+            let world = SIMD3((Float(x)+0.5-16)/32*depth,-(Float(y)+0.5-12)/24*depth,-depth)
+            source.reconstructFeaturePoints += [world,world]
+        } }
+        let before = renderer.diagnostics
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void,Error>) in
+            renderer.submitTexture(raw,frame:source,modelToImage:matrix_identity_float3x3,
+                validModelRect:CGRect(x:-0.5,y:-0.5,width:32,height:24),generation:10) {
+                continuation.resume(with:$0)
+            }
+        }
+        let accepted = renderer.diagnostics
+        let sampled = (accepted["bulbDepthSurfaceSampleCount"] ?? 0)-(before["bulbDepthSurfaceSampleCount"] ?? 0)
+        let bytes = (accepted["bulbDepthSurfaceReadbackBytes"] ?? 0)-(before["bulbDepthSurfaceReadbackBytes"] ?? 0)
+        try require(sampled == 64 && bytes == 512,"Sparse world feature gather was missing, repeated, or exceeded its 512-byte pixel bound")
+        try require(accepted["bulbDepthSourceFrameID"] == 17 && accepted["bulbDepthFitAvailable"] == 1 &&
+            (accepted["bulbDepthInlierCount"] ?? 0) >= 45,"Same-source GPU texels failed the robust inverse-depth fit")
+        var state = RenderState(); state.frame = source; state.epoch = 1; state.productPreview = true; state.showBulbs = true
+        var lamp = LightState(basePosition:SIMD3(0,0,-1)); lamp.height = 0; lamp.lightId = "ar-bulb-scale"
+        state.lights = [lamp]
+        view.frame.size = CGSize(width:32,height:24); view.drawableSize = view.frame.size
+        for distance: Float in [1,0.5,2] {
+            state.lights[0].basePosition.z = -distance
+            try require(renderer.draw(in:view,state:state,timing:"matched",showBulbs:true,viewport:view.frame.size) != nil,
+                "Default or pinched AR bulb did not submit its independent visibility depth")
+            await renderer.drain(); view.releaseDrawables()
+            try require(renderer.draw(in:view,state:state,timing:"matched",showBulbs:true,viewport:view.frame.size) == nil,
+                "Unchanged AR bulb placement redrew")
+        }
+        let redrawn = renderer.diagnostics
+        try require(redrawn["postprocessSubmissionCount"] == accepted["postprocessSubmissionCount"] &&
+            redrawn["bulbDepthSurfaceReadbackBytes"] == accepted["bulbDepthSurfaceReadbackBytes"],
+            "Default/pinch display redraw reran surface reconstruction or feature gather")
+        try require((accepted["bulbDepthRangeReadbackBytes"] ?? 0)-(before["bulbDepthRangeReadbackBytes"] ?? 0) == 8,
+            "Sparse fit hold did not read exactly eight normalization metadata bytes")
+        print("PASS: 64 same-source AR world anchors → real GPU surface blit → robust fit; source=17, pixelReadback=512B + rangeMetadata=8B; 1m/0.5m/2m display redraws add 0 gather bytes")
+        func next(_ id: UInt64, time: Double, pose: simd_float4x4 = matrix_identity_float4x4,
+                  points: [SIMD3<Float>] = []) -> FramePacket {
+            let geometry = FrameGeometry(id:id,timestamp:source.geometry.timestamp+time,epoch:1,imageWidth:32,imageHeight:24,
+                intrinsics:source.geometry.intrinsics,cameraToWorld:pose)
+            var result = FramePacket(geometry:geometry,image:image,displayTransform:.identity,
+                projection:matrix_identity_float4x4,trackingNormal:true,calibration:nil)
+            result.productReconstructAR = true; result.reconstructFeaturePoints = points
+            return result
+        }
+        func submit(_ frame: FramePacket, generation: UInt64 = 10) async throws {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void,Error>) in
+                renderer.submitTexture(raw,frame:frame,modelToImage:matrix_identity_float3x3,
+                    validModelRect:CGRect(x:-0.5,y:-0.5,width:32,height:24),generation:generation) {
+                    continuation.resume(with:$0)
+                }
+            }
+        }
+        try await submit(next(18,time:0.1))
+        try require(renderer.diagnostics["bulbDepthFitHeld"] == 1 && renderer.diagnostics["bulbDepthFitAvailable"] == 1 &&
+            renderer.diagnostics["bulbDepthFitEvidenceFrameID"] == 17 && renderer.diagnostics["bulbDepthSourceFrameID"] == 18 &&
+            renderer.diagnostics["bulbDepthSurfaceReadbackBytes"] == accepted["bulbDepthSurfaceReadbackBytes"],
+            "Brief feature dropout jumped to fallback or copied more pixels")
+        let turned = simd_float4x4(simd_quatf(angle:4*Float.pi/180,axis:SIMD3(0,1,0)))
+        try await submit(next(19,time:0.15,pose:turned))
+        try require(renderer.diagnostics["bulbDepthFitHeld"] == 0 && renderer.diagnostics["bulbDepthFitAvailable"] == 0,
+            "Turning retained a fit from a different view")
+        try await submit(next(20,time:0.16,points:source.reconstructFeaturePoints))
+        try require(renderer.diagnostics["bulbDepthFitAvailable"] == 1,"Trustworthy scale did not recover after turning")
+        try await submit(next(21,time:0.4))
+        try require(renderer.diagnostics["bulbDepthFitHeld"] == 0 && renderer.diagnostics["bulbDepthFitAvailable"] == 0,
+            "Expired feature evidence retained an old fitted scale")
+        try await submit(next(22,time:0.41,points:source.reconstructFeaturePoints))
+        try require(renderer.diagnostics["bulbDepthFitAvailable"] == 1,"Fresh source frame did not restore fitted scale")
+        renderer.reset(generation:11)
+        try await submit(next(23,time:0.42),generation:11)
+        try require(renderer.diagnostics["bulbDepthFitHeld"] == 0 && renderer.diagnostics["bulbDepthFitAvailable"] == 0,
+            "A reopened renderer reused scale from the previous generation")
+        print("PASS: real GPU normalization metadata gates a 0.1s no-pixel hold; 4° turn, 0.24s expiry and generation reopen reject the old fit")
     }
 
     @MainActor static func validatePhotoExport(_ renderer: ReconstructMetal, state: RenderState, image: CVPixelBuffer) async throws {

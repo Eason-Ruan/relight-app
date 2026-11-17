@@ -129,8 +129,8 @@ struct LightDraft: Codable, Equatable, Sendable {
             }
         } else {
             guard pose.positionM == nil, let u = pose.u, let v = pose.v, let z = pose.zPreview,
-                  u.isFinite, v.isFinite, z.isFinite, (0...1).contains(u), (0...1).contains(v), (0.2...2).contains(z) else {
-                throw RelightError(code: "INVALID_LIGHT", message: "imageUV lights require u/v in 0...1 and zPreview in 0.2...2.")
+                  u.isFinite, v.isFinite, PhotoLightDepth.contains(z), (0...1).contains(u), (0...1).contains(v) else {
+                throw RelightError(code: "INVALID_LIGHT", message: "imageUV lights require u/v in 0...1 and signed zPreview in -0.66...2.")
             }
         }
         if colorMode == "rgb" {

@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
-import {photoLightsFromSnapshot,photoAreaDimensions,photoLightColorHex,PhotoRelightPreview,createPhotoLight,photoLightAngles,photoLightOrientation,type PhotoRelightPreviewHandle,type LightingRevisionDTO,type LocalStore} from '@relight/mobile';
+import {photoLightsFromSnapshot,photoAreaDimensions,photoLightColorHex,PhotoRelightPreview,createPhotoLight,photoLightAngles,photoLightOrientation,PHOTO_DEPTH_MIN,PHOTO_DEPTH_MAX,type PhotoRelightPreviewHandle,type LightingRevisionDTO,type LocalStore} from '@relight/mobile';
 import { Stack, router, useFocusEffect } from 'expo-router';
 import { Image } from 'expo-image';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -408,7 +408,7 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
             <Text style={{ color: muted, fontSize: 12, marginBottom: 14 }}>拖动画面上的灯位，或在这里精确调整位置。</Text>
             <Control label="水平位置" value={selected.u} min={0} max={1} display={`${Math.round(selected.u * 100)}%`} onChange={(u) => updateLight({ u })} />
             <Control label="高度" value={photoHeight(selected.v)} min={0} max={1} display={`${Math.round((1 - selected.v) * 100)}%`} onChange={(height) => updateLight({ v: photoVFromHeight(height) })} />
-            <Control label="前后距离 / 原图短边" value={selected.zPreview} min={0.2} max={2} display={selected.zPreview.toFixed(1)} onChange={(zPreview) => updateLight({ zPreview })} />
+            <Control label="前后位置 / 原图短边" value={selected.zPreview} min={PHOTO_DEPTH_MIN} max={PHOTO_DEPTH_MAX} display={selected.zPreview.toFixed(2)} onChange={(zPreview) => updateLight({ zPreview })} />
             {selected.kind !== 'point' ? <>
               <Control label="水平角度" value={angles.horizontal} min={-180} max={180} display={`${Math.round(angles.horizontal)}°`} onChange={horizontal => updateLight({orientationQuat: photoLightOrientation(horizontal, angles.vertical, angles.roll)})} />
               <Control label="俯仰角度" value={angles.vertical} min={-89} max={89} display={`${Math.round(angles.vertical)}°`} onChange={vertical => updateLight({orientationQuat: photoLightOrientation(angles.horizontal, vertical, angles.roll)})} />

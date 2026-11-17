@@ -15,6 +15,12 @@ function fixture() {
   return {project,revision,metadata,repositories};
 }
 describe('saved photo export plan',()=>{
+  it.each([-0.66,Math.fround(-0.66),-0.2,0,0.2,2])('preserves signed and legacy lamp Z %s in native image and JSON exports',async zPreview=>{
+    const f=fixture(); f.revision.lights=[{...light,pose:{...light.pose,zPreview}}];
+    const plan=await loadSavedExportPlan(f.repositories,'p1','pinned');
+    expect(photoExportRequest(plan,'PNG','original').snapshot.lights[0].pose).toMatchObject({zPreview});
+    expect(JSON.parse(lightingExportJSON(plan)).lights[0].pose.zPreview).toBe(zPreview);
+  });
   it('pins requested revision, original and ambient and never reads a later head on retry',async()=>{
     const f=fixture(), plan=await loadSavedExportPlan(f.repositories,'p1','pinned');
     f.project.headRevisionId='other'; f.revision.lights=[{...light,intensityScale:4}];
