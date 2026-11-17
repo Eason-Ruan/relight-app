@@ -599,9 +599,12 @@ struct ReconstructDrawUniforms {
     float4 contentRect;
     float4 tileRect;   // whole output UV origin and extent of this render tile
     float4 cameraRect; // whole image UV origin and extent of the color tile
+    float3x3 cameraRayFromDisplay; // display UV -> camera ray, z=-1
+    float3x3 displayFromCamera; // inverse ray matrix, homogeneous projection
+    float4 depthMapping; // slope, intercept, fitted, product metric AR
 };
 struct ReconstructLampUniforms {
-    float4 position; // xy centered +Y down, units of the viewport's short side
+    float4 position; // product AR: camera metres; photo/demo: artistic viewport coordinates
     float4 direction;
     float4 right;
     float4 up;
@@ -740,6 +743,73 @@ float reconstructSampleDepth(texture2d<float> surface, float2 position, constant
     if (any(uv < params.contentRect.xy) || any(uv >= params.contentRect.zw)) return -1;
     return surface.sample(linearClamp, uv).w;
 }
+// Product AR uses one camera space for receivers, emitters and shadow rays:
+// x right, y down, z toward the viewer (axial depth is therefore -z).
+float reconstructDistance(float disparity, constant ReconstructDrawUniforms &params) {
+    if (params.depthMapping.z > 0)
+        return clamp(params.depthMapping.x / max(disparity-params.depthMapping.y,params.depthMapping.x/30.0f),0.05f,30.0f);
+    return clamp(exp2(2.0f-4.0f*disparity),0.05f,30.0f);
+}
+float reconstructDisplayDepth(texture2d<float> surface, float2 uv, constant ReconstructDrawUniforms &params) {
+    float2 model = (params.surfaceFromDisplay*float3(uv,1)).xy;
+    if (any(uv < 0) || any(uv > 1) || any(model < params.contentRect.xy) || any(model >= params.contentRect.zw)) return -1;
+    return surface.sample(linearClamp,model).w;
+}
+float3 reconstructCameraPoint(float2 uv, float disparity, constant ReconstructDrawUniforms &params) {
+    return (params.cameraRayFromDisplay*float3(uv,1))*reconstructDistance(disparity,params);
+}
+float3 reconstructProjectCamera(float3 point, constant ReconstructDrawUniforms &params) {
+    float3 display = params.displayFromCamera*point;
+    return float3((display.xy/max(display.z,0.00001f)-0.5f)*params.aspect,point.z);
+}
+float3 reconstructMetricNeighbor(texture2d<float> surface, float2 uv, float3 center, constant ReconstructDrawUniforms &params) {
+    float value = reconstructDisplayDepth(surface,uv,params);
+    return value < 0 ? center : reconstructCameraPoint(uv,value,params);
+}
+float3 reconstructMetricNormal(texture2d<float> surface, float2 uv, float3 center, constant ReconstructDrawUniforms &params) {
+    float2 size = float2(surface.get_width(),surface.get_height());
+    float2 step = 2.0f/max(float2(length(params.surfaceFromDisplay[0].xy*size),
+                                 length(params.surfaceFromDisplay[1].xy*size)),float2(1));
+    float3 left = center-reconstructMetricNeighbor(surface,uv-float2(step.x,0),center,params);
+    float3 right = reconstructMetricNeighbor(surface,uv+float2(step.x,0),center,params)-center;
+    float3 up = center-reconstructMetricNeighbor(surface,uv-float2(0,step.y),center,params);
+    float3 down = reconstructMetricNeighbor(surface,uv+float2(0,step.y),center,params)-center;
+    // Prefer the smaller depth change at silhouettes; no tangent crosses from
+    // a foreground hand into the wall solely to fabricate a facing normal.
+    float3 dx = abs(left.z) < abs(right.z) ? left : right;
+    float3 dy = abs(up.z) < abs(down.z) ? up : down;
+    float3 n = cross(dx,dy);
+    if (dot(n,n) < 1.0e-12f) return normalize(-center);
+    n = normalize(n);
+    return dot(n,-center) < 0 ? -n : n;
+}
+float reconstructMetricShadow(texture2d<float> surface, float3 origin, float3 light,
+                              constant ReconstructDrawUniforms &params, float jitter, float softness) {
+    float3 delta = light-origin;
+    float distance = length(delta);
+    if (distance < 0.02f) return 1;
+    float occlusion = 0;
+    // Endpoints and depth probes share camera metres. Never trace beyond the
+    // emitter or convert an artistic Z through a second depth mapping.
+    for (int step = 0; step < 32; ++step) {
+        float t = (float(step)+0.5f+jitter*0.5f)/32.0f;
+        float travel = t*distance;
+        if (travel < 0.02f) continue;
+        float3 probe = origin+delta*t;
+        if (probe.z >= -0.01f) continue;
+        float3 projected = params.displayFromCamera*probe;
+        float2 uv = projected.xy/projected.z;
+        float disparity = reconstructDisplayDepth(surface,uv,params);
+        if (disparity < 0) continue;
+        float difference = -probe.z-reconstructDistance(disparity,params);
+        float bias = 0.012f+travel*0.02f;
+        if (difference > bias && difference < 0.7f) {
+            occlusion += saturate((difference-bias)/(0.04f*max(softness,0.05f)));
+            if (occlusion >= 12.8f) break;
+        }
+    }
+    return 1-saturate(occlusion/32.0f*2.5f);
+}
 float reconstructDither(float2 uv) {
     float2 p = uv * 1024.0f;
     return fract(52.9829189f * fract(0.06711056f * p.x + 0.00583715f * p.y));
@@ -817,6 +887,31 @@ float3 reconstructBulb(texture2d<float> surface, float2 centered, float depth, c
     float visibleGlow = clipGlow ? smoothstep(0.0f, 0.02f, visibilityZ - surfaceZ) : 1.0f;
     return lit + lamp.colorIntensity.rgb * (halo * 1.6f + veil * 0.12f) * (open / 9.0f) * presence * visibleGlow;
 }
+float3 reconstructMetricBulb(texture2d<float> surface, float2 centered, float receiverZ,
+                              constant ReconstructLampUniforms &lamp,
+                              constant ReconstructDrawUniforms &params, float3 lit) {
+    float3 projected = reconstructProjectCamera(lamp.position.xyz,params);
+    float3 rim = reconstructProjectCamera(lamp.position.xyz+float3(0.05f,0,0),params);
+    float radius = max(length(rim.xy-projected.xy),0.0001f);
+    float spread = length(centered-projected.xy)/radius;
+    float dome = sqrt(max(1-min(spread,1.0f)*min(spread,1.0f),0.0f));
+    float facing = dome*dome;
+    float front = lamp.position.z+0.05f*dome;
+    float solid = smoothstep(0.0f,0.02f,front-receiverZ);
+    float edge = clamp(max(params.aspect.x/params.viewportSize.x,params.aspect.y/params.viewportSize.y)/radius,0.004f,0.3f);
+    float coverage = (1-smoothstep(1-edge,1+edge,spread))*solid;
+    float presence = saturate(lamp.colorIntensity.w/0.6f);
+    float3 hue = mix(lamp.colorIntensity.rgb,float3(1),facing*facing);
+    lit = mix(lit,hue*(8*mix(0.28f,1.0f,facing))*presence,coverage*presence);
+    float open = 0;
+    for (int y=-1;y<=1;++y) for (int x=-1;x<=1;++x) {
+        float2 uv = (projected.xy+float2(x,y)*radius*0.6f)/params.aspect+0.5f;
+        float disparity = reconstructDisplayDepth(surface,uv,params);
+        if (disparity >= 0) open += smoothstep(0.0f,0.08f,lamp.position.z+reconstructDistance(disparity,params));
+    }
+    float visible = smoothstep(0.0f,0.02f,lamp.position.z-receiverZ);
+    return lit+lamp.colorIntensity.rgb*(exp(-spread/1.2f)*1.6f+exp(-spread/4)*0.12f)*(open/9)*presence*visible;
+}
 // Lightweight product editing strokes. This reuses the receiving pixel's already
 // fetched surface Z; no depth probe, shadow trace or extra texture pass is needed.
 float reconstructHintSegment(float2 point, float3 a, float3 b, float width, float surfaceZ) {
@@ -881,6 +976,41 @@ float3 reconstructEditHint(float2 centered, float depth, constant ReconstructLam
     float3 color = selected ? float3(5) : mix(lamp.colorIntensity.rgb,float3(1),0.55f)*3;
     return mix(lit,color,coverage*(selected ? 1.0f : 0.8f));
 }
+float3 reconstructMetricEditHint(float2 centered, float receiverZ, constant ReconstructLampUniforms &lamp,
+                                constant ReconstructDrawUniforms &params, float2 pixelSpan, float3 lit) {
+    bool selected = lamp.right.w > 1.5f;
+    float width = max(pixelSpan.x,pixelSpan.y)*(selected ? 2.4f : 1.5f);
+    float3 center = reconstructProjectCamera(lamp.position.xyz,params);
+    int kind = int(lamp.position.w+0.5f);
+    float coverage = 0;
+    if (kind == 2) {
+        float3 a = reconstructProjectCamera(lamp.position.xyz+(lamp.samples[0].xyz-lamp.position.xyz)*1.5f,params);
+        float3 b = reconstructProjectCamera(lamp.position.xyz+(lamp.samples[2].xyz-lamp.position.xyz)*1.5f,params);
+        float3 c = reconstructProjectCamera(lamp.position.xyz+(lamp.samples[8].xyz-lamp.position.xyz)*1.5f,params);
+        float3 d = reconstructProjectCamera(lamp.position.xyz+(lamp.samples[6].xyz-lamp.position.xyz)*1.5f,params);
+        coverage = max(max(reconstructHintSegment(centered,a,b,width,receiverZ),reconstructHintSegment(centered,b,c,width,receiverZ)),
+            max(reconstructHintSegment(centered,c,d,width,receiverZ),reconstructHintSegment(centered,d,a,width,receiverZ)));
+    } else if (kind == 1) {
+        float3 tipCamera = lamp.position.xyz+lamp.direction.xyz*0.3f;
+        if (tipCamera.z < -0.01f) {
+            float3 tip = reconstructProjectCamera(tipCamera,params);
+            float2 direction = tip.xy-center.xy;
+            if (dot(direction,direction) < 0.0001f) tip.xy = center.xy+float2(0,0.1f);
+            float2 unit = normalize(tip.xy-center.xy), side = float2(-unit.y,unit.x)*0.025f;
+            float3 wing = float3(tip.xy-unit*0.045f,tip.z);
+            coverage = max(reconstructHintSegment(centered,center,tip,width,receiverZ),
+                max(reconstructHintSegment(centered,tip,wing+float3(side,0),width,receiverZ),
+                    reconstructHintSegment(centered,tip,wing-float3(side,0),width,receiverZ)));
+        }
+    }
+    if (selected || kind == 0) {
+        float radius = length(reconstructProjectCamera(lamp.position.xyz+float3(0.05f,0,0),params).xy-center.xy)+(selected ? 0.025f : 0.01f);
+        float ring = 1-smoothstep(width*0.5f,width*1.5f,abs(length(centered-center.xy)-radius));
+        coverage = max(coverage,ring*smoothstep(0.0f,0.02f,center.z-receiverZ));
+    }
+    float3 color = selected ? float3(5) : mix(lamp.colorIntensity.rgb,float3(1),0.55f)*3;
+    return mix(lit,color,coverage*(selected ? 1.0f : 0.8f));
+}
 fragment float4 reconstructFragment(FullscreenVaryings input [[stage_in]],
                                      texture2d<float> cameraY [[texture(0)]], texture2d<float> cameraCbcr [[texture(1)]],
                                      texture2d<float> surface [[texture(2)]],
@@ -901,11 +1031,12 @@ fragment float4 reconstructFragment(FullscreenVaryings input [[stage_in]],
     float2 slope = float2(dot(slopeModel, params.surfaceFromDisplay[0].xy) / params.aspect.x,
                          dot(slopeModel, params.surfaceFromDisplay[1].xy) / params.aspect.y);
     float2 tilt = -slope / (1 + length(slope) * 0.55f);
-    float3 normal = normalize(float3(tilt, 1));
-    if (params.mode == 3) return float4(normal * 0.5f + 0.5f, 1);
+    bool metricAR = params.depthMapping.w > 0;
     float2 centered = (coordinateUV - 0.5f) * params.aspect;
-    float3 position = float3(centered, reconstructZ(field.w));
-    float3 shadowOrigin = float3(centered, reconstructShadowZ(field.w));
+    float3 position = metricAR ? reconstructCameraPoint(coordinateUV,field.w,params) : float3(centered,reconstructZ(field.w));
+    float3 normal = metricAR ? reconstructMetricNormal(surface,coordinateUV,position,params) : normalize(float3(tilt,1));
+    if (params.mode == 3) return float4(normal * 0.5f + 0.5f, 1);
+    float3 shadowOrigin = metricAR ? position : float3(centered,reconstructShadowZ(field.w));
     float noise = reconstructDither(coordinateUV);
     float ao = mix(1.0f, field.z, params.effects.x);
     float3 albedo = pow(camera, float3(2.2f));
@@ -921,8 +1052,10 @@ fragment float4 reconstructFragment(FullscreenVaryings input [[stage_in]],
             float distance = max(length(delta), 0.0001f);
             float3 direction = delta / distance;
             float falloff = 1 / (1 + distance * distance / (0.85f * 0.85f));
-            float wrapped = saturate((dot(normal, direction) + 0.25f) / 1.25f);
-            float lambert = wrapped * wrapped;
+            float facingLight = dot(normal,direction);
+            float wrapped = saturate((facingLight + 0.25f) / 1.25f);
+            float lambert = metricAR ? max(facingLight,0.0f) : wrapped*wrapped;
+            if (metricAR && facingLight <= 0) continue;
             float cone = 1;
             if (kind == 1) {
                 float cosine = dot(lamp.direction.xyz, -direction);
@@ -935,12 +1068,15 @@ fragment float4 reconstructFragment(FullscreenVaryings input [[stage_in]],
             if (cone <= 0) continue;
             float shadow = 1;
             if (params.look.w > 0) {
-                float traced = reconstructShadow(surface, shadowOrigin, source, params, noise, max(lamp.options.x * 2, 0.05f));
+                float traced = metricAR ? reconstructMetricShadow(surface,shadowOrigin,source,params,noise,max(lamp.options.x*2,0.05f))
+                    : reconstructShadow(surface,shadowOrigin,source,params,noise,max(lamp.options.x*2,0.05f));
                 shadow = mix(1.0f, traced, params.look.w);
             }
-            float3 halfDirection = normalize(direction + float3(0, 0, 1));
+            float3 viewDirection = metricAR ? normalize(-position) : float3(0,0,1);
+            float3 halfVector = direction+viewDirection;
+            float3 halfDirection = dot(halfVector,halfVector) > 1.0e-12f ? normalize(halfVector) : normal;
             float lobe = pow(saturate(dot(normal, halfDirection)), 36.0f);
-            float grazing = pow(1 - saturate(normal.z), 5.0f);
+            float grazing = pow(1-saturate(metricAR ? dot(normal,viewDirection) : normal.z),5.0f);
             float highlight = lobe * (0.06f + 0.94f * grazing);
             float energy = lamp.colorIntensity.w * falloff * shadow * cone;
             sum += lamp.colorIntensity.rgb * (albedo * lambert + highlight * ao * params.look.z) * energy;
@@ -950,8 +1086,14 @@ fragment float4 reconstructFragment(FullscreenVaryings input [[stage_in]],
     if (params.showBulbs != 0) {
         float2 hintPixelSpan = fwidth(centered);
         for (uint i = 0; i < min(params.lightCount, 8u); ++i) {
-            lit = reconstructBulb(surface, centered, field.w, lamps[i], params, lit);
-            if (lamps[i].right.w > 0) lit = reconstructEditHint(centered,field.w,lamps[i],hintPixelSpan,lit);
+            if (metricAR) {
+                if (lamps[i].position.z >= -0.01f) continue;
+                lit = reconstructMetricBulb(surface,centered,position.z,lamps[i],params,lit);
+                if (lamps[i].right.w > 0) lit = reconstructMetricEditHint(centered,position.z,lamps[i],params,hintPixelSpan,lit);
+            } else {
+                lit = reconstructBulb(surface,centered,field.w,lamps[i],params,lit);
+                if (lamps[i].right.w > 0) lit = reconstructEditHint(centered,field.w,lamps[i],hintPixelSpan,lit);
+            }
         }
     }
     return float4(pow(reconstructTone(lit * params.effects.y), float3(1 / 2.2f)) + (noise - 0.5f) / 255.0f, 1);

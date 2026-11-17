@@ -30,7 +30,9 @@ struct FramePacket: @unchecked Sendable {
     let projection: simd_float4x4
     let trackingNormal: Bool
     let calibration: CalibrationPatch?
-    /// Bounded same-frame ARKit world feature points, for bulb visibility scale only.
+    /// Set only on the displayed product AR packet. Retains its immutable surface for a tap.
+    var sampleDisplayedAxialDepth: ((SIMD2<Float>) async -> Float?)? = nil
+    /// Bounded same-frame ARKit world feature points for depth scale.
     var reconstructFeaturePoints: [SIMD3<Float>] = []
     var productReconstructAR = false
     var imageMode = false

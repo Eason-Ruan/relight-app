@@ -31,6 +31,9 @@ struct DrawParams {
     var contentRect = SIMD4<Float>(0,0,1,1)
     var tileRect = SIMD4<Float>(0,0,1,1)
     var cameraRect = SIMD4<Float>(0,0,1,1)
+    var cameraRayFromDisplay = matrix_identity_float3x3
+    var displayFromCamera = matrix_identity_float3x3
+    var depthMapping = SIMD4<Float>.zero
 }
 struct CheckFailure: Error, CustomStringConvertible { let description: String }
 func check(_ value: @autoclosure () -> Bool, _ message: String) throws {
@@ -272,7 +275,7 @@ final class Harness {
         print("PASS: photo/AR point, rotated area, oriented spot + selected editor strokes; no hand penetration, clean/original/reference unchanged")
     }
     func checkLighting(surface: MTLTexture) throws {
-        try check(MemoryLayout<DrawParams>.stride == 320, "Swift/Metal draw ABI drift")
+        try check(MemoryLayout<DrawParams>.stride == 432, "Swift/Metal draw ABI drift")
         let camera = texture(.bgra8Unorm, width: 2, height: 2)
         let pixels: [UInt8] = [180, 140, 110, 255, 180, 140, 110, 255, 180, 140, 110, 255, 180, 140, 110, 255]
         pixels.withUnsafeBytes { camera.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: 8) }

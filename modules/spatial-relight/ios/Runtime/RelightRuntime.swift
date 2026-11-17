@@ -728,7 +728,20 @@ final class RelightRuntime {
             }
             next[index].orientationQuat = orientation
             exchange.update { $0.lights = next }
-        } else { _ = try await coordinator.aimLight(at: point, epoch: epoch, lightId: lightId, displayedFrame: tappedFrame); try ensureEpoch(epoch) }
+        } else {
+            var surfaceTarget: SIMD3<Float>?
+            if isProductAR {
+                guard let frame = tappedFrame, frame.geometry.epoch == epoch,
+                      let axialDepth = await frame.sampleDisplayedAxialDepth?(SIMD2(Float(point.x), Float(point.y))) else {
+                    throw RelightError(code: "NO_SURFACE", message: "等待此处的表面深度就绪，再点选照向位置。")
+                }
+                try ensureEpoch(epoch)
+                surfaceTarget = ReconstructProjection.worldPointAxial(point, depthM: axialDepth, frame: frame)
+            }
+            _ = try await coordinator.aimLight(at: point, epoch: epoch, lightId: lightId,
+                                                displayedFrame: tappedFrame, surfaceTarget: surfaceTarget)
+            try ensureEpoch(epoch)
+        }
         let latest=exchange.read().lights
         let changed=latest.map({$0.snapshot(lightId:$0.lightId)}) != publishedLights.map({$0.snapshot(lightId:$0.lightId)})
         publishedLights = latest

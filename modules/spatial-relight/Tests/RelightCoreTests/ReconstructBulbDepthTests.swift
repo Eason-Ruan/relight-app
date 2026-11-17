@@ -104,6 +104,22 @@ final class ReconstructBulbDepthTests: XCTestCase {
         XCTAssertFalse(ReconstructBulbDepth.placement(distanceM:0.1,fit:fit).fitted)
         XCTAssertFalse(ReconstructBulbDepth.placement(distanceM:20,fit:fit).fitted)
     }
+    func testReceiverDistanceInvertsFittedAndFallbackBulbMappingWithoutUsingArtisticZ() throws {
+        let fit = try XCTUnwrap(ReconstructBulbDepth.fit(observations()))
+        for distance: Float in [0.5,1,2] {
+            let fitted = ReconstructBulbDepth.placement(distanceM:distance,fit:fit)
+            XCTAssertTrue(fitted.fitted)
+            let disparity = (fitted.surfaceZ+0.7)/0.7
+            XCTAssertEqual(ReconstructBulbDepth.distanceM(disparity:disparity,fit:fit),distance,accuracy:1e-5)
+        }
+        for distance: Float in [0.25,0.5,1,2,4] {
+            let disparity = ReconstructBulbDepth.relativeDisparity(distanceM:distance)
+            XCTAssertEqual(ReconstructBulbDepth.distanceM(disparity:disparity,fit:nil),distance,accuracy:1e-5)
+        }
+        XCTAssertEqual(ReconstructBulbDepth.distanceM(disparity:-10,fit:fit),30,accuracy:1e-5)
+        XCTAssertEqual(ReconstructBulbDepth.distanceM(disparity:100,fit:fit),0.05,accuracy:1e-5)
+        XCTAssertEqual(ReconstructBulbDepth.distanceM(disparity:.nan,fit:nil),1,accuracy:1e-5)
+    }
     func testSparseFitRejectsInsufficientFlatInvertedAndInconsistentEvidence() {
         XCTAssertNil(ReconstructBulbDepth.fit(Array(observations().prefix(7))))
         XCTAssertNil(ReconstructBulbDepth.fit(observations().map { .init(disparity:0.5,cameraDepthM:$0.cameraDepthM) }))
