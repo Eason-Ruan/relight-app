@@ -1,3 +1,4 @@
+import {instantiateLivePlan} from '../../integration/LivePlanService';
 import {photoLightsFromSnapshot,photoLightsToSnapshot} from '../../integration/PhotoLighting';
 /** Real HTTP, disk SQLite and files. Apple UI/token exchange is the only injected test double. */
 import {afterEach,describe,expect,it,vi} from 'vitest';
@@ -454,4 +455,40 @@ it('keeps the newest library snapshots bounded for automatic cloud saves',async(
  }
  expect(await a.auth.client().listLibrary()).toHaveLength(20);
  await expect(a.auth.client().readLibrary(oldest)).rejects.toMatchObject({code:'NOT_FOUND'});
+});
+
+it('syncs portable cylinder templates, multiple applications and offcanvas aim targets, and restores a library with camera plans and both cylinder revisions',async()=>{
+  const h=await setup(),a=await h.device('cylinder-alice'),{p,revision}=await a.project(),store=a.auth.store;
+  const cylinderTemplate={version:2 as const,compensationVersion:1 as const,sourceSpace:'imageUV' as const,diameter:.4,height:.8,ambientExposure:.4,
+    lights:[{lightId:'key',kind:'point' as const,enabled:true,color:{colorMode:'rgb' as const,colorInputRGB:[1,1,1] as const},intensityScale:1,offset:{x:1,y:0,z:1},orientationQuat:[0,0,0,1] as const,sourceFalloff:.5}]};
+  const template=await store.presets.saveFromCylinderTemplate(cylinderTemplate,{name:'Cylinder'});
+  const legacy=await store.presets.importRevision({...presetFixture(),schemaVersion:2,lightIntents:[],cylinderTemplate},{name:'Legacy Cylinder'});
+  const camera=await store.presets.importRevision({...presetFixture(),schemaVersion:2,lightIntents:presetFixture().lightIntents.map(light=>({
+    ...light,kind:'point' as const,enabled:true,cameraPositionM:{x:0,y:0,z:-1},cameraOrientationQuat:[0,0,0,1] as const,ambientExposure:.5,
+  }))},{name:'Camera Plan'});
+  expect(template.schemaVersion).toBe(3);
+  const snapshot={...photoLightsToSnapshot([{id:'left',kind:'point',u:-2,v:3,zPreview:1,intensity:1,rgb:[1,1,1],aimTarget:{x:0,y:1,z:0}},{id:'right',kind:'point',u:2,v:-1,zPreview:1,intensity:1,rgb:[1,1,1]}]),
+    templatePlacements:[{presetRevisionId:template.presetRevisionId,cylinder:{space:'imageUV' as const,center:{x:0,y:0,z:0},diameter:.4,height:.8,yaw:0},lightIds:['left'],sourceLightIds:['key']},{presetRevisionId:template.presetRevisionId,cylinder:{space:'imageUV' as const,center:{x:1,y:0,z:0},diameter:.8,height:1.6,yaw:1},lightIds:['right'],sourceLightIds:['key']}]};
+  const head=await store.projects.commitRevision(p.projectId,revision,snapshot);
+  await a.services().synchronize(store.workspace.workspaceId);
+  const remote=await a.auth.client().getProject(p.projectId);
+  expect(remote.document.presets[0].cylinderTemplate).toEqual(cylinderTemplate);
+  expect(remote.document.revisions.find(r=>r.revisionId===head)).toMatchObject({lights:snapshot.lights,templatePlacements:snapshot.templatePlacements});
+  const b=await h.device('cylinder-alice');await b.services().pull(p.projectId);
+  expect((await b.auth.store.projects.getRevision(head)).templatePlacements).toEqual(snapshot.templatePlacements);
+  expect((await b.auth.store.projects.prepareRestore(p.projectId,head)).snapshot.lights).toEqual(snapshot.lights);
+  const receipt=await a.auth.client().backupLibrary(await store.library.snapshot());
+  const fresh=await h.device('cylinder-alice');
+  const backup=await fresh.auth.client().readLibrary(receipt.backupId);
+  const library=fresh.auth.store.library;
+  expect(await library.mergeCloudBackup(receipt.backupId,backup,true)).toMatchObject({imported:3});
+  expect(await library.mergeCloudBackup(receipt.backupId,backup,true)).toMatchObject({alreadyImported:true});
+  const restored=fresh.auth.store.presets;
+  expect(await restored.getRevision(template.presetRevisionId)).toMatchObject({schemaVersion:3,cylinderTemplate});
+  expect(await restored.getRevision(legacy.presetRevisionId)).toMatchObject({schemaVersion:2,cylinderTemplate});
+  const restoredCamera=await restored.getRevision(camera.presetRevisionId);
+  expect(restoredCamera).toEqual(camera);
+  expect(instantiateLivePlan(restoredCamera,{positionM:{x:0,y:0,z:0},orientationQuat:[0,0,0,1]},()=> 'new-light').lights).toHaveLength(1);
+  const publication=await a.auth.client().publish('Cylinder',template);
+  expect(publication).toBeDefined();
 });

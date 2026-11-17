@@ -1,3 +1,4 @@
+import type {TemplatePlacement} from '../../core/models/cylinderTemplate';
 import {migrateLightingSnapshot} from '../../core/models/migration';
 import type {SceneReferenceDTO} from '../../core/models/lighting';
 import type {LightCapabilitiesDTO} from '../../features/translation/models/contracts';
@@ -33,13 +34,13 @@ export class ProjectEditorSession implements ProjectEditorPort {
     });
     this.selectedRevisionId=undefined;this.mapId=plan.map.mapId;this.savedRevision=version;
     const source=(await this.store.projects.getRevision(version)).sourcePresetRevisionId;
-    return {projectId:this.projectId,projectName:p.name,headRevisionId:p.headRevisionId,revisionId:version,sourcePresetRevisionId:source,mapId:plan.map.mapId,lights,ambientExposure:plan.snapshot.ambientExposure??0.50,referenceImageUri:info.preview?.uri};
+    return {projectId:this.projectId,projectName:p.name,headRevisionId:p.headRevisionId,revisionId:version,sourcePresetRevisionId:source,mapId:plan.map.mapId,lights,ambientExposure:plan.snapshot.ambientExposure??0.50,referenceImageUri:info.preview?.uri,templatePlacements:plan.snapshot.templatePlacements};
   }
-  async save(capture:CapturedSnapshot,expectedDraftSeq:number,expectedStateRevision:number,sourcePresetRevisionId?:string){
+  async save(capture:CapturedSnapshot,expectedDraftSeq:number,expectedStateRevision:number,sourcePresetRevisionId?:string,templatePlacements?:readonly TemplatePlacement[]){
     if(capture.sourceAssetId!==undefined){
       const project=await this.store.projects.get(this.projectId);
       const snapshot=adaptNativeSnapshot(capture,undefined,{workspaceId:this.store.workspace.workspaceId,projectId:this.projectId,sourceAssetId:project.sourceAssetId,expectedDraftSeq,expectedStateRevision});
-      const revision=await this.store.commitPrepared({projectId:this.projectId,expectedHead:this.head,snapshot,assets:[],sourcePresetRevisionId});
+      const revision=await this.store.commitPrepared({projectId:this.projectId,expectedHead:this.head,snapshot:{...snapshot,templatePlacements},assets:[],sourcePresetRevisionId});
       this.head=revision;this.savedRevision=revision;return revision;
     }
     if(!capture.mapId)throw new BusinessError('MAP_NOT_READY','AR capture requires a map.');
@@ -56,7 +57,7 @@ export class ProjectEditorSession implements ProjectEditorPort {
     const map={mapId:capture.mapId,projectId:this.projectId,worldMapAssetId:worldMap.metadata.assetId,
       ...(preview?{mapPreviewAssetId:preview.metadata.assetId}:{}),format:'arkit-world-map-v1',createdAt:capture.createdAt};
     const snapshot=adaptNativeSnapshot(capture,{map,worldMap,preview},{workspaceId,projectId:this.projectId,expectedDraftSeq,expectedStateRevision});
-    const revision=await this.store.commitPrepared({projectId:this.projectId,expectedHead:this.head,snapshot,
+    const revision=await this.store.commitPrepared({projectId:this.projectId,expectedHead:this.head,snapshot:{...snapshot,templatePlacements},
       assets:[worldMap,...(preview?[preview]:[])],map,sourcePresetRevisionId});
     this.head=revision;this.savedRevision=revision;this.mapId=capture.mapId;return revision;
   }

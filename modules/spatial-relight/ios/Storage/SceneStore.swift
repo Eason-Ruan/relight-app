@@ -92,7 +92,7 @@ actor SceneStore {
             var light = LightState(basePosition: SIMD3(s.basePositionM.x, s.basePositionM.y, s.basePositionM.z))
             light.id = saved.nativeId; light.lightId = s.lightId; light.space = s.space
             light.height = s.heightM; light.color = SIMD3(rgb[0], rgb[1], rgb[2]); light.intensity = s.intensityScale
-            light.kind = s.kind; light.enabled = s.enabled; light.orientationQuat = s.pose.orientationQuat
+            light.aimTarget = s.aimTarget; light.kind = s.kind; light.enabled = s.enabled; light.orientationQuat = s.pose.orientationQuat
             light.areaWidth = s.areaWidth; light.areaHeight = s.areaHeight; light.softness = s.softness; light.coneAngleDeg = s.coneAngleDeg
             light.colorMode = s.colorMode; light.colorTemperatureK = s.colorTemperatureK
             light.u = s.pose.u ?? 0.5; light.v = s.pose.v ?? 0.5; light.zPreview = s.pose.zPreview ?? 0.6
@@ -148,7 +148,7 @@ extension LightState {
         var snapshot = LightSnapshot(lightId: lightId, space: space, pose: pose, colorMode: colorMode,
             colorInputRGB: color, intensityScale: intensity, colorLinearRGB: color,
             basePositionM: PositionM(x: basePosition.x, y: basePosition.y, z: basePosition.z), heightM: height)
-        snapshot.kind = kind; snapshot.enabled = enabled; snapshot.areaWidth = areaWidth; snapshot.areaHeight = areaHeight
+        snapshot.aimTarget = aimTarget; snapshot.kind = kind; snapshot.enabled = enabled; snapshot.areaWidth = areaWidth; snapshot.areaHeight = areaHeight
         snapshot.softness = softness; snapshot.coneAngleDeg = coneAngleDeg; snapshot.colorTemperatureK = colorTemperatureK
         return snapshot
     }

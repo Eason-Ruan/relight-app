@@ -7,9 +7,9 @@ export async function cloudDocument(c:SqlConnection,p:ProjectRow,kind:'upsert'|'
   const revisions=(await c.all<RevisionRow>('SELECT * FROM lighting_revisions WHERE project_id=? ORDER BY rowid',[p.project_id])).map(revisionDTO);
   const maps=(await c.all<MapRow>('SELECT * FROM ar_maps WHERE project_id=?',[p.project_id])).map(mapDTO);
   const presets:PresetRevisionDTO[]=[];
-  for(const id of new Set(revisions.map(r=>r.sourcePresetRevisionId).filter((v):v is string=>!!v))){
-    const row=await c.get<{preset_revision_id:string;preset_id:string;schema_version:number;light_intents_json:string;created_at:string}>('SELECT * FROM preset_revisions WHERE preset_revision_id=? AND workspace_id=?',[id,p.workspace_id]);
-    if(row)presets.push({presetRevisionId:row.preset_revision_id,presetId:row.preset_id,schemaVersion:row.schema_version,createdAt:row.created_at,lightIntents:JSON.parse(row.light_intents_json)});
+  for(const id of new Set(revisions.flatMap(r=>[r.sourcePresetRevisionId,...(r.templatePlacements??[]).map(p=>p.presetRevisionId)]).filter((v):v is string=>!!v))){
+    const row=await c.get<{preset_revision_id:string;preset_id:string;schema_version:number;light_intents_json:string;cylinder_template_json:string|null;created_at:string}>('SELECT * FROM preset_revisions WHERE preset_revision_id=? AND workspace_id=?',[id,p.workspace_id]);
+    if(row)presets.push({presetRevisionId:row.preset_revision_id,presetId:row.preset_id,schemaVersion:row.schema_version,createdAt:row.created_at,lightIntents:JSON.parse(row.light_intents_json),...(row.cylinder_template_json?{cylinderTemplate:JSON.parse(row.cylinder_template_json)}:{})});
   }
   const ids=new Set([p.source_asset_id,...maps.flatMap(m=>[m.worldMapAssetId,m.mapPreviewAssetId])].filter((v):v is string=>!!v));
   const assets=[];

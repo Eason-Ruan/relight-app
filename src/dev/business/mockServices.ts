@@ -79,6 +79,7 @@ export function createMockBusinessServices(options: MockBusinessOptions): MockBu
   const assets = new Map<string, PreparedAssetDTO>();
   const presets = new Map<string, PresetDTO>();
   const presetRevisions = new Map<string, PresetRevisionDTO>();
+  const removedPresetRoots = new Map<string,PresetDTO>();
   const listeners = new Map<string, Set<(value: ProjectDTO | null) => void>>();
   const translation = options.translation ?? missingReferenceTranslationStub;
   let sequence = 0;
@@ -109,8 +110,10 @@ export function createMockBusinessServices(options: MockBusinessOptions): MockBu
   function presetRevision(revisionId: string): PresetRevisionDTO {
     validateId(revisionId, 'presetRevisionId');
     const found = presetRevisions.get(revisionId);
-    if (!found || !presets.has(found.presetId)) throw new BusinessError('NOT_FOUND', 'Personal preset revision not found.');
-    scope(presets.get(found.presetId)!.workspaceId); return found;
+    if (!found) throw new BusinessError('NOT_FOUND', 'Personal preset revision not found.');
+    const root=presets.get(found.presetId)??removedPresetRoots.get(found.presetId);
+    if(!root)throw new BusinessError('NOT_FOUND','Personal preset revision not found.');
+    scope(root.workspaceId); return found;
   }
   function notify(projectId: string): void {
     for (const listener of [...(listeners.get(projectId) ?? [])]) {
@@ -120,7 +123,7 @@ export function createMockBusinessServices(options: MockBusinessOptions): MockBu
   }
   function snapshotFor(row: LightingRevisionDTO): LightingSnapshotDTO {
     const map = row.mapId ? maps.get(row.mapId) : undefined;
-    return { schemaVersion: row.schemaVersion, lights: copy(row.lights), ambientExposure:row.ambientExposure ?? 0.5, ...(map ? {
+    return { schemaVersion: row.schemaVersion, lights: copy(row.lights), ambientExposure:row.ambientExposure ?? 0.5,templatePlacements:row.templatePlacements, ...(map ? {
       mapId: map.mapId, mapAssetRefs: { worldMapAssetId: map.worldMapAssetId,
         ...(map.mapPreviewAssetId ? { mapPreviewAssetId: map.mapPreviewAssetId } : {}) },
     } : {}) };
@@ -249,6 +252,7 @@ export function createMockBusinessServices(options: MockBusinessOptions): MockBu
         const timestamp = now(), revisionId = id('revision');
         const saved: LightingRevisionDTO = {
           revisionId, projectId, schemaVersion: snapshot.schemaVersion, lights: copy(snapshot.lights), createdAt: timestamp,
+          ...(snapshot.templatePlacements?{templatePlacements:copy(snapshot.templatePlacements)}:{}),
           ...(snapshot.ambientExposure !== undefined ? {ambientExposure:snapshot.ambientExposure} : {}),
           ...(expectedHead ? { parentRevisionId: expectedHead } : {}), ...(snapshot.mapId ? { mapId: snapshot.mapId } : {}),
           ...(sourcePresetRevisionId ? { sourcePresetRevisionId } : {}),
@@ -292,7 +296,19 @@ export function createMockBusinessServices(options: MockBusinessOptions): MockBu
         presets.set(presetId,{...p,headPresetRevisionId:version.presetRevisionId});return copy(version);
       },
       async rename(presetId,name){validateName(name);const p=await services.presets.get(presetId);const updated={...p,name};presets.set(presetId,updated);return copy(updated);},
-      async remove(presetId){await services.presets.get(presetId);presets.delete(presetId);},
+      async remove(presetId){const root=await services.presets.get(presetId);removedPresetRoots.set(presetId,root);presets.delete(presetId);},
+      async saveFromCylinderTemplate(payload,options={}){
+        const input={schemaVersion:3,lightIntents:[],cylinderTemplate:copy(payload)};
+        const candidate:PresetRevisionDTO={presetId:'temporary',presetRevisionId:'temporary-revision',createdAt:now(),...input};
+        validatePresetRevision(candidate);
+        requireInput((options.presetId===undefined)===(options.expectedHead===undefined),'preset.options');
+        if(options.presetId){
+          const revision=await services.presets.commitRevision(options.presetId,options.expectedHead!,input);
+          if(options.name!==undefined)await services.presets.rename(options.presetId,options.name);
+          return revision;
+        }
+        return importPreset(candidate,options.name??'布光模板');
+      },
       async saveFromLightingRevision(revisionId, reference) {
         const r = revision(revisionId);
         if (reference !== null) {

@@ -39,6 +39,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
     private let selectableLayer = CAShapeLayer()
     private let planesLayer = CAShapeLayer()
     private let patchLayer = CAShapeLayer()
+    private var cylinderLayer: CAShapeLayer?
     private var lampMarkers: [String: CAShapeLayer] = [:]
     @MainActor private weak var attachedView: MTKView?
     private let lifecycleLock = NSLock()
@@ -142,6 +143,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         (view.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         lampMarkers.values.forEach { $0.removeFromSuperlayer() }
         lampMarkers.removeAll()
+        cylinderLayer?.removeFromSuperlayer();cylinderLayer=nil
         for (layer, color) in [(planesLayer, UIColor.systemCyan), (selectableLayer, UIColor.systemGreen), (patchLayer, UIColor.systemYellow)] {
             layer.fillColor = color.withAlphaComponent(layer === selectableLayer ? 0.32 : 0.13).cgColor
             layer.strokeColor = color.cgColor
@@ -159,6 +161,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         view.isPaused = true
         lampMarkers.values.forEach { $0.removeFromSuperlayer() }
         lampMarkers.removeAll()
+        cylinderLayer?.removeFromSuperlayer();cylinderLayer=nil
         for layer in [planesLayer, selectableLayer, patchLayer] { layer.removeFromSuperlayer() }
         attachedView = nil
         lifecycleLock.lock()
@@ -232,7 +235,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         guard attachedView === view, let generation = workGeneration() else { return }
         if let reconstructDraw {
             reconstructDraw(view)
-            var state = exchange.read()
+            var state = exchange.read().renderingState
             if let frame = state.shownFrame {
                 if let light = state.gestureLight, let index = state.lights.firstIndex(where: { $0.lightId == light.lightId }) { state.lights[index] = light }
                 updateLampMarkers(view: view, frame: frame, state: state)
@@ -242,7 +245,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         let now = ProcessInfo.processInfo.systemUptime
         let interval = previousDisplayTime.map { (now - $0) * 1_000 } ?? 0
         previousDisplayTime = now
-        let state = exchange.read()
+        let state = exchange.read().renderingState
         guard let frame = state.frame else {
             clearCalibration(); lampMarkers.values.forEach { $0.isHidden = true }
             return
@@ -551,7 +554,17 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
                                 SIMD3(Float(affine.tx), Float(affine.ty), 1)))
     }
 
+    @MainActor private func updateCylinderOverlay(view:MTKView,frame:FramePacket,state:RenderState) {
+        guard let cylinder=state.templateCylinder,let projection=cylinder.projection(frame:frame,viewport:view.bounds.size) else {
+            cylinderLayer?.isHidden=true;return
+        }
+        let layer:CAShapeLayer
+        if let existing=cylinderLayer {layer=existing}
+        else {layer=CAShapeLayer();layer.fillColor=UIColor.systemCyan.withAlphaComponent(0.08).cgColor;layer.strokeColor=UIColor.systemCyan.cgColor;layer.lineWidth=2;layer.lineDashPattern=[5,3];view.layer.addSublayer(layer);cylinderLayer=layer}
+        layer.frame=view.bounds;layer.path=projection.path;layer.isHidden=false
+    }
     @MainActor private func updateLampMarkers(view: MTKView, frame: FramePacket, state: RenderState) {
+        updateCylinderOverlay(view:view,frame:frame,state:state)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }

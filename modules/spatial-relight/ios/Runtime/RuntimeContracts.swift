@@ -123,11 +123,15 @@ struct LightDraft: Codable, Equatable, Sendable {
     var areaHeight: Float = 0.4
     var softness: Float = 0.5
     var coneAngleDeg: Float = 45
+    var aimTarget: PositionM? = nil
 
     func validate() throws {
         guard !lightId.isEmpty, lightId.count <= 128 else { throw RelightError(code: "INVALID_LIGHT", message: "A stable lightId is required.") }
         guard ["point","area","spot"].contains(kind), ["arWorld","imageUV"].contains(space) else {
             throw RelightError(code: "UNSUPPORTED_LIGHT", message: "Supported lights are point, area and spot in arWorld or imageUV.")
+        }
+        if let target = aimTarget, ![target.x,target.y,target.z].allSatisfy(\.isFinite) {
+            throw RelightError(code:"INVALID_AIM",message:"Aim target must contain finite x/y/z coordinates.")
         }
         let q = pose.orientationQuat
         guard q.count == 4, q.allSatisfy(\.isFinite), abs(q.reduce(0) { $0 + $1*$1 } - 1) <= 0.01 else {
@@ -139,8 +143,8 @@ struct LightDraft: Codable, Equatable, Sendable {
             }
         } else {
             guard pose.positionM == nil, let u = pose.u, let v = pose.v, let z = pose.zPreview,
-                  u.isFinite, v.isFinite, PhotoLightDepth.contains(z), (0...1).contains(u), (0...1).contains(v) else {
-                throw RelightError(code: "INVALID_LIGHT", message: "imageUV lights require u/v in 0...1 and signed zPreview in -0.66...2.")
+                  u.isFinite, v.isFinite, PhotoLightDepth.contains(z) else {
+                throw RelightError(code: "INVALID_LIGHT", message: "imageUV lights require finite u/v and signed zPreview in -0.66...2.")
             }
         }
         if colorMode == "rgb" {
@@ -242,6 +246,7 @@ struct LightSnapshot: Codable, Equatable, Sendable {
     var areaHeight: Float = 0.4
     var softness: Float = 0.5
     var coneAngleDeg: Float = 45
+    var aimTarget: PositionM? = nil
     var colorTemperatureK: Float? = nil
 
     var dictionary: [String: Any] {
@@ -253,6 +258,7 @@ struct LightSnapshot: Codable, Equatable, Sendable {
             "kind": kind,"enabled": enabled,
             "colorMode": colorMode,"intensityScale": intensityScale,
             "colorLinearRGB": colorLinearRGB,"colorTransformVersion": colorTransformVersion]
+        if let aimTarget { value["aimTarget"] = aimTarget.dictionary }
         if kind == "area" { value["areaWidth"] = areaWidth; value["areaHeight"] = areaHeight; value["softness"] = softness }
         else if kind == "spot" { value["coneAngleDeg"] = coneAngleDeg; value["softness"] = softness }
         if colorMode == "temperature" { value["colorTemperatureK"] = colorTemperatureK }
@@ -274,7 +280,7 @@ extension LightPose {
     }
 }
 extension LightDraft {
-    enum CodingKeys: String, CodingKey { case lightId,space,pose,colorMode,colorInputRGB,colorTemperatureK,intensityScale,kind,enabled,areaWidth,areaHeight,softness,coneAngleDeg }
+    enum CodingKeys: String, CodingKey { case lightId,space,pose,colorMode,colorInputRGB,colorTemperatureK,intensityScale,kind,enabled,areaWidth,areaHeight,softness,coneAngleDeg,aimTarget }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self), space = try c.decode(String.self,forKey:.space)
         self.init(lightId: try c.decode(String.self,forKey:.lightId), space: space,
@@ -285,11 +291,12 @@ extension LightDraft {
             areaWidth: try c.decodeIfPresent(Float.self,forKey:.areaWidth) ?? (space == "imageUV" ? 0.3 : 0.6),
             areaHeight: try c.decodeIfPresent(Float.self,forKey:.areaHeight) ?? (space == "imageUV" ? 0.2 : 0.4),
             softness: try c.decodeIfPresent(Float.self,forKey:.softness) ?? 0.5,
-            coneAngleDeg: try c.decodeIfPresent(Float.self,forKey:.coneAngleDeg) ?? 45)
+            coneAngleDeg: try c.decodeIfPresent(Float.self,forKey:.coneAngleDeg) ?? 45,
+            aimTarget: try c.decodeIfPresent(PositionM.self,forKey:.aimTarget))
     }
 }
 extension LightSnapshot {
-    enum CodingKeys: String, CodingKey { case lightId,space,pose,colorMode,colorInputRGB,colorTemperatureK,intensityScale,colorLinearRGB,colorTransformVersion,basePositionM,heightM,kind,enabled,areaWidth,areaHeight,softness,coneAngleDeg }
+    enum CodingKeys: String, CodingKey { case lightId,space,pose,colorMode,colorInputRGB,colorTemperatureK,intensityScale,colorLinearRGB,colorTransformVersion,basePositionM,heightM,kind,enabled,areaWidth,areaHeight,softness,coneAngleDeg,aimTarget }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self), space = try c.decodeIfPresent(String.self,forKey:.space) ?? "arWorld"
         let rgb = try c.decodeIfPresent([Float].self,forKey:.colorInputRGB) ?? c.decode([Float].self,forKey:.colorLinearRGB)
@@ -303,6 +310,7 @@ extension LightSnapshot {
             areaWidth: try c.decodeIfPresent(Float.self,forKey:.areaWidth) ?? (space == "imageUV" ? 0.3 : 0.6),
             areaHeight: try c.decodeIfPresent(Float.self,forKey:.areaHeight) ?? (space == "imageUV" ? 0.2 : 0.4),
             softness: try c.decodeIfPresent(Float.self,forKey:.softness) ?? 0.5, coneAngleDeg: try c.decodeIfPresent(Float.self,forKey:.coneAngleDeg) ?? 45,
+            aimTarget: try c.decodeIfPresent(PositionM.self,forKey:.aimTarget),
             colorTemperatureK: try c.decodeIfPresent(Float.self,forKey:.colorTemperatureK))
     }
 }

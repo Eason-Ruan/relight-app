@@ -2,6 +2,7 @@
 export {localServices} from '../infrastructure/expo/localServices';
 export type {LocalStore} from '../infrastructure/storage/LocalStore';
 export {ProjectBridge} from './ProjectBridge';
+export {isLiveCameraPlan} from '../features/preset/models/contracts';
 export {LivePlanService,instantiateLivePlan} from './LivePlanService';
 export {EditorView} from '../features/editor/EditorView';
 export {EditorViewModel} from '../features/editor/EditorViewModel';
@@ -24,3 +25,9 @@ export {exportPhoto,shareExport,type PhotoExportRequest,type PhotoExportResult} 
 export {loadSavedExportPlan,photoExportRequest,lightingExportJSON,type SavedExportPlan} from './PhotoExportPlan';
 
 export type {LightKind,LightDraft} from '../../modules/spatial-relight';
+export {captureCylinderTemplate,resolveCylinderTemplate} from '../features/translation/cylinderTemplate';
+export type {CylinderReference,CylinderTemplatePayload,TemplatePlacement} from '../core/models/cylinderTemplate';
+export {photoLightsFromDrafts} from '../features/photo/photoNativeDrafts';
+
+export {photoNativeDrafts} from '../features/photo/photoNativeDrafts';
+export {pruneTemplatePlacements} from '../features/editor/templatePlacements';

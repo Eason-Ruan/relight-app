@@ -47,7 +47,7 @@ final class ReconstructSession {
         metal = try ReconstructMetal(device: device, resourceBundle: resources)
         bridge.drawMetadata = { [weak self] frame in MainActor.assumeIsolated {
             guard let self else { return [:] }
-            return ReconstructProjection.draw(frame: frame, state: exchange.read(), viewport: self.view?.bounds.size ?? .zero)
+            return ReconstructProjection.draw(frame: frame, state: exchange.read().renderingState, viewport: self.view?.bounds.size ?? .zero)
         } }
         bridge.onAcquirePresentation = { [weak self] generation, done in
             Task { @MainActor in
@@ -178,7 +178,7 @@ final class ReconstructSession {
             else { bridge.offer(frame: frame) }
         }
         if pipeline != "typegpu" || bridge.nativePrerollAllowed {
-            let state = exchange.read()
+            let state = exchange.read().renderingState
             _ = metal.draw(in: view, state: state, timing: timing, showBulbs: state.drawsBulbBodies, viewport: view.bounds.size)
         }
     }

@@ -1,7 +1,8 @@
+import {CylinderTemplateWorkbench, type CylinderTemplateOwner} from './CylinderTemplateWorkbench';
 import {PreviewControls} from './PreviewControls';
 import {Ionicons} from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
-import {EditorViewModel, SpatialRelightView, LivePlanService, instantiateLivePlan, lightAngles, lightQuaternion, type LightKind, type LightingRevisionDTO, type LocalStore} from '@relight/mobile';
+import {EditorViewModel, SpatialRelightView, LivePlanService, instantiateLivePlan, isLiveCameraPlan, lightAngles, lightQuaternion, type LightKind, type LightingRevisionDTO, type LocalStore, type TemplatePlacement} from '@relight/mobile';
 import * as Crypto from 'expo-crypto';
 import {Image} from 'expo-image';
 import {File} from 'expo-file-system';
@@ -26,6 +27,12 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
   const insets = useSafeAreaInsets();
   const { t } = useLocale();
   const [panel, setPanel] = useState<Panel>(null);
+  const [templateInteractive,setTemplateInteractive]=useState(false);
+  const [templateMode,setTemplateMode] = useState<'save'|'library'|null>(null);
+  const [reopenTemplate,setReopenTemplate] = useState<TemplatePlacement|null>(null);
+  const templateOwner:CylinderTemplateOwner = {settle:viewModel.captureTemplateDraft,setCylinder:viewModel.setTemplateCylinder,initializeCylinder:viewModel.initializeTemplateCylinder,faceCamera:viewModel.faceTemplateCylinderCamera,setTool:viewModel.setTemplateTool,flushCylinder:viewModel.flushTemplateCylinder,preview:viewModel.previewTemplate,clear:viewModel.clearTemplatePreview,apply:viewModel.applyCylinderTemplate};
+  const [initialPresetId,setInitialPresetId] = useState<string>();
+
   const [fullscreen, setFullscreen] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [nameDraft, setName] = useState(t("我的实时灯光方案"));
@@ -60,6 +67,12 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
   const unsavedLights=state.drafts.length>0&&JSON.stringify([state.drafts,state.ambientExposure])!==savedPlanSignature.current;
   const limit = Math.min(8, state.capabilities?.maxLights ?? 8);
   const editable = session?.lifecycle === 'running' && !state.busy && !state.restorationPending && !transitionBusy && !applyingPlan && !saveBusy;
+  const openTemplates = useCallback((mode:'save'|'library', placement:TemplatePlacement|null=null, presetId?:string) => {
+    if(recordingRef.current||captureInFlight.current||saveInFlight.current)return;
+    setReopenTemplate(placement);setInitialPresetId(presetId);setPanel(null);setTemplateMode(mode);
+    setComparing(false);viewModel.setPreviewMode('relight');
+  },[viewModel]);
+  function closeTemplates(){setTemplateMode(null);setReopenTemplate(null);setInitialPresetId(undefined);}
   const readyToSave = !!session && session.lifecycle==='running' && session.tracking==='normal' && state.drafts.length>0 && !state.restorationPending && !state.busy && !transitionBusy && !applyingPlan && !saveBusy;
   const angles = light ? lightAngles(light.pose.orientationQuat, rollHint?.id === light.lightId ? rollHint.value : 0) : null;
   const base = session?.lights.find(item => item.lightId === light?.lightId)?.basePositionM;
@@ -125,7 +138,12 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
 
   async function requestTransition(intent:LiveEditorIntent, choice?:LiveEditorChoice) {
     if(recordingRef.current){setCaptureNotice(t("请先停止录像，再离开工作台。"));return;}
-    if (transitionInFlight.current || state.busy || applyingPlan || saveBusy) return;
+    if (transitionInFlight.current || state.busy || applyingPlan || saveBusy || captureInFlight.current) return;
+    if(templateMode){
+      try{await viewModel.clearTemplatePreview();closeTemplates();}
+      catch(cause){setError(cause instanceof Error?cause.message:t("取消模板失败"));}
+      return;
+    }
     transitionInFlight.current = true; setTransitionBusy(true); setError(''); setComparing(false);
     try {
       const result = await runLiveEditorTransition({
@@ -167,7 +185,7 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
     finally {saveInFlight.current=false;setSaveBusy(false);}
   }
   async function performCameraSwitch(saveFirst:boolean){
-    if(recordingRef.current||captureInFlight.current)return;
+    if(recordingRef.current||captureInFlight.current||templateMode)return;
     if(saveFirst&&unsavedLights&&!(await save()))return;
     setError('');
     try{
@@ -177,7 +195,7 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
     }catch(cause){setError(cause instanceof Error?cause.message:t("切换摄像头失败，请重试。"));}
   }
   function requestCameraSwitch(){
-    if(recordingRef.current||captureInFlight.current)return;
+    if(recordingRef.current||captureInFlight.current||templateMode)return;
     if(session?.cameraFacing!=='front'&&!state.capabilities?.supportsFrontCamera){setCaptureNotice(t("此设备不支持前置相机空间追踪。"));return;}
     if(state.drafts.length){setPanel('switchCamera');return;}
     void performCameraSwitch(false);
@@ -185,13 +203,13 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
   async function loadPlans(){
     setPlansBusy(true);setError('');
     try{const page=await localStore.presets.listMine(localStore.workspace.workspaceId,undefined,100);
-      const plans=await Promise.all(page.presets.map(async p=>{const r=await localStore.presets.getRevision(p.headPresetRevisionId);return r.schemaVersion===2?{id:p.presetId,name:p.name,lights:r.lightIntents.length}:null;}));
+      const plans=await Promise.all(page.presets.map(async p=>{const r=await localStore.presets.getRevision(p.headPresetRevisionId);return isLiveCameraPlan(r)?{id:p.presetId,name:p.name,lights:r.lightIntents.length}:null;}));
       setAvailablePlans(plans.filter((p):p is NonNullable<typeof p>=>p!==null));
     }catch(cause){setError(cause instanceof Error?cause.message:t("方案读取失败"));}
     finally{setPlansBusy(false);}
   }
   const applyPlan=useCallback(async(planId:string)=>{
-    if(!editable)return;
+    if(!editable||recordingRef.current||captureInFlight.current||templateMode)return;
     setApplyingPlan(true);setError('');
     try{
       // 内置模板：直接按模板参数生成相对相机的灯位，不依赖用户保存过的方案。
@@ -199,7 +217,7 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
       const intents=builtin?templateIntents(builtin):null;
       if(builtin&&intents){
         const pose=await viewModel.getLiveCameraPose();
-        const plan=instantiateLivePlan({schemaVersion:2,lightIntents:intents} as never,pose,()=>Crypto.randomUUID());
+        const plan=instantiateLivePlan({schemaVersion:2,lightIntents:intents},pose,()=>Crypto.randomUUID());
         await viewModel.applyPortablePlan(plan.lights,plan.ambientExposure);
         viewModel.setInteractionMode('light');
         viewModel.setPreviewMode('lightReference');
@@ -207,6 +225,7 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
         setPanel(null);setCaptureNotice(t("已套用“{name}”。拖动灯位标记调整位置，切回模拟光效查看结果。", { name: builtin.name }));
         return;
       }const preset=await localStore.presets.get(planId);const revision=await localStore.presets.getRevision(preset.headPresetRevisionId);
+      if(revision.cylinderTemplate){openTemplates('library',null,preset.presetId);return;}
       const pose=await viewModel.getLiveCameraPose();const plan=instantiateLivePlan(revision,pose,()=>Crypto.randomUUID());
       await viewModel.applyPortablePlan(plan.lights,plan.ambientExposure);
       viewModel.setInteractionMode('light');
@@ -215,10 +234,10 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
       setPanel(null);setCaptureNotice(t("已套用“{name}”。拖动灯位标记调整位置，切回模拟光效查看结果。", { name: preset.name }));
     }catch(cause){setError(cause instanceof Error?cause.message:t("套用方案失败"));}
     finally{setApplyingPlan(false);}
-  },[editable,localStore,viewModel,t]);
-  useEffect(()=>{if(!templateId||autoAppliedTemplate.current===templateId||!active||!editable||session?.tracking!=='normal'||state.phase!=='ready')return;
+  },[editable,localStore,viewModel,openTemplates,t,templateMode]);
+  useEffect(()=>{if(!templateId||autoAppliedTemplate.current===templateId||!active||!editable||capturing||recording||templateMode||session?.tracking!=='normal'||state.phase!=='ready')return;
     autoAppliedTemplate.current=templateId;void applyPlan(templateId);
-  },[templateId,active,editable,session?.tracking,state.phase,applyPlan]);
+  },[templateId,active,editable,capturing,recording,templateMode,session?.tracking,state.phase,applyPlan]);
   function closePanel() {if (transitionInFlight.current) return; setPendingIntent(null); setPanel(null); setError('');}
   function place(kind: LightKind) {viewModel.beginPlacement(kind); setPanel(null); viewModel.setPreviewMode('relight');}
   async function saveCapturedMedia(uri:string,kind:'photo'|'video') {
@@ -233,7 +252,7 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
     }catch(cause){setRetryMedia({uri,kind});setCaptureNotice(cause instanceof Error?cause.message:t("保存到相册失败，请重试。"));return false;}
   }
   async function takePhoto() {
-    if(captureInFlight.current||recordingRef.current||!editable)return;
+    if(captureInFlight.current||recordingRef.current||!editable||templateMode)return;
     captureInFlight.current=true;setCapturing(true);setCaptureNotice('');setError('');
     try {
       await viewModel.flushDrafts();
@@ -244,7 +263,7 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
     finally{captureInFlight.current=false;setCapturing(false);}
   }
   async function beginVideo() {
-    if(captureInFlight.current||recordingRef.current||!editable)return;
+    if(captureInFlight.current||recordingRef.current||!editable||templateMode)return;
     captureInFlight.current=true;setCapturing(true);setCaptureNotice('');setError('');
     try {
       const permission=await MediaLibrary.requestPermissionsAsync(true);
@@ -263,7 +282,7 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
     finally{captureInFlight.current=false;setCapturing(false);}
   }
   useEffect(()=>{finishVideoRef.current=finishVideo;});
-  const captureReady=editable&&session?.tracking==='normal'&&!panel&&active&&state.phase!=='error';
+  const captureReady=editable&&!templateMode&&session?.tracking==='normal'&&!panel&&active&&state.phase!=='error';
   const recordingTime=`${Math.floor(recordSeconds/60).toString().padStart(2,'0')}:${(recordSeconds%60).toString().padStart(2,'0')}`;
   const displayedName = nameDraft.trim() || t("未命名方案");
   const previewMode = comparing && active ? 'camera' : state.renderMode;
@@ -293,7 +312,7 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
 
   return <View style={{flex:1, backgroundColor:paper, paddingTop:fullscreen ? 0 : insets.top}}>
     <Stack.Screen options={{headerShown:false, gestureEnabled:false}} />
-    {!fullscreen ? <>
+    {!fullscreen && !templateMode ? <>
       <View style={styles.header}>
         <Pressable accessibilityLabel={t("返回")} onPress={() => {void requestTransition({kind:'back'});}} style={styles.iconButton}><WorkbenchIcon name="back" /></Pressable>
         <View style={{flex:1}}><Text style={styles.title}>{t("实时布光")}</Text><Text numberOfLines={1} style={styles.subtitle}>{session?.cameraFacing==='front'?t("前置"):t("后置")}{t("相机 · 拍摄存相册 · 灯位存方案")}</Text></View>
@@ -303,11 +322,11 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
     </> : null}
     <View style={{flex:1, marginHorizontal:fullscreen ? 0 : 16, borderRadius:fullscreen ? 0 : 24, overflow:'hidden', backgroundColor:'#252C26'}}>
       {session ? <SpatialRelightView testID="live-relight-preview" sessionId={session.sessionId} renderMode={previewMode} relightLook="classic"
-        interactionMode={editable && !comparing && previewMode !== 'camera' && !panel ? state.placement || !state.drafts.length ? 'place' : state.interactionMode : 'none'}
+        interactionMode={templateMode ? templateInteractive?'template':'none' : editable && !comparing && previewMode !== 'camera' && !panel ? state.placement || !state.drafts.length ? 'place' : state.interactionMode : 'none'}
         activeLightId={state.placement?.lightId ?? state.selectedLightId} placementKind={state.placement?.kind ?? (!state.drafts.length ? 'point' : undefined)}
         onSelectLight={event => {viewModel.selectLight(event.nativeEvent.lightId); viewModel.setInteractionMode('light');}} onAimComplete={() => viewModel.setInteractionMode('light')}
         onPreviewReady={event => viewModel.previewReady(event.nativeEvent.sessionId, event.nativeEvent.viewportRevision)} onViewError={event => viewModel.viewError(event.nativeEvent)} style={StyleSheet.absoluteFill} /> : <View style={{flex:1, alignItems:'center', justifyContent:'center'}}><ActivityIndicator color={lime} /></View>}
-      <PreviewControls fullscreen={fullscreen}>
+      {!templateMode?<PreviewControls fullscreen={fullscreen}>
         {status ? <View pointerEvents="none" style={{position:'absolute', left:16, right:62, top:16}}><Text style={styles.previewStatus}>{status}</Text></View> : null}
         <View style={{position:'absolute', right:12, top:12, gap:10}}>
           <Pressable hitSlop={3} accessibilityRole="button" accessibilityLabel={fullscreen ? t("退出全屏") : t("全屏预览")} onPress={() => setFullscreen(value => !value)} style={styles.rail}><WorkbenchIcon name="fullscreen" /></Pressable>
@@ -325,9 +344,9 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
         </View>
         {captureNotice ? <View style={{position:'absolute',bottom:160,left:12,right:12,backgroundColor:'#202A24D9',padding:12,borderRadius:13}}><Text accessibilityRole="alert" style={{color:'#FFF',fontSize:12}}>{captureNotice}</Text>{retryMedia?<Pressable accessibilityRole="button" onPress={()=>{void saveCapturedMedia(retryMedia.uri,retryMedia.kind);}}><Text style={{color:lime,fontSize:12,marginTop:7,fontWeight:'700'}}>{t("重新存入相册")}</Text></Pressable>:null}</View>:null}
         {state.error || error ? <View style={{position:'absolute', bottom:160, left:12, right:12, backgroundColor:'#FBECE7', padding:12, borderRadius:13}}><Text accessibilityRole="alert" style={{color:'#A34534', fontSize:12}}>{state.error || error}</Text>{state.phase === 'error' ? <Pressable onPress={() => {void viewModel.restoreLatest();}}><Text style={{color:ink, fontSize:12, marginTop:8}}>{t("重试打开相机")}</Text></Pressable> : null}</View> : null}
-      </PreviewControls>
+      </PreviewControls>:null}
     </View>
-    {!fullscreen ? <>
+    {!fullscreen && !templateMode ? <>
       <Pressable accessibilityRole="button" accessibilityLabel={t("灯光管理")} onPress={() => setPanel('manage')} style={{paddingHorizontal:22, paddingTop:17, flexDirection:'row', alignItems:'center'}}>
         <Text style={{fontSize:15, fontWeight:'700', color:ink, flex:1}}>{t("当前布光")} <Text style={{fontSize:11, fontWeight:'400', color:muted}}>{t("{n} 盏灯 · {m} 盏开启", { n: state.drafts.length, m: enabledCount })}</Text></Text>
         <Text style={{color:muted, fontSize:12}}>{t("管理 ›")}</Text>
@@ -345,8 +364,12 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
       <View style={styles.sheetHeader}><Text style={{color:ink, fontWeight:'800', fontSize:20, flex:1}}>{sheetTitle[panel]}</Text><Pressable accessibilityLabel={t("关闭面板")} onPress={closePanel} style={styles.iconButton}><Ionicons name="close" size={20} color={ink} /></Pressable></View>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom:10}}>
         {panel === 'savePlan' || panel === 'exit' ? <Text style={styles.help}>{saveStatus()}</Text> : null}
-        {panel === 'add' ? <><Text style={styles.help}>{t("选好灯型后，轻点画面放在前方 1 米处。")}</Text>{(['point','area','spot'] as const).map(kind => <Action key={kind} title={`＋ ${t(labels[kind])}`} disabled={!editable || enabledCount >= limit} onPress={() => place(kind)} />)}{enabledCount >= limit ? <><Text style={styles.help}>{t("最多同时启用 {limit} 盏灯，请先关闭其他灯光。", { limit })}</Text><Action title={t("管理灯光")} secondary onPress={() => setPanel('manage')} /></> : null}</> : null}
+        {panel === 'add' ? <><Action title={t("套用主体布光模板")} secondary disabled={!editable||capturing||recording} onPress={()=>openTemplates('library')} /><Text style={styles.help}>{t("选好灯型后，轻点画面放在前方 1 米处。")}</Text>{(['point','area','spot'] as const).map(kind => <Action key={kind} title={`＋ ${t(labels[kind])}`} disabled={!editable || enabledCount >= limit} onPress={() => place(kind)} />)}{enabledCount >= limit ? <><Text style={styles.help}>{t("最多同时启用 {limit} 盏灯，请先关闭其他灯光。", { limit })}</Text><Action title={t("管理灯光")} secondary onPress={() => setPanel('manage')} /></> : null}</> : null}
         {panel === 'manage' ? <>{state.drafts.length ? state.drafts.map((item,index) => <View key={item.lightId} style={{flexDirection:'row', alignItems:'center', gap:8, paddingVertical:9}}><LightIcon kind={item.kind ?? 'point'} /><Pressable style={{flex:1}} onPress={() => {viewModel.selectLight(item.lightId); setPanel('adjust');}}><Text style={styles.small}>{t(labels[item.kind ?? 'point'])} {index + 1}{item.lightId === state.selectedLightId ? t(" · 已选中") : ''}</Text></Pressable><Switch accessibilityLabel={t("启用灯光 {n}", { n: index + 1 })} disabled={!editable || (item.enabled === false && enabledCount >= limit)} value={item.enabled !== false} onValueChange={() => viewModel.toggleLight(item.lightId)} trackColor={{true:lime}} /><Pressable accessibilityLabel={t("删除灯光 {n}", { n: index + 1 })} disabled={!editable} onPress={() => viewModel.deleteLight(item.lightId)} style={{padding:10}}><Ionicons name="trash-outline" color="#A35338" size={19} /></Pressable></View>) : <Text style={styles.help}>{t("还没有灯光，轻点画面即可放置第一盏灯。")}</Text>}<Action title={t("添加灯光")} disabled={!editable || enabledCount >= limit} onPress={() => setPanel('add')} /></> : null}
+        {panel === 'manage' ? <>
+          <Action title={t("存为主体布光模板")} disabled={!editable||capturing||recording||!state.drafts.length} onPress={()=>openTemplates('save')} />
+          {state.templatePlacements.map((placement,index)=><Action key={index} title={t("重新打开模板灯组 {n}",{n:index+1})} secondary disabled={!editable||capturing||recording} onPress={()=>openTemplates('library',placement)}/>)}
+        </>:null}
         {panel === 'environment' ? <><Text style={styles.help}>{t("控制画面原有光线的亮度，不添加灯光也可以调整。")}</Text><Control label={t("环境亮度")} value={state.ambientExposure} min={0} max={1.2} unit="" disabled={!editable} onChange={viewModel.setAmbientExposure} onComplete={viewModel.completeAmbientExposure} /><Action title={t("恢复默认")} secondary onPress={viewModel.resetAmbientExposure} disabled={!editable} /></> : null}
         {panel === 'adjust' && light ? <>
           <View style={{flexDirection:'row', gap:8}}><Action title={t("移动灯光")} disabled={!editable} onPress={() => {viewModel.setInteractionMode('light'); closePanel();}} />{light.kind === 'area' || light.kind === 'spot' ? <Action title={t("点选照向位置")} disabled={!editable} secondary onPress={() => {viewModel.setInteractionMode('aim'); closePanel();}} /> : null}</View>
@@ -369,6 +392,7 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
       </ScrollView>
     </View></View> : null}
     {((state.busy || transitionBusy || saveBusy || applyingPlan) && session?.lifecycle === 'running') ? <View style={[styles.overlay,{alignItems:'center',justifyContent:'center'}]}><ActivityIndicator color={lime} /><Text style={{color:'#FFF',padding:12}}>{applyingPlan?t("正在套用方案…"):transitionBusy?t("正在整理当前布光…"):t("正在保存方案…")}</Text></View> : null}
+    {templateMode ? <CylinderTemplateWorkbench mode={templateMode} store={localStore} owner={templateOwner} space="arWorld" cylinder={session?.templateCylinder??reopenTemplate?.cylinder} initialPlacement={reopenTemplate??undefined} initialPresetId={initialPresetId} onInteractionEnabledChange={setTemplateInteractive} maxLights={limit} onClose={closeTemplates}/> : null}
   </View>;
 }
 

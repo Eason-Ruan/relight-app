@@ -183,6 +183,21 @@ final class ReconstructLightingTests: XCTestCase {
             XCTAssertGreaterThan(reference.x - unlit.x, 0.08)
         }
     }
+    func testOffCanvasPhotoLightContributesToCleanExportPixels() throws {
+        let gpu = try GPU()
+        var draw = Draw()
+        draw.effects.w = 1  // Product photo coordinates, as used by the export pass.
+        draw.depthMapping.w = 0
+        draw.showBulbs = 0
+        var light = Lamp()
+        // For a square image the right edge is x = 0.5. Place the emitter at u = 1.12.
+        light.position = SIMD4(0.62, 0, 0.42, 0)
+        light.sample0 = light.position
+        let unlit = try gpu.pixel(disparity: 0.5, lamps: [], draw: draw)
+        let lit = try gpu.pixel(disparity: 0.5, lamps: [light], draw: draw)
+        XCTAssertGreaterThan(lit.x - unlit.x, 0.015)
+    }
+
     func testMetricShadowUsesOnlyGeometryBetweenReceiverAndEmitterAlongItsProjectedRay() throws {
         let gpu = try GPU()
         var lamp = Lamp(); lamp.position.x = 0.15; lamp.sample0.x = 0.15

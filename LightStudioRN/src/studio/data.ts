@@ -51,6 +51,7 @@ export type LightingTemplate = {
   /** 套用模板时写入项目的真实灯光。 */
   lights?: TemplateLight[];
   isPersonal?: boolean;
+  kind?: 'cylinder';
   updatedAt?: string;
 };
 

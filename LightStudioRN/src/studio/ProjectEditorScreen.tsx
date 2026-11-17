@@ -35,6 +35,6 @@ export function ProjectEditorScreen({id,revisionId,fresh = false,templateId}:{id
   },[localStore,id]);
   if(loading||(!error&&openedId!==id))return <View style={{flex:1,justifyContent:'center',backgroundColor:colors.paper}}><LightLoading label="正在打开布光项目…" /></View>;
   if(error)return <Text accessibilityRole="alert" style={{padding:24,color:colors.danger}}>{error}</Text>;
-  if(uri&&sourceAssetId&&localStore)return <PhotoEditorScreen key={id+':'+(revisionId??'head')} id={id} uri={uri} sourceAssetId={sourceAssetId} localStore={localStore} revisionId={revisionId}/>;
+  if(uri&&sourceAssetId&&localStore)return <PhotoEditorScreen key={id+':'+(revisionId??'head')} id={id} uri={uri} sourceAssetId={sourceAssetId} localStore={localStore} revisionId={revisionId} templateId={templateId}/>;
   return editor&&localStore?<LiveEditorScreen id={id} viewModel={editor} active={focused} localStore={localStore} history={history} fresh={fresh} templateId={templateId}/>:null;
 }

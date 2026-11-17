@@ -1,6 +1,6 @@
 import type {LightDraft, Quaternion, Vec3} from '../../modules/spatial-relight/src/types';
 import type {LightIntentDTO} from '../core/models/lighting';
-import type {PresetRevisionDTO} from '../features/preset/models/contracts';
+import {isLiveCameraPlan,type PresetRevisionInputDTO,type PresetRevisionDTO} from '../features/preset/models/contracts';
 import type {LocalStore} from '../infrastructure/storage/LocalStore';
 
 export interface LiveCameraPose {positionM:Vec3;orientationQuat:Quaternion}
@@ -34,8 +34,8 @@ export function livePlanIntents(lights:readonly LightDraft[],pose:LiveCameraPose
     };
   });
 }
-export function instantiateLivePlan(revision:PresetRevisionDTO,pose:LiveCameraPose,id:()=>string):{lights:LightDraft[];ambientExposure:number}{
-  if(revision.schemaVersion!==2||!revision.lightIntents.length)throw new Error('这个方案不能用于实时相机。');
+export function instantiateLivePlan(revision:PresetRevisionInputDTO,pose:LiveCameraPose,id:()=>string):{lights:LightDraft[];ambientExposure:number}{
+  if(!isLiveCameraPlan(revision))throw new Error('这个方案不能用于实时相机。');
   return {ambientExposure:revision.lightIntents[0].ambientExposure??.5,
     lights:revision.lightIntents.map(intent=>{
       if(!intent.cameraPositionM||!intent.cameraOrientationQuat)throw new Error('方案缺少空间灯位。');

@@ -58,9 +58,10 @@ export default function SourceScreen() {
   async function enter() {
     if (!choice || busy) return;
     setBusy(true);
+    const cylinderId = templateId && store.getTemplate(templateId)?.kind==='cylinder' ? templateId : undefined;
     const id = await store.importPhoto(choice.uri, choice.mimeType, templateId);
     setBusy(false);
-    if (id) router.replace({ pathname: '/editor/[id]', params: { id } });
+    if (id) router.replace({ pathname: '/editor/[id]', params: cylinderId ? { id, templateId:cylinderId } : { id } });
   }
 
   const directPickerOpened = useRef(false);

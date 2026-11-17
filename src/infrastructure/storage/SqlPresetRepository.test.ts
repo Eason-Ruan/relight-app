@@ -102,7 +102,8 @@ describe('durable personal template versions',()=>{
     const saved=await h.store.projects.commitRevision(p.projectId,revision,imageSnapshotFixture(),imported.presetRevisionId);
     await h.store.presets.rename(imported.presetId,'Renamed');await h.store.presets.remove(imported.presetId);
     expect((await h.store.presets.listMine(h.store.workspace.workspaceId)).presets).toHaveLength(0);
-    await expect(h.store.presets.getRevision(imported.presetRevisionId)).rejects.toMatchObject({code:'NOT_FOUND'});
+    expect(await h.store.presets.getRevision(imported.presetRevisionId)).toEqual(imported);
+    await expect(h.store.presets.get(imported.presetId)).rejects.toMatchObject({code:'NOT_FOUND'});
     expect((await h.store.projects.getRevision(saved)).sourcePresetRevisionId).toBe(imported.presetRevisionId);
     expect(h.raw.prepare('SELECT count(*) n FROM preset_revisions WHERE preset_revision_id=?').get(imported.presetRevisionId)!.n).toBe(1);
   });
@@ -121,5 +122,67 @@ describe('delivered preset import document',()=>{
     const version=await h.store.presets.importRevision(document);
     expect(version.lightIntents).toEqual(document.lightIntents);
     expect(version.presetRevisionId).not.toBe(document.presetRevisionId);
+  });
+});
+
+describe('cylinder template revisions',()=>{
+  const payload=()=>({version:2 as const,compensationVersion:1 as const,sourceSpace:'imageUV' as const,diameter:.4,height:.8,ambientExposure:.35,
+    lights:[{lightId:'key',kind:'spot' as const,enabled:true,color:{colorMode:'rgb' as const,colorInputRGB:[1,.5,.2] as const},intensityScale:1,offset:{x:1,y:2,z:3},orientationQuat:[0,0,0,1] as const,aimOffset:{x:0,y:0,z:0},softness:.4,coneAngleDeg:40,sourceFalloff:.5}]});
+  it('captures without saving a project/map and persists portable data across immutable updates and reopen',async()=>{
+    const h=await setup(),capture=payload(),first=await h.store.presets.saveFromCylinderTemplate(capture,{name:'Cylinder'});
+    capture.lights[0].offset.x=99;
+    expect(first.schemaVersion).toBe(3);expect(first.lightIntents).toEqual([]);
+    const updated=await h.store.presets.saveFromCylinderTemplate({...payload(),ambientExposure:.7},{presetId:first.presetId,expectedHead:first.presetRevisionId});
+    await expect(h.store.presets.saveFromCylinderTemplate(payload(),{presetId:first.presetId,expectedHead:first.presetRevisionId})).rejects.toMatchObject({code:'HEAD_CONFLICT'});
+    const store=await h.reopen();expect((await store.presets.getRevision(first.presetRevisionId)).cylinderTemplate).toEqual(payload());
+    expect((await store.presets.getRevision(updated.presetRevisionId)).cylinderTemplate?.ambientExposure).toBe(.7);
+    expect((await store.projects.list(store.workspace.workspaceId)).projects).toEqual([]);
+  });
+  it('round trips v2 personal library backup and preserves legacy groups with >8 enabled lights',async()=>{
+    const h=await setup(),first=await h.store.presets.saveFromCylinderTemplate(payload());
+    const backup=await h.store.library.snapshot();
+    backup.photoGroups.push({id:'legacy-group',name:'Legacy',createdAt:'2026-01-01T00:00:00.000Z',lights:Array.from({length:10},(_,i)=>({id:'legacy-'+i,kind:'point',u:.5,v:.5,zPreview:1,intensity:1,rgb:[1,1,1],enabled:true}))});
+    await h.store.library.restore('backup-test',backup);
+    const all=await h.store.presets.listMine(h.store.workspace.workspaceId);
+    expect(all.presets).toHaveLength(2);
+    const copy=await h.store.presets.getRevision(all.presets.find(p=>p.presetId!==first.presetId)!.headPresetRevisionId);
+    expect(copy.cylinderTemplate).toEqual(payload());
+    expect((await h.store.photoGroups.list())[0].lights.filter(l=>l.enabled)).toHaveLength(10);
+  });
+  it('retains multiple application cylinders and offcanvas targets in project restore, copy, and sync',async()=>{
+    const h=await setup(),{p,revision}=await h.source(),template=await h.store.presets.saveFromCylinderTemplate(payload());
+    const {photoLightsToSnapshot}=await import('../../integration/PhotoLighting');
+    const snapshot={...photoLightsToSnapshot([{id:'left',kind:'point',u:-3,v:2,zPreview:1,intensity:1,rgb:[1,1,1],aimTarget:{x:3,y:-2,z:1}},{id:'right',kind:'point',u:2,v:-3,zPreview:1,intensity:1,rgb:[1,1,1]}]),
+      templatePlacements:[{presetRevisionId:template.presetRevisionId,cylinder:{space:'imageUV' as const,center:{x:0,y:0,z:0},diameter:.4,height:.8,yaw:0},lightIds:['left'],sourceLightIds:['key']},{presetRevisionId:template.presetRevisionId,cylinder:{space:'imageUV' as const,center:{x:1,y:1,z:0},diameter:.5,height:1,yaw:1},lightIds:['right'],sourceLightIds:['key']}]};
+    await expect(h.store.projects.commitRevision(p.projectId,revision,{...snapshot,templatePlacements:[{...snapshot.templatePlacements[0],sourceLightIds:[]}]})).rejects.toMatchObject({code:'INVALID_INPUT'});
+    const saved=await h.store.projects.commitRevision(p.projectId,revision,snapshot);
+    expect((await h.store.projects.getRevision(saved)).templatePlacements).toEqual(snapshot.templatePlacements);
+    expect((await h.store.projects.prepareRestore(p.projectId,saved)).snapshot.lights).toEqual(snapshot.lights);
+    expect((await h.store.projects.prepareRestore(p.projectId,saved)).snapshot.templatePlacements).toEqual(snapshot.templatePlacements);
+    const duplicate=await h.store.duplicateImageProject(p.projectId),duplicateProject=await h.store.projects.get(duplicate);
+    expect((await h.store.projects.getRevision(duplicateProject.headRevisionId!)).templatePlacements).toEqual(snapshot.templatePlacements);
+    await h.store.projects.updateMetadata(p.projectId,{syncMode:'cloud'});
+    const wire=JSON.parse(h.raw.prepare('SELECT payload_json FROM sync_operations WHERE project_id=? ORDER BY outbox_seq DESC LIMIT 1').get(p.projectId)!.payload_json as string);
+    expect(wire.revisions.find((r:{revisionId:string})=>r.revisionId===saved).templatePlacements).toEqual(snapshot.templatePlacements);
+    expect(wire.presets[0].cylinderTemplate).toEqual(payload());
+  });
+  it('resolves a placed immutable version after library deletion and database reopen without reopening the library root',async()=>{
+    const h=await setup(),{p,revision}=await h.source(),template=await h.store.presets.saveFromCylinderTemplate(payload());
+    const placement={presetRevisionId:template.presetRevisionId,cylinder:{space:'imageUV' as const,center:{x:0,y:0,z:0},diameter:.4,height:.8,yaw:0},lightIds:['image-light-1'],sourceLightIds:['key']};
+    const snapshot=imageSnapshotFixture();placement.lightIds=[snapshot.lights[0].lightId];
+    const saved=await h.store.projects.commitRevision(p.projectId,revision,{...snapshot,templatePlacements:[placement]});
+    await h.store.presets.remove(template.presetId);
+    const reopened=await h.reopen(),placed=(await reopened.projects.getRevision(saved)).templatePlacements![0];
+    expect(await reopened.presets.getRevision(placed.presetRevisionId)).toEqual(template);
+    expect((await reopened.presets.listMine(reopened.workspace.workspaceId)).presets).toEqual([]);
+    await expect(reopened.presets.get(template.presetId)).rejects.toMatchObject({code:'NOT_FOUND'});
+    await expect(reopened.presets.commitRevision(template.presetId,template.presetRevisionId,{schemaVersion:2,lightIntents:[],cylinderTemplate:payload()})).rejects.toMatchObject({code:'NOT_FOUND'});
+  });
+  it('rejects malformed/private v2 payload fields before any database mutation',async()=>{
+    const h=await setup();
+    await expect(h.store.presets.saveFromCylinderTemplate({...payload(),mapId:'private'} as never)).rejects.toMatchObject({code:'INVALID_INPUT'});
+    await expect(h.store.presets.saveFromCylinderTemplate({...payload(),compensationVersion:9} as never)).rejects.toMatchObject({code:'INVALID_INPUT'});
+    await expect(h.store.presets.saveFromCylinderTemplate({...payload(),lights:[{...payload().lights[0],sourceFalloff:NaN}]})).rejects.toMatchObject({code:'INVALID_INPUT'});
+    expect((await h.store.presets.listMine(h.store.workspace.workspaceId)).presets).toEqual([]);
   });
 });

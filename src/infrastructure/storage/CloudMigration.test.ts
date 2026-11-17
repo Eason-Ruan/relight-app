@@ -5,10 +5,31 @@ import {tmpdir} from 'node:os';
 import schema1 from './schema-v1.json';
 import {nodeDatabase,NodeFiles,nodeId} from './testing';
 import {LocalStore} from './LocalStore';
-import {migrate} from './migrations';
+import {migrate,migrations} from './migrations';
+import {presetFixture} from '../../dev/business/fixtures';
 const cleanup:(()=>Promise<void>)[]=[];
 afterEach(async()=>{for(const f of cleanup.splice(0).reverse())await f();});
-describe('migration 1 to 2 and durable outbox',()=>{
+describe('local storage migrations and durable outbox',()=>{
+  it('opens a version 5 database without rewriting existing camera plans',async()=>{
+    const root=mkdtempSync(join(process.env.TEMP??tmpdir(),'relight-camera-upgrade-')),c=nodeDatabase(join(root,'db.sqlite'));
+    cleanup.push(async()=>{await c.db.close();rmSync(root,{recursive:true,force:true});});
+    await migrate(c.db,migrations.slice(0,5));
+    const camera={...presetFixture(),schemaVersion:2,lightIntents:presetFixture().lightIntents.map(light=>({
+      ...light,kind:'point' as const,enabled:true,cameraPositionM:{x:0,y:0,z:-1},
+      cameraOrientationQuat:[0,0,0,1] as const,ambientExposure:.75,
+    }))};
+    const now=camera.createdAt;
+    c.raw.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run('guest',null,'Guest',now);
+    c.raw.prepare('INSERT INTO presets(preset_id,workspace_id,name,head_preset_revision_id,created_at,updated_at) VALUES(?,?,?,?,?,?)')
+      .run(camera.presetId,'guest','Camera plan',null,now,now);
+    c.raw.prepare('INSERT INTO preset_revisions(preset_revision_id,workspace_id,preset_id,schema_version,light_intents_json,created_at) VALUES(?,?,?,?,?,?)')
+      .run(camera.presetRevisionId,'guest',camera.presetId,2,JSON.stringify(camera.lightIntents),now);
+    c.raw.prepare('UPDATE presets SET head_preset_revision_id=? WHERE preset_id=?').run(camera.presetRevisionId,camera.presetId);
+    const store=await LocalStore.open({db:c.db,files:new NodeFiles(join(root,'files')),id:nodeId});
+    expect(c.raw.prepare('PRAGMA user_version').get()!.user_version).toBe(6);
+    expect(await store.presets.getRevision(camera.presetRevisionId)).toEqual(camera);
+    expect((await store.library.snapshot()).presets[0].headPresetRevisionId).toBe(camera.presetRevisionId);
+  });
   it('upgrades old guest projects, templates and unsent queues without clearing data',async()=>{
     const root=mkdtempSync(join(process.env.TEMP??tmpdir(),'relight-upgrade-')),c=nodeDatabase(join(root,'db.sqlite'));
     cleanup.push(async()=>{await c.db.close();rmSync(root,{recursive:true,force:true});});
@@ -18,14 +39,14 @@ describe('migration 1 to 2 and durable outbox',()=>{
     c.raw.prepare('INSERT INTO projects(project_id,workspace_id,name,sync_mode,created_at,updated_at) VALUES(?,?,?,?,?,?)').run('project','guest','Old','cloud',now,now);
     c.raw.prepare('INSERT INTO sync_operations(op_id,workspace_id,project_id,kind,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run('old-op','guest','project','upsert','pending',now,now);
     const store=await LocalStore.open({db:c.db,files:new NodeFiles(join(root,'files')),id:nodeId});
-    expect(c.raw.prepare('PRAGMA user_version').get()!.user_version).toBe(5);
+    expect(c.raw.prepare('PRAGMA user_version').get()!.user_version).toBe(6);
     expect((await store.projects.get('project')).name).toBe('Old');
     const pending=await store.syncQueue.claim();expect(pending?.operation.opId).toBe('old-op');
     expect(pending?.request.document.project.name).toBe('Old');
     expect(()=>c.raw.prepare("UPDATE sync_operations SET payload_json='{}' WHERE op_id='old-op'").run()).toThrow(/IMMUTABLE/);
     expect(()=>c.raw.prepare("UPDATE sync_operations SET request_json='{}' WHERE op_id='old-op'").run()).toThrow(/IMMUTABLE/);
-    await expect(migrate(c.db,[{version:1,sql:''},{version:2,sql:''},{version:3,sql:''},{version:4,sql:''},{version:5,sql:''},{version:6,sql:'CREATE TABLE partial(id);INVALID SQL;'}])).rejects.toThrow();
-    expect(c.raw.prepare('PRAGMA user_version').get()!.user_version).toBe(5);
+    await expect(migrate(c.db,[{version:1,sql:''},{version:2,sql:''},{version:3,sql:''},{version:4,sql:''},{version:5,sql:''},{version:6,sql:''},{version:7,sql:'CREATE TABLE partial(id);INVALID SQL;'}])).rejects.toThrow();
+    expect(c.raw.prepare('PRAGMA user_version').get()!.user_version).toBe(6);
     expect(c.raw.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='partial'").get()!.n).toBe(0);
   });
   it('does not let a second worker claim an active lease or bypass a failed predecessor',async()=>{

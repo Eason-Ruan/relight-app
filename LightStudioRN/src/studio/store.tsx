@@ -6,7 +6,7 @@ import * as Crypto from 'expo-crypto';
 import * as Device from 'expo-device';
 import {ImageManipulator,SaveFormat} from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
-import {ProjectBridge,PhotoPlanService,photoLightsToSnapshot,type LocalStore} from '@relight/mobile';
+import {ProjectBridge,PhotoPlanService,isLiveCameraPlan,photoLightsToSnapshot,type LocalStore} from '@relight/mobile';
 import {createApplicationServices,accountCloudServices,type AuthSessionDTO,type AccountService,type AccountProfile} from '@relight/cloud';
 import {templates,type LightingProject,type LightingTemplate,type MediaSource} from './data';
 import {pullCloudProjects} from './cloud-download';
@@ -226,7 +226,8 @@ export function StudioProvider({children}:{children:React.ReactNode}){
           const savedFavorites=await scope.library.favorites();
           const spatialPlans:LightingTemplate[]=await Promise.all(page.presets.map(async p=>{
             const revision=await scope.presets.getRevision(p.headPresetRevisionId);
-            const portable=revision.schemaVersion===2;
+            if(revision.cylinderTemplate)return {id:p.presetId,name:p.name,category:'主体布光',tags:['布光模板'],summary:'围绕主体在照片或实时相机中还原灯位',guide:'摆放、缩放并旋转主体圆柱，再预览灯光',lightCount:revision.cylinderTemplate.lights.length,style:'soft',isPersonal:true,kind:'cylinder',updatedAt:revision.createdAt};
+            const portable=isLiveCameraPlan(revision);
             return {id:p.presetId,name:p.name,category:portable?'实时布光':'个人',tags:[portable?'实时灯光方案':'空间模板'],summary:portable?'在新的相机画面复用灯位和参数':'已保存的空间模板',guide:portable?'以当前相机位置还原灯位，可在新场景继续调整':'应用需要场景参考和转换算法',lightCount:revision.lightIntents.length,style:'soft',isPersonal:true,updatedAt:revision.createdAt};
           }));
           const photoPlans:LightingTemplate[]=groups.map(g=>({id:g.id,name:g.name,category:'图片布局',tags:['个人图片灯光组'],summary:'按图片相对坐标复用灯位和参数',guide:'选择图片后可继续调整；当前不生成重打光成片',lightCount:g.lights.length,style:'soft',isPersonal:true,updatedAt:g.createdAt}));
@@ -450,7 +451,7 @@ export function StudioProvider({children}:{children:React.ReactNode}){
         const plan=await b.store.presets.get(templateId).catch(()=>null);
         if(!plan){await b.store.projects.remove(id);throw new Error('实时方案不存在，请重新选择。');}
         const revision=await b.store.presets.getRevision(plan.headPresetRevisionId);
-        if(revision.schemaVersion!==2){await b.store.projects.remove(id);throw new Error('请选择实时灯光方案。');}
+        if(!revision.cylinderTemplate&&!isLiveCameraPlan(revision)){await b.store.projects.remove(id);throw new Error('请选择实时灯光方案。');}
       }
       if(current.current!==b.store)return null;
       setProjects(await supportedProjects(b));
@@ -464,11 +465,16 @@ export function StudioProvider({children}:{children:React.ReactNode}){
       if(!file.exists)throw new Error('所选图片暂时无法读取，请确认照片已下载到本机后重试。');
       if(file.size>64*1024*1024)throw new Error('图片超过 64 MB，请选择较小的图片。');
       const builtin=templateId?templateSnapshot(templateId):null;
-      if(templateId&&!builtin&&!(await b.store.photoGroups.list()).some(g=>g.id===templateId))throw new Error('该模板尚未提供可直接复用的图片参数，请选择个人图片灯光组。');
+      let cylinder=false;
+      if(templateId&&!builtin&&!(await b.store.photoGroups.list()).some(g=>g.id===templateId)){
+        const preset=await b.store.presets.get(templateId).catch(()=>null);
+        cylinder=!!preset&&(await b.store.presets.getRevision(preset.headPresetRevisionId)).cylinderTemplate!==undefined;
+        if(!cylinder)throw new Error('该模板尚未提供可直接复用的图片参数，请选择主体布光模板或个人图片灯光组。');
+      }
       const id=await b.importImage(uri,mimeType||file.type||'image/jpeg');
       if(builtin)try{await b.store.projects.commitRevision(id,null,builtin);}
       catch(error){await b.store.projects.remove(id);throw error;}
-      else if(templateId)try{await new PhotoPlanService(b.store).apply(id,templateId);}catch(error){await b.store.projects.remove(id);throw error;}
+      else if(templateId&&!cylinder)try{await new PhotoPlanService(b.store).apply(id,templateId);}catch(error){await b.store.projects.remove(id);throw error;}
       if(current.current!==b.store)return null;
       setProjects(await supportedProjects(b));
       return id;

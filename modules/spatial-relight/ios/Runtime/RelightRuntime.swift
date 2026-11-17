@@ -65,6 +65,8 @@ final class RelightRuntime {
     private var viewportRevision: UInt64 = 0
     private var viewport = CGSize.zero
     private var viewportOrientation: UIInterfaceOrientation = .unknown
+    private var templateCylinderPlaced = false
+    private var cylinderGesture: (cylinder: TemplateCylinder, uv: CGPoint, distance: Float, operation: String, projection: TemplateCylinder.Projection)?
     private var freeGesture: (id: String, distance: Float, uv: CGPoint, revision: UInt64)?
     private var mutationLocked = false
     private var mutationWaiters: [CheckedContinuation<Void, Never>] = []
@@ -261,6 +263,16 @@ final class RelightRuntime {
             "modelState": modelState, "tracking": sceneMode == "image" ? "notApplicable" : status.tracking, "mapping": sceneMode == "image" ? "notApplicable" : status.mapping,
             "calibrationSelected": renderState.selectedCalibration != nil, "geometryStatus": geometryStatus,
             "lights": lights, "ambientExposure": previewAmbientExposure, "showBulbs": renderState.showBulbs, "bulbDisplayMode": renderState.effectiveBulbDisplayMode.rawValue, "canSave": lifecycle == "running" && (sceneMode == "image" || status.canSave) && !closing]
+        value["templateTool"] = renderState.templateTool
+        value["templatePreviewActive"] = renderState.templateLights != nil
+        if let frame = renderState.shownFrame ?? renderState.frame {
+            value["imageWidth"] = frame.geometry.imageWidth; value["imageHeight"] = frame.geometry.imageHeight
+            if let cylinder = renderState.templateCylinder {
+                value["templateCylinder"] = cylinder.dictionary
+                value["templateCylinderProjection"] = cylinder.projection(frame:frame,viewport:viewport)?.dictionary
+                value["templateCameraYaw"] = sceneMode == "image" ? 0 : TemplateCylinder.cameraYaw(center:cylinder.center,frame:frame,fallback:renderState.templateCylinder?.yaw)
+            }
+        }
         value["successfulPredictionCount"] = engine?.successfulPredictionCount ?? 0
         if let milliseconds = engine?.lastSuccessfulInferenceMilliseconds { value["inferenceMilliseconds"] = milliseconds }
         if let valueMs = depthDiagnostics.firstReadyMilliseconds { value["firstDepthReadyMilliseconds"] = valueMs }
@@ -606,9 +618,10 @@ final class RelightRuntime {
               var light = state.lights.first(where: { $0.lightId == gesture.id }) else { cancelFreeGesture(); return }
         let uv = CGPoint(x:gesture.uv.x+translation.x,y:gesture.uv.y+translation.y)
         if sceneMode == "image" {
-            guard let imageUV = try? imagePoint(uv) else { return }
+            guard let imageUV = try? imagePoint(uv, allowOutside:true) else { return }
             light.u = Float(imageUV.x); light.v = Float(imageUV.y)
             light.zPreview = isProductPhoto ? PhotoLightDepth.pinched(start:gesture.distance,scale:Float(scale)) : max(0.2, min(2, gesture.distance / Float(scale)))
+            light.updateAimOrientation(imageSize:CGSize(width:frame.geometry.imageWidth,height:frame.geometry.imageHeight))
             exchange.update { $0.gestureLight = light }
             reconstruction?.redraw()
             return
@@ -658,6 +671,7 @@ final class RelightRuntime {
         let command = try validate(context)
         try versions.validate(command)
         try await endFreeGesture()
+        endCylinderGesture()
         try versions.validate(command)
         return currentState()
     }
@@ -680,6 +694,7 @@ final class RelightRuntime {
             let uv = try imagePoint(point)
             var light = existing ?? LightState(basePosition: .zero)
             light.lightId = proposedId; light.space = "imageUV"; light.u = Float(uv.x); light.v = Float(uv.y)
+            if let frame=imageFrame {light.updateAimOrientation(imageSize:CGSize(width:frame.geometry.imageWidth,height:frame.geometry.imageHeight))}
             if existing == nil { light.kind = kind; light.areaWidth = 0.3; light.areaHeight = 0.2 }
             var next = publishedLights
             if let index = next.firstIndex(where: { $0.lightId == proposedId }) { next[index] = light } else { next.append(light) }
@@ -728,6 +743,8 @@ final class RelightRuntime {
                 throw RelightError(code:"INVALID_AIM",message:"Choose a target away from the emitter.")
             }
             next[index].orientationQuat = orientation
+            let scale=ReconstructProjection.aspect(CGSize(width:frame.geometry.imageWidth,height:frame.geometry.imageHeight))
+            next[index].aimTarget = PositionM(x:(Float(uv.x)-0.5)*scale.x,y:(0.5-Float(uv.y))*scale.y,z:isProductPhoto ? targetZ:targetZ+1)
             exchange.update { $0.lights = next }
         } else {
             var surfaceTarget: SIMD3<Float>?
@@ -748,6 +765,140 @@ final class RelightRuntime {
         publishedLights = latest
         event("onLightChanged",source:source,requestId:command.requestId,documentChanged:changed)
         return currentState()
+    }
+    private func templateLight(_ draft: LightDraft) -> LightState {
+        var light = publishedLights.first(where:{$0.lightId == draft.lightId}) ?? LightState(basePosition:.zero)
+        light.lightId=draft.lightId;light.space=draft.space;light.kind=draft.kind;light.enabled=draft.enabled
+        if let p=draft.pose.positionM {light.setTemplateEmitter(p)}
+        if let u=draft.pose.u,let v=draft.pose.v,let z=draft.pose.zPreview {light.u=u;light.v=v;light.zPreview=z}
+        light.orientationQuat=draft.pose.orientationQuat;light.aimTarget=draft.aimTarget
+        light.areaWidth=draft.areaWidth;light.areaHeight=draft.areaHeight;light.softness=draft.softness;light.coneAngleDeg=draft.coneAngleDeg
+        light.colorMode=draft.colorMode;light.colorTemperatureK=draft.colorTemperatureK
+        let rgb=draft.linearRGB;light.color=SIMD3(rgb[0],rgb[1],rgb[2]);light.intensity=draft.intensityScale
+        return light
+    }
+    func setTemplatePreview(_ context:[String:Any],preview:[String:Any]) async throws -> [String:Any] {
+        let command=try validate(context)
+        guard let values=preview["lights"] as? [[String:Any]] else {throw RelightError(code:"INVALID_LIGHT",message:"Preview lights are required.")}
+        try LightDraft.validateBridgeFields(values)
+        let drafts=try JSONDecoder().decode([LightDraft].self,from:JSONSerialization.data(withJSONObject:values))
+        try LightDraft.validateCollection(drafts,space:sceneMode == "image" ? "imageUV":"arWorld")
+        let ambient=try SceneAppearance.parseAmbient(preview["ambientExposure"])
+        await acquireMutation();defer{releaseMutation()};try versions.validate(command)
+        let lights=drafts.map(templateLight)
+        exchange.update{$0.templateLights=lights;$0.templateAmbientExposure=ambient.map(Float.init)}
+        reconstruction?.redraw();event(source:"template",requestId:command.requestId)
+        return currentState()
+    }
+    func clearTemplatePreview(_ context:[String:Any]) async throws -> [String:Any] {
+        let command=try validate(context)
+        await acquireMutation();defer{releaseMutation()};try versions.validate(command)
+        cylinderGesture=nil;templateCylinderPlaced=false
+        exchange.update{$0.templateLights=nil;$0.templateAmbientExposure=nil;$0.templateCylinder=nil}
+        reconstruction?.redraw();event(source:"template",requestId:command.requestId)
+        return currentState()
+    }
+    var templateTool: String {exchange.read().templateTool}
+    func setTemplateTool(_ context:[String:Any],tool:String) throws -> [String:Any] {
+        let command=try validate(context)
+        guard ["place","scale","aim"].contains(tool) else {throw RelightError(code:"INVALID_TEMPLATE_TOOL",message:"Template tool must be place, scale or aim.")}
+        cylinderGesture=nil;exchange.update{$0.templateTool=tool}
+        event(source:"template",requestId:command.requestId);return currentState()
+    }
+    func setTemplateCylinder(_ context:[String:Any],value:[String:Any]?) throws -> [String:Any] {
+        let command=try validate(context)
+        let cylinder=try value.map{try JSONDecoder().decode(TemplateCylinder.self,from:JSONSerialization.data(withJSONObject:$0))}
+        try cylinder?.validate(space:sceneMode == "image" ? "imageUV":"arWorld")
+        if cylinder == nil {
+            templateCylinderPlaced = false
+        } else if value?["restoreOrientation"] as? Bool == true {
+            templateCylinderPlaced = true
+        } else if exchange.read().templateCylinder == nil {
+            templateCylinderPlaced = false
+        }
+        exchange.update{$0.templateCylinder=cylinder};reconstruction?.redraw()
+        event(source:"template",requestId:command.requestId);return currentState()
+    }
+    func placeTemplateCylinder(_ context:[String:Any],point:[String:Any],viewportRevision:UInt64,displayedFrame:FramePacket? = nil) async throws -> [String:Any] {
+        let command=try validate(context),point=try normalizedPoint(point,revision:viewportRevision)
+        let state=exchange.read(),epoch=versions.processingEpoch
+        guard let frame=displayedFrame ?? state.shownFrame ?? state.frame,frame.geometry.epoch == epoch else {throw RelightError(code:"TRACKING_NOT_READY",message:"Wait for the preview before placing a subject.")}
+        var cylinder=state.templateCylinder ?? TemplateCylinder(space:sceneMode == "image" ? "imageUV":"arWorld",center:PositionM(x:0,y:0,z:0),diameter:sceneMode == "image" ? 0.45:0.6,height:sceneMode == "image" ? 1:1.7,yaw:0)
+        if sceneMode == "image" {
+            let uv=try imagePoint(point),scale=ReconstructProjection.aspect(CGSize(width:frame.geometry.imageWidth,height:frame.geometry.imageHeight))
+            let z=await reconstruction?.metal.imageSurfaceZ(at:SIMD2(Float(uv.x),Float(uv.y)),epoch:epoch)
+            try ensureEpoch(epoch)
+            cylinder.center=PositionM(x:(Float(uv.x)-0.5)*scale.x,y:(0.5-Float(uv.y))*scale.y,z:z ?? -0.35)
+        } else {
+            guard frame.trackingNormal,status.tracking == "normal" else {
+                throw RelightError(code:"TRACKING_NOT_READY",message:"Wait for normal camera tracking before placing a subject.")
+            }
+            let depth=await frame.sampleDisplayedAxialDepth?(SIMD2(Float(point.x),Float(point.y)))
+            try ensureEpoch(epoch)
+            guard status.tracking == "normal" else {throw RelightError(code:"TRACKING_NOT_READY",message:"Wait for normal camera tracking before placing a subject.")}
+            cylinder=try cylinder.placedAR(at:point,frame:frame,axialDepth:depth,previousYaw:templateCylinderPlaced ? cylinder.yaw:nil)
+        }
+        try versions.validate(command);templateCylinderPlaced=true;exchange.update{$0.templateCylinder=cylinder};reconstruction?.redraw()
+        event(source:"template",requestId:command.requestId);return currentState()
+    }
+    func faceTemplateCylinderCamera(_ context:[String:Any]) throws -> [String:Any] {
+        let command=try validate(context),state=exchange.read()
+        guard var cylinder=state.templateCylinder,let frame=state.shownFrame ?? state.frame else {return currentState()}
+        cylinder.yaw=sceneMode == "image" ? 0:TemplateCylinder.cameraYaw(center:cylinder.center,frame:frame,fallback:state.templateCylinder?.yaw)
+        exchange.update{$0.templateCylinder=cylinder};reconstruction?.redraw();event(source:"template",requestId:command.requestId)
+        return currentState()
+    }
+    func beginCylinderGesture(at point: CGPoint? = nil) -> Bool {
+        let state=exchange.read()
+        guard let cylinder=state.templateCylinder,let frame=state.shownFrame ?? state.frame,
+              let projected=cylinder.projection(frame:frame,viewport:viewport) else{return false}
+        let p=SIMD3(cylinder.center.x,cylinder.center.y,cylinder.center.z)
+        var operation=state.templateTool == "aim" ? "yaw":state.templateTool == "scale" ? "scale":"move"
+        if let point {
+            func near(_ handle:CGPoint)->Bool{hypot(point.x-handle.x,point.y-handle.y)<24}
+            if state.templateTool == "scale" {
+                if near(projected.heightHandle){operation="height"}
+                else if near(projected.diameterHandle){operation="diameter"}
+            }
+            let nearHandle=near(projected.heightHandle) || near(projected.diameterHandle) || near(projected.yawHandle)
+            if !nearHandle && (abs(point.x-projected.center.x)>projected.width/2+24 || abs(point.y-projected.center.y)>projected.height/2+24) {return false}
+        }
+        cylinderGesture=(cylinder,CGPoint(x:projected.center.x/viewport.width,y:projected.center.y/viewport.height),simd_distance(p,ReconstructProjection.origin(frame)),operation,projected)
+        return true
+    }
+    func updateCylinderGesture(translation:CGPoint = .zero,scale:CGFloat = 1) {
+        guard let gesture=cylinderGesture,let frame=exchange.read().shownFrame ?? exchange.read().frame,scale.isFinite,scale>0 else{return}
+        var cylinder=gesture.cylinder
+        if gesture.operation == "yaw" {
+            cylinder.yaw += Float(translation.x)*2*Float.pi
+        } else if gesture.operation == "height" {
+            let height=max(0.02,min(20,cylinder.height*(1-Float(translation.y*viewport.height/max(20,gesture.projection.height)))))
+            cylinder=cylinder.resized(diameter:cylinder.diameter,height:height)
+        } else if gesture.operation == "diameter" {
+            let diameter=max(0.02,min(20,cylinder.diameter*(1+Float(translation.x*viewport.width/max(20,gesture.projection.width/2)))))
+            cylinder=cylinder.resized(diameter:diameter,height:cylinder.height)
+        } else if gesture.operation == "scale" {
+            let factor=Float(scale)*exp(Float(translation.x-translation.y)*2)
+            let diameter=max(0.02,min(20,cylinder.diameter*factor)),height=max(0.02,min(20,cylinder.height*factor))
+            cylinder=cylinder.resized(diameter:diameter,height:height)
+        } else {
+        let uv=CGPoint(x:gesture.uv.x+translation.x,y:gesture.uv.y+translation.y)
+        if sceneMode == "image" {
+            guard let imageUV=try? imagePoint(uv,allowOutside:true) else{return}
+            let dimensions=ReconstructProjection.aspect(CGSize(width:frame.geometry.imageWidth,height:frame.geometry.imageHeight))
+            cylinder.center.x=(Float(imageUV.x)-0.5)*dimensions.x;cylinder.center.y=(0.5-Float(imageUV.y))*dimensions.y
+            cylinder.center.z=PhotoLightDepth.pinched(start:cylinder.center.z,scale:Float(scale))
+        } else {
+            let p=ReconstructProjection.worldPoint(uv,distance:max(0.08,min(20,gesture.distance/Float(scale))),frame:frame)
+            cylinder.center=PositionM(x:p.x,y:p.y,z:p.z)
+        }
+        }
+        exchange.update{$0.templateCylinder=cylinder};reconstruction?.redraw();event(source:"template")
+    }
+    func endCylinderGesture(){cylinderGesture=nil}
+    func bringLightIntoView(_ context:[String:Any],lightId:String) async throws -> [String:Any] {
+        guard sceneMode == "image" else {throw RelightError(code:"UNSUPPORTED_MODE",message:"Return to view is available for photo lights.")}
+        return try await placeOrMoveLight(context,lightId:lightId,point:["x":0.5,"y":0.5],viewportRevision:viewportRevision)
     }
     /// Appearance changes are transient until applyDraft commits ambient with lights.
     func setSceneAppearance(_ context: [String: Any], appearance: [String:Any]) async throws -> [String:Any] {
@@ -782,27 +933,29 @@ final class RelightRuntime {
         for draft in drafts {
             var light: LightState
             if sceneMode == "ar" {
-                guard let placed = publishedLights.first(where: { $0.lightId == draft.lightId }), let p = draft.pose.positionM else {
+                guard let placed = exchange.read().templateLights?.first(where: { $0.lightId == draft.lightId }) ?? publishedLights.first(where: { $0.lightId == draft.lightId }), let p = draft.pose.positionM else {
                     throw RelightError(code:"LIGHT_NOT_PLACED",message:"Place each AR light before applying its draft.")
                 }
                 light = placed
-                let height=p.y-light.basePosition.y
-                guard (0...10).contains(height) else { throw RelightError(code:"INVALID_HEIGHT",message:"Light height must be 0...10 metres.") }
-                light.basePosition.x=p.x;light.basePosition.z=p.z;light.height=height
+                try light.applyDraftEmitter(p)
             } else {
                 light = publishedLights.first(where: { $0.lightId == draft.lightId }) ?? LightState(basePosition:.zero)
                 light.u=draft.pose.u!;light.v=draft.pose.v!;light.zPreview=draft.pose.zPreview!
             }
             light.lightId=draft.lightId;light.space=draft.space;light.kind=draft.kind;light.enabled=draft.enabled
-            light.orientationQuat=draft.pose.orientationQuat;light.areaWidth=draft.areaWidth;light.areaHeight=draft.areaHeight
+            light.aimTarget=draft.aimTarget;light.orientationQuat=draft.pose.orientationQuat;light.areaWidth=draft.areaWidth;light.areaHeight=draft.areaHeight
             light.softness=draft.softness;light.coneAngleDeg=draft.coneAngleDeg
             light.colorMode=draft.colorMode;light.colorTemperatureK=draft.colorTemperatureK
             let rgb=draft.linearRGB;light.color=SIMD3(rgb[0],rgb[1],rgb[2]);light.intensity=draft.intensityScale
+            let previous=publishedLights.first(where:{$0.lightId == draft.lightId})
+            light.reconcileAim(previous:previous,imageSize:imageFrame.map{CGSize(width:$0.geometry.imageWidth,height:$0.geometry.imageHeight)})
             next.append(light)
         }
         let epoch=versions.processingEpoch
         if sceneMode == "ar" { try await coordinator.applyLights(next,epoch:epoch,ambientExposure:ambient.map(Float.init));try ensureEpoch(epoch) }
         else { exchange.update { $0.lights=next; if let ambient { $0.ambientExposure=Float(ambient) } } }
+        templateCylinderPlaced=false
+        exchange.update { $0.templateLights=nil;$0.templateAmbientExposure=nil;$0.templateCylinder=nil }
         let latest=exchange.read().lights
         let ambientChanged = ambient.map { $0 != committedAmbientExposure } ?? false
         if let ambient { committedAmbientExposure = ambient; previewAmbientExposure = ambient }
@@ -812,8 +965,14 @@ final class RelightRuntime {
         event("onLightChanged",source:"command",requestId:command.requestId,documentChanged:changed)
         return ["status":"applied","state":currentState()]
     }
+    private func requireNoTemplatePreview() throws {
+        let state = exchange.read()
+        guard state.templateLights == nil, state.templateCylinder == nil else {
+            throw RelightError(code:"TEMPLATE_PREVIEW_ACTIVE",message:"请先应用或取消布光模板。")
+        }
+    }
     func captureRelitPhoto(_ context:[String:Any]) async throws -> [String:Any] {
-        _ = try validate(context);try requireRunning()
+        _ = try validate(context);try requireRunning();try requireNoTemplatePreview()
         guard sceneMode == "ar",let reconstruction else { throw RelightError(code:"LIVE_CAPTURE_UNAVAILABLE",message:"当前场景无法使用实时拍照。") }
         let epoch=versions.processingEpoch
         let photo=try await reconstruction.capturePhoto()
@@ -826,7 +985,7 @@ final class RelightRuntime {
         return try await coordinator.cameraPose(epoch:versions.processingEpoch)
     }
     func switchCamera(_ context:[String:Any],front:Bool,draftSeq:UInt64) async throws -> [String:Any] {
-        let command=try validate(context);try requireRunning()
+        let command=try validate(context);try requireRunning();try requireNoTemplatePreview()
         guard isProductAR else {throw RelightError(code:"CAMERA_SWITCH_UNAVAILABLE",message:"只有实时布光工作台支持翻转摄像头。")}
         guard !front || (ARFaceTrackingConfiguration.isSupported && ARFaceTrackingConfiguration.supportsWorldTracking) else {
             throw RelightError(code:"FRONT_CAMERA_UNAVAILABLE",message:"这台设备不支持前置相机的空间追踪。")
@@ -887,7 +1046,7 @@ final class RelightRuntime {
         return ["status":"applied","state":currentState()]
     }
     func startRelitVideo(_ context:[String:Any]) throws -> [String:Any] {
-        _ = try validate(context);try requireRunning()
+        _ = try validate(context);try requireRunning();try requireNoTemplatePreview()
         guard sceneMode == "ar",let reconstruction else { throw RelightError(code:"LIVE_CAPTURE_UNAVAILABLE",message:"当前场景无法使用实时录像。") }
         try reconstruction.startVideo()
         return ["recording":true]
@@ -902,6 +1061,7 @@ final class RelightRuntime {
         let command = try validate(context)
         await acquireMutation(); defer { releaseMutation() }
         try versions.validate(command); try requireRunning()
+        try requireNoTemplatePreview()
         guard expectedDraftSeq == versions.appliedDraftSeq, expectedDraftSeq == versions.latestDraftSeq,
               expectedStateRevision == versions.stateRevision else {
             throw RelightError(code: "STALE_CAPTURE", message: "Scene state or draft changed. Read the latest state before saving.")
@@ -1075,10 +1235,10 @@ final class RelightRuntime {
             if geometryStatus != "valid" { geometryStatus="valid";geometryMessage=nil;event("onGeometryState") }
         } else if exchange.read().depth == nil { engine.submit(frame) }
     }
-    private func imagePoint(_ point: CGPoint) throws -> CGPoint {
+    private func imagePoint(_ point: CGPoint, allowOutside: Bool = false) throws -> CGPoint {
         guard let frame=imageFrame else { throw RelightError(code:"SOURCE_UNAVAILABLE",message:"The image has not loaded.") }
         let uv=point.applying(frame.displayTransform.inverted())
-        guard (0...1).contains(uv.x),(0...1).contains(uv.y) else {
+        guard uv.x.isFinite,uv.y.isFinite,allowOutside || ((0...1).contains(uv.x) && (0...1).contains(uv.y)) else {
             throw RelightError(code:"OUTSIDE_IMAGE",message:"Tap inside the photo rather than its borders.")
         }
         return uv
