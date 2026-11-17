@@ -1,3 +1,4 @@
+import {PreviewControls} from './PreviewControls';
 import {Ionicons} from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
 import {EditorViewModel, SpatialRelightView, lightAngles, lightQuaternion, type LightKind, type LightingRevisionDTO, type LocalStore} from '@relight/mobile';
@@ -156,14 +157,16 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
         activeLightId={state.placement?.lightId ?? state.selectedLightId} placementKind={state.placement?.kind ?? (!state.drafts.length ? 'point' : undefined)}
         onSelectLight={event => {viewModel.selectLight(event.nativeEvent.lightId); viewModel.setInteractionMode('light');}} onAimComplete={() => viewModel.setInteractionMode('light')}
         onPreviewReady={event => viewModel.previewReady(event.nativeEvent.sessionId, event.nativeEvent.viewportRevision)} onViewError={event => viewModel.viewError(event.nativeEvent)} style={StyleSheet.absoluteFill} /> : <View style={{flex:1, alignItems:'center', justifyContent:'center'}}><ActivityIndicator color={lime} /></View>}
-      {status ? <View pointerEvents="none" style={{position:'absolute', left:16, right:62, top:16}}><Text style={styles.previewStatus}>{status}</Text></View> : null}
-      <View style={{position:'absolute', right:12, top:12, gap:10}}>
-        <Pressable accessibilityLabel={fullscreen ? '退出全屏' : '全屏预览'} onPress={() => setFullscreen(value => !value)} style={styles.rail}><WorkbenchIcon name="fullscreen" /></Pressable>
-        <Pressable accessibilityLabel="查看历史版本" onPress={() => setPanel('history')} style={styles.rail}><WorkbenchIcon name="folder" /></Pressable>
-        <Pressable accessibilityLabel={state.showBulbs ? '隐藏灯体' : '显示灯体'} disabled={!editable} onPress={() => {void viewModel.toggleBulbs();}} style={styles.rail}><WorkbenchIcon name="eye" /></Pressable>
-      </View>
-      {state.placement || state.interactionMode === 'aim' ? <Pressable onPress={() => {viewModel.cancelPlacement(); viewModel.setInteractionMode('light');}} style={{position:'absolute', bottom:18, alignSelf:'center', backgroundColor:paper, padding:12, borderRadius:24}}><Text style={styles.small}>取消{state.placement ? '放置' : '瞄准'}</Text></Pressable> : null}
-      {state.error || error ? <View style={{position:'absolute', bottom:12, left:12, right:12, backgroundColor:'#FBECE7', padding:12, borderRadius:13}}><Text accessibilityRole="alert" style={{color:'#A34534', fontSize:12}}>{state.error || error}</Text>{state.phase === 'error' ? <Pressable onPress={() => {void viewModel.restoreLatest();}}><Text style={{color:ink, fontSize:12, marginTop:8}}>重试打开相机</Text></Pressable> : null}</View> : null}
+      <PreviewControls fullscreen={fullscreen}>
+        {status ? <View pointerEvents="none" style={{position:'absolute', left:16, right:62, top:16}}><Text style={styles.previewStatus}>{status}</Text></View> : null}
+        <View style={{position:'absolute', right:12, top:12, gap:10}}>
+          <Pressable hitSlop={3} accessibilityRole="button" accessibilityLabel={fullscreen ? '退出全屏' : '全屏预览'} onPress={() => setFullscreen(value => !value)} style={styles.rail}><WorkbenchIcon name="fullscreen" /></Pressable>
+          <Pressable hitSlop={3} accessibilityRole="button" accessibilityLabel="查看历史版本" onPress={() => setPanel('history')} style={styles.rail}><WorkbenchIcon name="folder" /></Pressable>
+          <Pressable hitSlop={3} accessibilityRole="button" accessibilityLabel={state.showBulbs ? '隐藏灯体' : '显示灯体'} disabled={!editable} onPress={() => {void viewModel.toggleBulbs();}} style={styles.rail}><WorkbenchIcon name="eye" /></Pressable>
+        </View>
+        {state.placement || state.interactionMode === 'aim' ? <Pressable onPress={() => {viewModel.cancelPlacement(); viewModel.setInteractionMode('light');}} style={{position:'absolute', bottom:18, alignSelf:'center', backgroundColor:paper, padding:12, borderRadius:24}}><Text style={styles.small}>取消{state.placement ? '放置' : '瞄准'}</Text></Pressable> : null}
+        {state.error || error ? <View style={{position:'absolute', bottom:12, left:12, right:12, backgroundColor:'#FBECE7', padding:12, borderRadius:13}}><Text accessibilityRole="alert" style={{color:'#A34534', fontSize:12}}>{state.error || error}</Text>{state.phase === 'error' ? <Pressable onPress={() => {void viewModel.restoreLatest();}}><Text style={{color:ink, fontSize:12, marginTop:8}}>重试打开相机</Text></Pressable> : null}</View> : null}
+      </PreviewControls>
     </View>
     {!fullscreen ? <>
       <Pressable accessibilityRole="button" accessibilityLabel="灯光管理" onPress={() => setPanel('manage')} style={{paddingHorizontal:22, paddingTop:17, flexDirection:'row', alignItems:'center'}}>
