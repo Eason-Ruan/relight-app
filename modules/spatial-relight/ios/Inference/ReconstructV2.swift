@@ -230,9 +230,10 @@ final class ReconstructV2: @unchecked Sendable {
               let wrapper, let texture = CVMetalTextureGetTexture(wrapper) else {
             count("outputTextureWrapFailures"); throw Failure.texture
         }
+        let lease = OutputTextureLease(image: image, wrapper: wrapper, cache: textureCache)
         renderer.submitTexture(texture, frame: frame, modelToImage: modelToImage,
-                               validModelRect: validModelRect, generation: token) { [self, image, wrapper] result in
-            withExtendedLifetime((image, wrapper)) {
+                               validModelRect: validModelRect, generation: token) { [self, lease] result in
+            withExtendedLifetime(lease) {
                 if accepts(token) {
                     switch result {
                     case .success: onPrediction?(frame, milliseconds)
@@ -241,6 +242,25 @@ final class ReconstructV2: @unchecked Sendable {
                 }
                 worker.async { self.finish() }
             }
+        }
+    }
+
+    // Completing a prediction can close the worker before Metal disposes of
+    // its completion block. Core Video needs the originating cache while it
+    // returns the texture backing, including during that final release.
+    private final class OutputTextureLease {
+        let image: CVPixelBuffer
+        let cache: CVMetalTextureCache
+        var wrapper: CVMetalTexture?
+
+        init(image: CVPixelBuffer, wrapper: CVMetalTexture, cache: CVMetalTextureCache) {
+            self.image = image
+            self.cache = cache
+            self.wrapper = wrapper
+        }
+
+        deinit {
+            withExtendedLifetime((image, cache)) { wrapper = nil }
         }
     }
 
