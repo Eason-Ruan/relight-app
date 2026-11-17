@@ -96,6 +96,7 @@ final class RelightRuntime {
             $0.lights = publishedLights
             $0.imageMode = mode == "image"
             $0.productPreview = productReconstruct
+            if mode == "image" && productReconstruct { $0.bulbDisplayMode = .body; $0.showBulbs = true }
             $0.ambientExposure = Float(committedAmbientExposure)
         }
         if mode == "image",let sourceAssetId,let imageIdentity,let root=resourceBundle.resourceURL {
@@ -258,7 +259,7 @@ final class RelightRuntime {
             "depthStatus": geometryStatus == "valid" ? "available" : (lifecycle == "created" || modelState == "loading" ? "preparing" : "waiting"),
             "modelState": modelState, "tracking": sceneMode == "image" ? "notApplicable" : status.tracking, "mapping": sceneMode == "image" ? "notApplicable" : status.mapping,
             "calibrationSelected": renderState.selectedCalibration != nil, "geometryStatus": geometryStatus,
-            "lights": lights, "ambientExposure": previewAmbientExposure, "showBulbs": renderState.showBulbs, "canSave": lifecycle == "running" && (sceneMode == "image" || status.canSave) && !closing]
+            "lights": lights, "ambientExposure": previewAmbientExposure, "showBulbs": renderState.showBulbs, "bulbDisplayMode": renderState.effectiveBulbDisplayMode.rawValue, "canSave": lifecycle == "running" && (sceneMode == "image" || status.canSave) && !closing]
         value["successfulPredictionCount"] = engine?.successfulPredictionCount ?? 0
         if let milliseconds = engine?.lastSuccessfulInferenceMilliseconds { value["inferenceMilliseconds"] = milliseconds }
         if let valueMs = depthDiagnostics.firstReadyMilliseconds { value["firstDepthReadyMilliseconds"] = valueMs }
@@ -372,6 +373,7 @@ final class RelightRuntime {
         case "relight": selected = .relight
         case "depth": selected = .depth
         case "normals": selected = .normals
+        case "lightReference": selected = .lightReference
         case "calibration": selected = usesSceneDepth ? .depth : .calibration
         default: throw RelightError(code: "UNSUPPORTED_RENDER_MODE", message: "Unknown render mode: \(mode)")
         }
@@ -572,12 +574,13 @@ final class RelightRuntime {
         return currentState()
     }
     var displayedGestureFrame: FramePacket? { isReconstruct ? exchange.read().shownFrame : nil }
+    var isProductPhoto: Bool { sceneMode == "image" && productReconstruct }
 
     func beginFreeGesture(id: String) -> Bool {
         cancelFreeGesture()
         let state = exchange.read()
-        guard isReconstruct, lifecycle == "running", state.lightingEnabled,
-              let frame = state.shownFrame, frame.trackingNormal, let light = state.lights.first(where: { $0.lightId == id }) else { return false }
+        guard isReconstruct || sceneMode == "image", lifecycle == "running", state.lightingEnabled,
+              let frame = state.shownFrame ?? state.frame, frame.trackingNormal, let light = state.lights.first(where: { $0.lightId == id }) else { return false }
         if sceneMode == "image" {
             let displayed = CGPoint(x: CGFloat(light.u), y: CGFloat(light.v)).applying(frame.displayTransform)
             freeGesture = (id, light.zPreview, displayed, viewportRevision)
@@ -592,7 +595,7 @@ final class RelightRuntime {
     func updateFreeGesture(translation: CGPoint = .zero, scale: CGFloat = 1) {
         let state = exchange.read()
         guard let gesture = freeGesture, gesture.revision == viewportRevision, scale.isFinite, scale > 0,
-              let frame = state.shownFrame, frame.trackingNormal,
+              let frame = state.shownFrame ?? state.frame, frame.trackingNormal,
               var light = state.lights.first(where: { $0.lightId == gesture.id }) else { cancelFreeGesture(); return }
         let uv = CGPoint(x:gesture.uv.x+translation.x,y:gesture.uv.y+translation.y)
         if sceneMode == "image" {
@@ -633,6 +636,23 @@ final class RelightRuntime {
         guard !versions.closed else { return }
         if freeGesture != nil && freeGesture?.id != lightId { cancelFreeGesture() }
         exchange.update { $0.activeLightId = lightId }
+        reconstruction?.redraw()
+    }
+    func hitPhotoLight(at point: CGPoint, viewport: CGSize) -> String? {
+        let state = exchange.read()
+        guard sceneMode == "image", let frame = state.shownFrame ?? state.frame else { return nil }
+        return state.markerLights.reversed().first { light in
+            let shown = state.gestureLight?.lightId == light.lightId ? state.gestureLight! : light
+            return ImageGeometry.marker(shown, imageSize: CGSize(width:frame.geometry.imageWidth,height:frame.geometry.imageHeight),
+                                        viewport:viewport, imageToDisplay:frame.displayTransform).contains(point)
+        }?.lightId
+    }
+    func flushGestures(_ context: [String:Any]) async throws -> [String:Any] {
+        let command = try validate(context)
+        try versions.validate(command)
+        try await endFreeGesture()
+        try versions.validate(command)
+        return currentState()
     }
     func placeOrMoveLight(_ context: [String: Any], lightId proposedId: String, point: [String: Any],
                           viewportRevision: UInt64, kind: String = "point", source: String = "command", displayedFrame: FramePacket? = nil) async throws -> [String: Any] {
@@ -715,12 +735,15 @@ final class RelightRuntime {
         let command = try validate(context)
         let ambient = try SceneAppearance.parseAmbient(appearance["ambientExposure"])
         let bulbs = try SceneAppearance.parseBulbs(appearance["showBulbs"])
+        let bulbMode = try SceneAppearance.parseBulbDisplayMode(appearance["bulbDisplayMode"])
         await acquireMutation(); defer { releaseMutation() }
         try versions.validate(command)
         if let ambient { previewAmbientExposure = ambient }
         exchange.update {
             if let ambient { $0.ambientExposure = Float(ambient) }
             if let bulbs { $0.showBulbs = bulbs }
+            if let bulbMode { $0.bulbDisplayMode = bulbMode; $0.showBulbs = bulbMode == .body }
+            else if let bulbs, sceneMode == "image" && productReconstruct { $0.bulbDisplayMode = bulbs ? .body : .hidden }
         }
         reconstruction?.redraw()
         event(source:"command",requestId:command.requestId)
@@ -997,86 +1020,5 @@ final class RelightRuntime {
             depthDiagnostics.lost(at: ProcessInfo.processInfo.systemUptime, generation: modelGeneration)
             geometryStatus = "stale"; event("onGeometryState")
         }
-    }
-}
-
-/// Decode once from an explicitly supplied local source; normalize EXIF orientation and
-/// color space before inference. Long-edge downsampling bounds decoded image memory.
-struct ImageSceneSource: @unchecked Sendable {
-    let image: CVPixelBuffer
-    let identity: String
-    static func resolveAssetURI(_ assetId:String,explicitURI:String?=nil,documentsRoot:URL?=nil) throws -> String {
-        let forbidden=CharacterSet(charactersIn:"\\/?#:").union(.whitespacesAndNewlines).union(.controlCharacters)
-        guard !assetId.isEmpty,assetId.count<=256,assetId.rangeOfCharacter(from:forbidden)==nil else {
-            throw RelightError(code:"INVALID_SOURCE",message:"sourceAssetId must be a valid local asset identifier.")
-        }
-        if let explicitURI {
-            guard !explicitURI.isEmpty else {throw RelightError(code:"INVALID_SOURCE",message:"sourceUri must not be empty.")}
-            return explicitURI
-        }
-        guard let documents=documentsRoot ?? FileManager.default.urls(for:.documentDirectory,in:.userDomainMask).first else {
-            throw RelightError(code:"SOURCE_UNAVAILABLE",message:"The local asset directory is unavailable.")
-        }
-        let root=documents.appendingPathComponent("RelightAssets",isDirectory:true).resolvingSymlinksInPath().standardizedFileURL
-        let file=root.appendingPathComponent(assetId+".bin").resolvingSymlinksInPath().standardizedFileURL
-        guard file.deletingLastPathComponent()==root else {
-            throw RelightError(code:"INVALID_SOURCE",message:"The local asset must remain inside its asset directory.")
-        }
-        return file.absoluteString
-    }
-    static func load(_ uri: String) throws -> ImageSceneSource {
-        do {return try decode(uri)}
-        catch let error as RelightError {throw error}
-        catch {throw RelightError(code:"SOURCE_UNAVAILABLE",message:"The source image is unavailable: \(error.localizedDescription)")}
-    }
-    private static func decode(_ uri: String) throws -> ImageSceneSource {
-        guard let url=URL(string:uri),url.isFileURL else {
-            throw RelightError(code:"INVALID_SOURCE",message:"Image scenes require a local file sourceUri.")
-        }
-        let canonical=url.resolvingSymlinksInPath().standardizedFileURL
-        let before=try FileManager.default.attributesOfItem(atPath:canonical.path)
-        let handle=try FileHandle(forReadingFrom:canonical)
-        defer{try? handle.close()}
-        var hash=SHA256()
-        while let data=try handle.read(upToCount:1024*1024),!data.isEmpty {hash.update(data:data)}
-        let digest=hash.finalize().map{String(format:"%02x",$0)}.joined()
-        guard let source=CGImageSourceCreateWithURL(canonical as CFURL,nil),
-              let image=CGImageSourceCreateThumbnailAtIndex(source,0,[
-                kCGImageSourceCreateThumbnailFromImageAlways:true,
-                kCGImageSourceCreateThumbnailWithTransform:true,
-                kCGImageSourceThumbnailMaxPixelSize:2048,
-                kCGImageSourceShouldCacheImmediately:true] as CFDictionary) else {
-            throw RelightError(code:"SOURCE_UNAVAILABLE",message:"The source image is missing or could not be decoded.")
-        }
-        let width=image.width,height=image.height
-        guard width>=3,height>=3 else { throw RelightError(code:"INVALID_SOURCE",message:"The image must contain at least three pixels in each dimension.") }
-        var output:CVPixelBuffer?
-        guard CVPixelBufferCreate(kCFAllocatorDefault,width,height,kCVPixelFormatType_32BGRA,[
-            kCVPixelBufferMetalCompatibilityKey:true,kCVPixelBufferIOSurfacePropertiesKey:[:] as [String:Any]] as CFDictionary,&output)==kCVReturnSuccess,
-            let output, CVPixelBufferLockBaseAddress(output,[]) == kCVReturnSuccess else {
-            throw RelightError(code:"SOURCE_UNAVAILABLE",message:"Could not allocate image pixels.")
-        }
-        defer {CVPixelBufferUnlockBaseAddress(output,[])}
-        guard let context=CGContext(data:CVPixelBufferGetBaseAddress(output),width:width,height:height,bitsPerComponent:8,
-            bytesPerRow:CVPixelBufferGetBytesPerRow(output),space:CGColorSpace(name:CGColorSpace.sRGB)!,
-            bitmapInfo:CGImageAlphaInfo.premultipliedFirst.rawValue|CGBitmapInfo.byteOrder32Little.rawValue) else {
-            throw RelightError(code:"SOURCE_UNAVAILABLE",message:"Could not decode image pixels.")
-        }
-        context.setFillColor(UIColor.black.cgColor);context.fill(CGRect(x:0,y:0,width:width,height:height))
-        context.draw(image,in:CGRect(x:0,y:0,width:width,height:height))
-        CVBufferSetAttachment(output,kCVImageBufferColorPrimariesKey,kCVImageBufferColorPrimaries_ITU_R_709_2,.shouldPropagate)
-        CVBufferSetAttachment(output,kCVImageBufferTransferFunctionKey,kCVImageBufferTransferFunction_sRGB,.shouldPropagate)
-        let after=try FileManager.default.attributesOfItem(atPath:canonical.path)
-        func marker(_ attributes:[FileAttributeKey:Any])->String {
-            let fields:[FileAttributeKey]=[.systemNumber,.systemFileNumber,.size]
-            let numbers=fields.map{(attributes[$0] as? NSNumber)?.stringValue ?? "missing"}
-            let modified=(attributes[.modificationDate] as? Date)?.timeIntervalSince1970.bitPattern ?? 0
-            return numbers.joined(separator:"|")+"|"+String(modified)
-        }
-        guard marker(before)==marker(after) else {
-            throw RelightError(code:"SOURCE_CHANGED",message:"The image changed while being decoded. Open it again.")
-        }
-        let fileIdentity=canonical.absoluteString+"|"+marker(after)+"|"+digest
-        return ImageSceneSource(image:output,identity:fileIdentity)
     }
 }

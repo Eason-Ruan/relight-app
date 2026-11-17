@@ -178,7 +178,7 @@ final class ReconstructSession {
         }
         if pipeline != "typegpu" || bridge.nativePrerollAllowed {
             let state = exchange.read()
-            _ = metal.draw(in: view, state: state, timing: timing, showBulbs: state.showBulbs, viewport: view.bounds.size)
+            _ = metal.draw(in: view, state: state, timing: timing, showBulbs: state.drawsBulbBodies, viewport: view.bounds.size)
         }
     }
 

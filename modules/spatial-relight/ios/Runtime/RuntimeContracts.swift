@@ -33,6 +33,13 @@ enum SceneAppearance {
         }
         return number.boolValue
     }
+    static func parseBulbDisplayMode(_ value: Any?) throws -> BulbDisplayMode? {
+        guard let value else { return nil }
+        guard let string = value as? String, let mode = BulbDisplayMode(rawValue: string) else {
+            throw RelightError(code:"INVALID_APPEARANCE",message:"bulbDisplayMode must be body, outline or hidden.")
+        }
+        return mode
+    }
 }
 
 struct CommandContext: Sendable {

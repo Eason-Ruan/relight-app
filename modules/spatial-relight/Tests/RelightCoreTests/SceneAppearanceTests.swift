@@ -3,6 +3,23 @@ import XCTest
 @testable import RelightCore
 
 final class SceneAppearanceTests: XCTestCase {
+    func testPhotoDisplayModesAndReferenceRetainDisabledNumberedLamps() throws {
+        var state=RenderState(); state.productPreview=true; state.imageMode=true
+        var on=LightState(basePosition:.zero); on.lightId="on"
+        var off=on; off.lightId="off"; off.enabled=false
+        var zero=on; zero.lightId="zero"; zero.intensity=0
+        state.lights=[on,off,zero]
+        for mode in [BulbDisplayMode.body,.outline,.hidden] {
+            state.bulbDisplayMode=mode
+            XCTAssertEqual(state.markerLights.count,mode == .hidden ? 0 : 1)
+            XCTAssertEqual(state.drawsBulbBodies,mode == .body)
+            state.mode = .camera; XCTAssertTrue(state.markerLights.isEmpty); XCTAssertFalse(state.drawsBulbBodies)
+            state.mode = .lightReference; XCTAssertEqual(state.markerLights.map(\.lightId),["on","off","zero"]); XCTAssertFalse(state.drawsBulbBodies)
+            state.mode = .relight
+        }
+        XCTAssertEqual(try SceneAppearance.parseBulbDisplayMode("outline"),.outline)
+        for invalid:Any in ["invalid",true,1] { XCTAssertThrowsError(try SceneAppearance.parseBulbDisplayMode(invalid)) }
+    }
     func testARMapRestorePreservesProductAppearanceAndResetsTracking() {
         let lamp = LightState(basePosition: .zero)
         var state = RenderState(showBulbs: true, productPreview: true, ambientExposure: 0.85,

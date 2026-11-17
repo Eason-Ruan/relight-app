@@ -597,6 +597,8 @@ struct ReconstructDrawUniforms {
     float4 look;    // ambient exposure, relief, specular, shadow
     float4 effects; // AO, exposure, reserved
     float4 contentRect;
+    float4 tileRect;   // whole output UV origin and extent of this render tile
+    float4 cameraRect; // whole image UV origin and extent of the color tile
 };
 struct ReconstructLampUniforms {
     float4 position; // xy centered +Y down, units of the viewport's short side
@@ -814,12 +816,13 @@ fragment float4 reconstructFragment(FullscreenVaryings input [[stage_in]],
                                      texture2d<float> surface [[texture(2)]],
                                      constant ReconstructDrawUniforms &params [[buffer(0)]],
                                      constant ReconstructLampUniforms *lamps [[buffer(1)]]) {
-    float2 uv = input.uv;
+    float2 uv = params.tileRect.xy + input.uv * params.tileRect.zw;
     float2 imageUV = (params.displayToImage * float3(uv, 1)).xy;
     if (any(imageUV < 0) || any(imageUV > 1)) return float4(0, 0, 0, 1);
-    float3 camera = encodeSRGB(cameraLinear(cameraY, cameraCbcr, imageUV, params.color));
-    if (params.mode == 0 || params.hasDepth == 0 || (params.mode == 1 && params.lightCount == 0 && abs(params.look.x - 0.5f) < 0.000001f)) return float4(camera, 1);
-    float2 modelUV = (params.surfaceFromDisplay * float3(uv, 1)).xy;
+    float3 camera = encodeSRGB(cameraLinear(cameraY, cameraCbcr, (imageUV - params.cameraRect.xy) / params.cameraRect.zw, params.color));
+    if (params.mode == 0 || params.mode == 5 || params.hasDepth == 0 || (params.mode == 1 && params.lightCount == 0 && abs(params.look.x - 0.5f) < 0.000001f)) return float4(camera, 1);
+    float2 coordinateUV = params.effects.w > 0 ? imageUV : uv;
+    float2 modelUV = (params.surfaceFromDisplay * float3(coordinateUV, 1)).xy;
     if (any(modelUV < params.contentRect.xy) || any(modelUV >= params.contentRect.zw)) return float4(camera, 1);
     float4 field = surface.sample(linearClamp, modelUV);
     if (field.w < 0) return float4(camera, 1);
@@ -830,10 +833,10 @@ fragment float4 reconstructFragment(FullscreenVaryings input [[stage_in]],
     float2 tilt = -slope / (1 + length(slope) * 0.55f);
     float3 normal = normalize(float3(tilt, 1));
     if (params.mode == 3) return float4(normal * 0.5f + 0.5f, 1);
-    float2 centered = (uv - 0.5f) * params.aspect;
+    float2 centered = (coordinateUV - 0.5f) * params.aspect;
     float3 position = float3(centered, reconstructZ(field.w));
     float3 shadowOrigin = float3(centered, reconstructShadowZ(field.w));
-    float noise = reconstructDither(uv);
+    float noise = reconstructDither(coordinateUV);
     float ao = mix(1.0f, field.z, params.effects.x);
     float3 albedo = pow(camera, float3(2.2f));
     float3 lit = albedo * float3(0.78f, 0.86f, 1) * (params.look.x * ao);

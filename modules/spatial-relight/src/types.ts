@@ -5,7 +5,8 @@ export interface ReconstructionCombination {pipeline: ReconstructionPipeline; mo
 export interface ReconstructionOptions extends ReconstructionCombination {timing: ReconstructionTiming; showBulbs: boolean}
 /** Transient preview appearance; never part of light drafts or persisted scenes. */
 export type RelightLook = 'classic' | 'typegpu';
-export type RenderMode = 'camera' | 'relight' | 'depth' | 'normals';
+export type RenderMode = 'camera' | 'relight' | 'depth' | 'normals' | 'lightReference';
+export type BulbDisplayMode = 'body' | 'outline' | 'hidden';
 export type InteractionMode = 'calibrate' | 'light' | 'aim' | 'none';
 export type LightKind = 'point' | 'area' | 'spot';
 export type Vec3 = Readonly<{ x: number; y: number; z: number }>;
@@ -76,6 +77,7 @@ export interface SessionState {
   pipeline?: ReconstructionPipeline;
   timing?: ReconstructionTiming;
   showBulbs?: boolean;
+  bulbDisplayMode?: BulbDisplayMode;
   ambientExposure?: number;
   depthSource?: 'sceneDepth' | DepthModel;
   depthSelection?: 'deviceDefault' | 'forcedModel';
@@ -136,7 +138,7 @@ export interface OpenSceneRequest {
   /** Explicit product reconstruction runs native V2; the other profiles belong to the technical demo. */
   depthProfile?: 'depthartDemo' | 'computeReconstruct' | 'productReconstruct';
 }
-export interface SceneAppearance {ambientExposure?: number; showBulbs?: boolean}
+export interface SceneAppearance {ambientExposure?: number; showBulbs?: boolean; bulbDisplayMode?: BulbDisplayMode}
 export interface CapturedSnapshot {
   /** Older native archives default to 0.5. */
   ambientExposure?: number;
@@ -167,6 +169,8 @@ export interface SpatialRelightAdapter {
   setDepthModel(context: SceneContext, model: DepthModel): Promise<SessionState>;
   setReconstruction?(context: SceneContext, options: ReconstructionOptions): Promise<SessionState>;
   setSceneAppearance?(context: SceneContext, appearance: SceneAppearance): Promise<SessionState>;
+  /** Commit the currently displayed native gesture before flushing/capturing a draft. */
+  flushGestures?(context: SceneContext): Promise<SessionState>;
   applyDraft(context: SceneContext, draftSeq: number, lights: LightDraft[], ambientExposure?: number): Promise<{ status: 'applied' | 'superseded'; state: SessionState }>;
   useDeviceDepth?(context: SceneContext): Promise<SessionState>;
   resumeAutomaticCalibration?(context: SceneContext): Promise<SessionState>;
@@ -188,4 +192,22 @@ export interface NativeArchiveFiles {
   mapId: string;
   worldMap: {uri:string;byteSize:number;sha256:string};
   preview?: {uri:string;byteSize:number;sha256:string};
+}
+
+/** Immutable saved-photo export input. URIs are local-only and never synced. */
+export interface PhotoExportRequest {
+  sourceAssetId: string;
+  sourceUri: string;
+  revisionId: string;
+  snapshot: { lights: readonly LightDraft[]; ambientExposure: number };
+  format: 'JPG' | 'PNG';
+  quality: 'original' | 'small';
+}
+export interface PhotoExportResult {
+  uri: string;
+  width: number;
+  height: number;
+  format: 'JPG' | 'PNG';
+  revisionId: string;
+  sourceAssetId: string;
 }

@@ -1,9 +1,47 @@
 import Foundation
+import CoreGraphics
 import simd
 
 /// Still-image depth is a relative preview surface measured in image short-side units.
 /// It never claims AR metres or depends on a selected plane.
 enum ImageGeometry {
+    struct LampMarker {
+        let center: CGPoint
+        let path: CGPath
+        func contains(_ point: CGPoint) -> Bool {
+            hypot(point.x-center.x,point.y-center.y) <= 22 || path.contains(point) || path.copy(strokingWithWidth:24,lineCap:.round,lineJoin:.round,miterLimit:2).contains(point)
+        }
+    }
+    /// Both shading and overlays start in image short-side units, then aspect-fit
+    /// into the viewport. Z never changes a photo lamp's imageUV location.
+    static func marker(_ light: LightState, imageSize: CGSize, viewport: CGSize,
+                       imageToDisplay: CGAffineTransform) -> LampMarker {
+        let aspect = Float(imageSize.width / max(1,imageSize.height))
+        let scale = SIMD2(max(1,aspect),max(1,1/aspect))
+        let center = SIMD3((light.u-0.5)*scale.x,(0.5-light.v)*scale.y,Float(0))
+        func project(_ p: SIMD3<Float>) -> CGPoint {
+            let uv = CGPoint(x:CGFloat(p.x/scale.x+0.5),y:CGFloat(0.5-p.y/scale.y)).applying(imageToDisplay)
+            return CGPoint(x:uv.x*viewport.width,y:uv.y*viewport.height)
+        }
+        let q = light.orientationQuat
+        let rotation = q.count == 4 ? simd_quatf(vector:SIMD4(q[0],q[1],q[2],q[3])).normalized : simd_quatf(angle:0,axis:SIMD3(0,1,0))
+        let right = rotation.act(SIMD3<Float>(1,0,0)), up = rotation.act(SIMD3<Float>(0,1,0))
+        let c = project(center), path = CGMutablePath()
+        if light.kind == "area" {
+            let x = right*light.areaWidth/2, y = up*light.areaHeight/2
+            path.addLines(between:[project(center-x-y),project(center+x-y),project(center+x+y),project(center-x+y)])
+            path.closeSubpath()
+        } else if light.kind == "spot" {
+            var tip = project(center+rotation.act(SIMD3<Float>(0,0,-0.3)))
+            if hypot(tip.x-c.x,tip.y-c.y) < 12 { tip = CGPoint(x:c.x,y:c.y+24) }
+            let dx=tip.x-c.x,dy=tip.y-c.y,length=max(1,hypot(dx,dy))
+            let side=CGPoint(x:-dy/length*9,y:dx/length*9)
+            path.addLines(between:[c,CGPoint(x:tip.x+side.x,y:tip.y+side.y),CGPoint(x:tip.x-side.x,y:tip.y-side.y)])
+            path.closeSubpath()
+        } else { path.addEllipse(in:CGRect(x:c.x-8,y:c.y-8,width:16,height:16)) }
+        path.addEllipse(in:CGRect(x:c.x-3,y:c.y-3,width:6,height:6))
+        return LampMarker(center:c,path:path)
+    }
     static func displayTransform(imageSize: CGSize, viewport: CGSize) -> CGAffineTransform {
         guard imageSize.width > 0, imageSize.height > 0, viewport.width > 0, viewport.height > 0 else { return .identity }
         let fit = min(viewport.width / imageSize.width, viewport.height / imageSize.height)

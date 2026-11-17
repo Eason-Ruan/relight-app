@@ -83,26 +83,26 @@ enum ReconstructProjection {
     /// x right, y up, z toward the viewer. The final renderer uses screen-down y.
     static func imagePosition(uv: SIMD2<Float>, z: Float, frame: FramePacket,
                               viewport: CGSize) -> SIMD3<Float> {
-        let displayed = CGPoint(x: CGFloat(uv.x), y: CGFloat(uv.y)).applying(frame.displayTransform)
-        let scale = aspect(viewport)
-        return SIMD3((Float(displayed.x) - 0.5) * scale.x,
-                     (Float(displayed.y) - 0.5) * scale.y, z)
+        let scale = aspect(CGSize(width:frame.geometry.imageWidth,height:frame.geometry.imageHeight))
+        return SIMD3((uv.x - 0.5) * scale.x, (uv.y - 0.5) * scale.y, z)
     }
 
     private static func imageLamps(frame: FramePacket, state: RenderState, viewport: CGSize) -> [ReconstructLamp] {
-        let imageAspect = Float(frame.geometry.imageWidth) / Float(max(1, frame.geometry.imageHeight))
-        let imageScale = SIMD2(max(1, imageAspect), max(1, 1 / imageAspect))
-        let displayScale = aspect(viewport)
-        let xScale = Float(frame.displayTransform.a) * displayScale.x / imageScale.x
-        let yScale = Float(frame.displayTransform.d) * displayScale.y / imageScale.y
-        func vector(_ value: SIMD3<Float>) -> SIMD3<Float> { SIMD3(value.x * xScale, -value.y * yScale, value.z) }
+        let imageScale=aspect(CGSize(width:frame.geometry.imageWidth,height:frame.geometry.imageHeight))
+        let displayScale=aspect(viewport)
+        let canonical=state.productPreview
+        let xScale=canonical ? 1 : Float(frame.displayTransform.a)*displayScale.x/imageScale.x
+        let yScale=canonical ? 1 : Float(frame.displayTransform.d)*displayScale.y/imageScale.y
+        func vector(_ value: SIMD3<Float>) -> SIMD3<Float> { SIMD3(value.x*xScale, -value.y*yScale, value.z) }
         func unit(_ value: SIMD3<Float>, fallback: SIMD3<Float>) -> SIMD3<Float> {
             simd_length_squared(value) > 1e-12 ? simd_normalize(value) : fallback
         }
         return state.lights.compactMap { stored in
             let light = state.gestureLight?.lightId == stored.lightId ? state.gestureLight! : stored
             guard light.space == "imageUV", light.enabled, light.intensity > 0 else { return nil }
-            let center = imagePosition(uv: SIMD2(light.u, light.v), z: light.zPreview, frame: frame, viewport: viewport)
+            let displayed=CGPoint(x:CGFloat(light.u),y:CGFloat(light.v)).applying(frame.displayTransform)
+            let center = canonical ? imagePosition(uv: SIMD2(light.u, light.v), z: light.zPreview, frame: frame, viewport: viewport)
+                : SIMD3((Float(displayed.x)-0.5)*displayScale.x,(Float(displayed.y)-0.5)*displayScale.y,light.zPreview)
             let q = light.orientationQuat
             let rotation = q.count == 4 ? simd_quatf(vector: SIMD4(q[0],q[1],q[2],q[3])).normalized : simd_quatf(angle: 0, axis: SIMD3(0,1,0))
             let right = vector(rotation.act(SIMD3(1,0,0)))
@@ -123,7 +123,7 @@ enum ReconstructProjection {
     static func draw(frame: FramePacket, state: RenderState, viewport: CGSize) -> [String: Any] {
         let size = aspect(viewport)
         let mode: Int
-        switch state.mode { case .camera: mode = 1; case .depth, .calibration: mode = 2; case .normals: mode = 3; case .relight: mode = 0 }
+        switch state.mode { case .camera, .lightReference: mode = 1; case .depth, .calibration: mode = 2; case .normals: mode = 3; case .relight: mode = 0 }
         return ["lights": lamps(frame: frame, state: state, viewport: viewport).map(\.dictionary),
                 "aspectScale": [size.x, size.y], "mode": mode, "showBulbs": state.showBulbs,
                 "exposure": 0.5, "relief": 0.85, "specular": 0.22, "shadow": 0.7, "occlusion": 0.55]

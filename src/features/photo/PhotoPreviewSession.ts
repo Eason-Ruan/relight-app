@@ -1,11 +1,11 @@
-import type {DepthModel, NativeError, SceneContext, SessionState, SpatialRelightAdapter} from '../../../modules/spatial-relight/src/types';
+import type {BulbDisplayMode, DepthModel, NativeError, SceneContext, SessionState, SpatialRelightAdapter} from '../../../modules/spatial-relight/src/types';
 import type {LightingSnapshotDTO} from '../../core/models/lighting';
 import {adaptNativeSnapshot} from '../../infrastructure/native/NativeSnapshotAdapter';
 import type {PhotoLight} from '../../integration/PhotoLighting';
 import {photoNativeDrafts} from './photoNativeDrafts';
 
 type Identity = {workspaceId: string; projectId: string; sourceAssetId: string; sourceUri: string};
-type Listeners = {state(value: SessionState | null): void; error(value: string): void; lights(value: PhotoLight[]): void; currentLights(): readonly PhotoLight[]; currentAmbientExposure?(): number; currentShowBulbs?(): boolean};
+type Listeners = {state(value: SessionState | null): void; error(value: string): void; lights(value: PhotoLight[]): void; currentLights(): readonly PhotoLight[]; currentAmbientExposure?(): number; currentShowBulbs?(): boolean; currentBulbDisplayMode?(): BulbDisplayMode};
 const equal = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 let sceneWork: Promise<void> = Promise.resolve();
@@ -16,7 +16,8 @@ export class PhotoPreviewSession {
   private state: SessionState | null = null;
   private lights: PhotoLight[] = [];
   private ambientExposure = 0.50;
-  private showBulbs = false;
+  private bulbDisplayMode: BulbDisplayMode = 'body';
+  private appearanceKnown = false;
   private appearanceVersion = 0;
   private lastInput: readonly PhotoLight[] | null = null;
   private draftVersion = 0;
@@ -59,29 +60,31 @@ export class PhotoPreviewSession {
     this.lights = lights.map(light => ({...light})); ++this.draftVersion;
     if (schedule) this.scheduleFlush();
   }
-  setAppearance(ambientExposure: number, showBulbs = this.showBulbs, preview = true): void {
+  setAppearance(ambientExposure: number, display: boolean | BulbDisplayMode = this.bulbDisplayMode, preview = true): void {
     if (this.disposed || this.options.technicalDemo || !Number.isFinite(ambientExposure)) return;
     const next = Math.round(Math.max(0, Math.min(1.20, ambientExposure)) * 20) / 20;
-    const exposureChanged = next !== this.ambientExposure, bulbsChanged = showBulbs !== this.showBulbs;
+    const bulbDisplayMode = typeof display === 'boolean' ? display ? 'body' : 'hidden' : display;
+    const exposureChanged = next !== this.ambientExposure, bulbsChanged = !this.appearanceKnown || bulbDisplayMode !== this.bulbDisplayMode;
     if (exposureChanged) {clearTimeout(this.timer); this.ambientExposure = next; ++this.draftVersion;}
-    this.showBulbs = showBulbs;
+    this.bulbDisplayMode = bulbDisplayMode;
+    this.appearanceKnown = true;
     if ((preview && exposureChanged) || bulbsChanged) {
       const version = ++this.appearanceVersion;
       void this.enqueue(async () => {
         if (version !== this.appearanceVersion) return;
-        if (this.engine.setSceneAppearance) this.acknowledge(await this.engine.setSceneAppearance(this.context(), {ambientExposure: this.ambientExposure, showBulbs: this.showBulbs}));
+        if (this.engine.setSceneAppearance) this.acknowledge(await this.engine.setSceneAppearance(this.context(), {ambientExposure: this.ambientExposure, showBulbs: this.bulbDisplayMode === 'body', bulbDisplayMode: this.bulbDisplayMode}));
       }).catch(error => this.report(error));
     }
   }
   completeAppearance(ambientExposure: number): Promise<void> {
-    this.setAppearance(ambientExposure, this.showBulbs, false);
+    this.setAppearance(ambientExposure, this.bulbDisplayMode, false);
     clearTimeout(this.timer);
     return this.enqueue(() => this.flush());
   }
   private scheduleFlush(): void {
     clearTimeout(this.timer); this.timer = setTimeout(() => {void this.enqueue(() => this.flush()).catch(error => this.report(error));}, 45);
   }
-  private syncLatest(): void {this.setLights(this.listeners.currentLights(), false); this.setAppearance(this.listeners.currentAmbientExposure?.() ?? this.ambientExposure, this.listeners.currentShowBulbs?.() ?? this.showBulbs, false);}
+  private syncLatest(): void {this.setLights(this.listeners.currentLights(), false); this.setAppearance(this.listeners.currentAmbientExposure?.() ?? this.ambientExposure, this.listeners.currentBulbDisplayMode?.() ?? this.listeners.currentShowBulbs?.() ?? this.bulbDisplayMode, false);}
   private assertLive(): void {if (this.disposed) throw new Error('照片场景已关闭');}
   private context(): SceneContext {
     this.assertLive();
@@ -187,6 +190,7 @@ export class PhotoPreviewSession {
     // Caller invokes setLights with this render's props before capture is queued.
     return this.enqueue(async () => {
       if (!this.foreground || this.state?.lifecycle !== 'running') throw new Error('请等待照片预览就绪');
+      if (this.engine.flushGestures) this.receive(await this.engine.flushGestures(this.context()), true);
       await this.flush();
       const observed = await this.engine.getState(this.context()); this.assertLive();
       this.receive(observed, true);

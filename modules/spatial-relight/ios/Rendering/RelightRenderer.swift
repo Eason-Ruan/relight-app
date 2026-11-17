@@ -593,6 +593,26 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
                 center = CGPoint(x: displayed.x * view.bounds.width, y: displayed.y * view.bounds.height)
             } else { center = project(position) }
             guard let center else { layer.isHidden = true; continue }
+            if light.space == "imageUV", state.productPreview {
+                let marker = ImageGeometry.marker(light,imageSize:CGSize(width:frame.geometry.imageWidth,height:frame.geometry.imageHeight),
+                                                  viewport:view.bounds.size,imageToDisplay:frame.displayTransform)
+                let path = CGMutablePath(); path.addPath(marker.path)
+                if state.activeLightId == light.lightId { path.addEllipse(in:CGRect(x:marker.center.x-15,y:marker.center.y-15,width:30,height:30)) }
+                layer.frame=view.bounds; layer.path=path
+                let outline = state.effectiveBulbDisplayMode == .outline || state.mode == .lightReference
+                layer.fillColor = outline ? nil : UIColor.black.withAlphaComponent(0.15).cgColor
+                layer.shadowOpacity = outline ? 0 : 0.7
+                layer.lineWidth=state.activeLightId == light.lightId ? 3 : 1.5
+                let enabled=light.enabled && light.intensity > 0
+                layer.lineDashPattern=enabled ? nil : [3,3]; layer.opacity=enabled ? 1 : 0.35
+                layer.strokeColor=UIColor(red:CGFloat(light.color.x),green:CGFloat(light.color.y),blue:CGFloat(light.color.z),alpha:1).cgColor
+                let label=(layer.sublayers?.first as? CATextLayer) ?? CATextLayer()
+                if label.superlayer == nil { label.contentsScale=view.contentScaleFactor; label.fontSize=12; label.alignmentMode = .center; layer.addSublayer(label) }
+                label.string=String((state.lights.firstIndex(where:{$0.lightId == light.lightId}) ?? 0)+1)
+                label.foregroundColor=layer.strokeColor; label.frame=CGRect(x:marker.center.x+12,y:marker.center.y-22,width:22,height:18)
+                layer.isHidden=false
+                continue
+            }
             let q = Self.orientation(light)
             let right = q.act(SIMD3<Float>(1, 0, 0)), up = q.act(SIMD3<Float>(0, 1, 0))
             let forward = q.act(SIMD3<Float>(0, 0, -1))
@@ -682,7 +702,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
                              displayToImage: displayToImage, color: try colorUniforms(frame.image),
                              lightPosition: .zero, lightColorIntensity: .zero,
                              options: SIMD4(enabled ? freshness : 0,
-                                Float(state.mode == .calibration ? RenderMode.camera.rawValue : state.mode.rawValue),
+                                Float(state.mode == .calibration || state.mode == .lightReference ? RenderMode.camera.rawValue : state.mode.rawValue),
                                 Float(state.lightingEnabled ? min(8, state.lights.filter { $0.enabled && $0.intensity > 0 }.count) : 0),
                                 frame.imageMode ? 1 : 0),
                              worldToCamera: simd_inverse(frame.geometry.cameraToWorld),

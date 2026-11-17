@@ -60,6 +60,19 @@ public final class SpatialRelightModule: Module {
         AsyncFunction("getCapabilities") { (promise: Promise) in
             self.perform(promise) { try self.host().getCapabilities() }
         }
+        AsyncFunction("exportPhoto") { (options: [String: Any], promise: Promise) in
+            self.perform(promise) {
+                let request = try PhotoExport.Request(options)
+                let resources = try self.resourceBundle()
+                // Model loading, decoding, tiling and encoding never occupy the UI actor.
+                return try await Task.detached(priority: .userInitiated) {
+                    try await PhotoExport(resourceBundle: resources).run(request)
+                }.value
+            }
+        }
+        AsyncFunction("shareExport") { (uri: String, promise: Promise) in
+            self.perform(promise) { try await PhotoExportSharing.share(uri: uri) }
+        }
         AsyncFunction("openScene") { (options: [String: Any], promise: Promise) in
             self.perform(promise) { try await self.host().openScene(options) }
         }
@@ -157,6 +170,9 @@ public final class SpatialRelightModule: Module {
                 try await self.host().runtime(for: context).placeOrMoveLight(context, lightId: lightId, point: point, viewportRevision: Self.sequence(revision))
             }
         }
+        AsyncFunction("flushGestures") { (context: [String:Any], promise: Promise) in
+            self.perform(promise) { try await self.host().runtime(for:context).flushGestures(context) }
+        }
         AsyncFunction("aimLight") { (context: [String: Any], lightId: String, point: [String: Any], revision: Double, promise: Promise) in
             self.perform(promise, context: context) {
                 try await self.host().runtime(for: context).aimLight(context, lightId: lightId, point: point, viewportRevision: Self.sequence(revision))
@@ -194,7 +210,7 @@ public final class SpatialRelightModule: Module {
             }
         }
         View(SpatialRelightView.self) {
-            Events("onPreviewReady", "onViewError")
+            Events("onPreviewReady", "onViewError", "onSelectLight", "onAimComplete")
             Prop("sessionId") { (view: SpatialRelightView, id: String) in
                 MainActor.assumeIsolated {
                     do { try view.bind(self.host().runtime(sessionId: id)) }

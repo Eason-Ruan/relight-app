@@ -141,6 +141,29 @@ it('opens the product profile and captures exposure changes made immediately bef
   h.owner.setAppearance(0.50, true, false);
   expect((await h.owner.capture()).ambientExposure).toBe(0.50); h.owner.dispose();
 });
+it('redraws body/outline/hidden without replacing drafts or starting inference', async () => {
+  const h=harness('display-modes'); await h.ready();
+  vi.mocked(h.engine.applyDraft).mockClear();
+  for (const bulbDisplayMode of ['body','outline','hidden'] as const) {
+    h.owner.setAppearance(0.5,bulbDisplayMode); await turn();
+    expect(h.engine.setSceneAppearance).toHaveBeenLastCalledWith(expect.anything(),{ambientExposure:0.5,showBulbs:bulbDisplayMode === 'body',bulbDisplayMode});
+  }
+  expect(h.engine.applyDraft).not.toHaveBeenCalled(); expect(h.engine.setDepthModel).not.toHaveBeenCalled();
+  h.owner.dispose();
+});
+it('commits the displayed native gesture before flushing and freezing a snapshot', async () => {
+  const h=harness('gesture-flush'); await h.ready();
+  const order:string[]=[];
+  h.engine.flushGestures=vi.fn(async () => {
+    order.push('gesture');
+    return h.emit({source:'gesture',lights:h.state().lights.map(light=>light.lightId === 'first' && light.space === 'imageUV' ? {...light,pose:{...light.pose,u:0.91,zPreview:1.8}} : light)});
+  });
+  const capture=h.engine.captureSnapshot;
+  h.engine.captureSnapshot=vi.fn(async (context,seq,revision) => {order.push('capture');return capture(context,seq,revision);});
+  const result=await h.owner.capture();
+  expect(order).toEqual(['gesture','capture']); expect(result.lights[0].pose).toMatchObject({u:0.91,zPreview:1.8});
+  h.owner.dispose();
+});
 it('retains newer global exposure while an earlier lighting draft is still in flight', async () => {
   const h = harness('exposure-race'); await h.ready();
   h.owner.setAppearance(0.70, false, false);
@@ -153,9 +176,9 @@ it('redraws photo exposure during a drag without replacing light drafts, then co
   const h = harness('photo-drag'); await h.ready();
   vi.mocked(h.engine.applyDraft).mockClear();
   h.owner.setAppearance(0.75); await turn();
-  expect(h.engine.setSceneAppearance).toHaveBeenLastCalledWith(expect.anything(), {ambientExposure: 0.75, showBulbs: false});
+  expect(h.engine.setSceneAppearance).toHaveBeenLastCalledWith(expect.anything(), {ambientExposure: 0.75, showBulbs: true, bulbDisplayMode: 'body'});
   h.owner.setAppearance(1.05); await turn();
-  expect(h.engine.setSceneAppearance).toHaveBeenLastCalledWith(expect.anything(), {ambientExposure: 1.05, showBulbs: false});
+  expect(h.engine.setSceneAppearance).toHaveBeenLastCalledWith(expect.anything(), {ambientExposure: 1.05, showBulbs: true, bulbDisplayMode: 'body'});
   expect(h.engine.applyDraft).not.toHaveBeenCalled();
   await h.owner.completeAppearance(1.05);
   expect(h.engine.applyDraft).toHaveBeenCalledOnce();

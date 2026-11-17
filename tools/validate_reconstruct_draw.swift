@@ -184,9 +184,49 @@ struct ValidateReconstructDraw {
         try require(count() == beforeAppearance + 3 && renderer.diagnostics["postprocessSubmissionCount"] == computations,
                     "Ambient changed reconstruction work instead of display work")
         print("PASS: ambient 0/0.50/1.20 invalidates display exactly once without depth reconstruction")
+        try await validatePhotoExport(renderer, state: photoState, image: image)
         renderer.reset(generation: 9)
         let afterReset = await renderer.imageSurfaceZ(at: SIMD2(0.5, 0.5), epoch: 1)
         try require(afterReset == nil, "Aim retained a surface after generation reset")
         print("PASS: static BGRA photo, aspect-fit viewport update without reconstruction, single-texel actual surface aim, stale epoch/generation rejection")
+    }
+
+    @MainActor static func validatePhotoExport(_ renderer: ReconstructMetal, state: RenderState, image: CVPixelBuffer) async throws {
+        let size = SIMD2(CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image))
+        let whole = CGRect(x: 0, y: 0, width: size.x, height: size.y)
+        let fullUV = SIMD4<Float>(0, 0, 1, 1)
+        var preview = state
+        preview.imageMode = true
+        preview.productPreview = true
+        preview.ambientExposure = 0.45
+        func draw(_ rect: CGRect) async throws -> Data {
+            try await renderer.renderPhotoTile(state: preview, outputSize: size, tile: rect, colorImage: image, cameraRect: fullUV)
+        }
+        let lit = try await draw(whole)
+        for display: BulbDisplayMode in [.body, .outline, .hidden] {
+            preview.bulbDisplayMode = display
+            for view: RenderMode in [.relight, .camera, .lightReference] {
+                preview.mode = view
+                guard try await draw(whole) == lit else { throw DrawCheckFailure(message: "Editor view or bulb mode leaked into export") }
+            }
+        }
+        // Non-divisor tile sizes exercise partial bottom and right edges, including shadows cast across a seam.
+        var maxChannelDelta = 0
+        for y in stride(from: 0, to: size.y, by: 11) {
+            for x in stride(from: 0, to: size.x, by: 13) {
+                let w = min(13, size.x - x), h = min(11, size.y - y)
+                let pixels = try await draw(CGRect(x: x, y: y, width: w, height: h))
+                for row in 0..<h {
+                    for i in 0..<(w * 4) {
+                        let reference = lit[((y + row) * size.x + x) * 4 + i]
+                        maxChannelDelta = max(maxChannelDelta, abs(Int(pixels[row * w * 4 + i]) - Int(reference)))
+                    }
+                }
+            }
+        }
+        guard maxChannelDelta <= 2 else { throw DrawCheckFailure(message: "Offscreen tile seam: channel delta \(maxChannelDelta)") }
+        preview.lights[0].enabled = false
+        guard try await draw(whole) != lit else { throw DrawCheckFailure(message: "Turning off the real lamp did not change the file pixels") }
+        print("PASS: export preserves real relight independently of editor view/bulbs; tiled max channel delta \(maxChannelDelta)")
     }
 }

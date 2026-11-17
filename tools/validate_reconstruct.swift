@@ -29,6 +29,8 @@ struct DrawParams {
     var look = SIMD4<Float>(0.12, 1, 1, 1)
     var effects = SIMD4<Float>(1, 1, 1, 0)
     var contentRect = SIMD4<Float>(0,0,1,1)
+    var tileRect = SIMD4<Float>(0,0,1,1)
+    var cameraRect = SIMD4<Float>(0,0,1,1)
 }
 struct CheckFailure: Error, CustomStringConvertible { let description: String }
 func check(_ value: @autoclosure () -> Bool, _ message: String) throws {
@@ -166,7 +168,7 @@ final class Harness {
         print("PASS: original independent of ambient; exact zero-lamp original at 0.50; BGRA color/aspect-fit bounds; ambient 0/0.50/1.20; fixed-lamp monotonic response and deterministic redraw")
     }
     func checkLighting(surface: MTLTexture) throws {
-        try check(MemoryLayout<DrawParams>.stride == 288, "Swift/Metal draw ABI drift")
+        try check(MemoryLayout<DrawParams>.stride == 320, "Swift/Metal draw ABI drift")
         let camera = texture(.bgra8Unorm, width: 2, height: 2)
         let pixels: [UInt8] = [180, 140, 110, 255, 180, 140, 110, 255, 180, 140, 110, 255, 180, 140, 110, 255]
         pixels.withUnsafeBytes { camera.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: 8) }

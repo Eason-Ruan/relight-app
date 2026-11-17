@@ -20,7 +20,7 @@ final class PhotoReconstructionTests: XCTestCase {
     func testPhotoProjectionMatchesAspectFitAndTouchInverseForEveryLightKind() throws {
         for viewport in [CGSize(width: 300, height: 700), CGSize(width: 900, height: 300)] {
             let frame = try frame(viewport: viewport)
-            var state = RenderState(); state.lightingEnabled = true
+            var state = RenderState(); state.lightingEnabled = true; state.productPreview = true
             for (index, kind) in ["point", "spot", "area"].enumerated() {
                 var light = LightState(basePosition: SIMD3(900, 700, 500))
                 light.lightId = kind; light.space = "imageUV"; light.kind = kind
@@ -31,10 +31,14 @@ final class PhotoReconstructionTests: XCTestCase {
                 XCTAssertEqual(roundtrip.x, CGFloat(light.u), accuracy: 1e-6)
                 XCTAssertEqual(roundtrip.y, CGFloat(light.v), accuracy: 1e-6)
                 let lamp = try XCTUnwrap(ReconstructProjection.lamps(frame: frame, state: state, viewport: viewport).last)
-                let aspect = ReconstructProjection.aspect(viewport)
+                let aspect = ReconstructProjection.aspect(CGSize(width:640,height:480))
                 XCTAssertEqual(lamp.kind, index)
-                XCTAssertEqual(lamp.position.x, (Float(display.x) - 0.5) * aspect.x, accuracy: 1e-6)
-                XCTAssertEqual(lamp.position.y, (Float(display.y) - 0.5) * aspect.y, accuracy: 1e-6)
+                XCTAssertEqual(lamp.position.x, (light.u - 0.5) * aspect.x, accuracy: 1e-6)
+                XCTAssertEqual(lamp.position.y, (light.v - 0.5) * aspect.y, accuracy: 1e-6)
+                let marker=ImageGeometry.marker(light,imageSize:CGSize(width:640,height:480),viewport:viewport,imageToDisplay:frame.displayTransform)
+                XCTAssertEqual(marker.center.x,display.x*viewport.width,accuracy:1e-5)
+                XCTAssertEqual(marker.center.y,display.y*viewport.height,accuracy:1e-5)
+                XCTAssertTrue(marker.contains(marker.center))
                 XCTAssertEqual(lamp.position.z, 1.2, accuracy: 1e-6)
                 XCTAssertEqual(lamp.direction, SIMD3(0, 0, -1))
             }
@@ -43,7 +47,7 @@ final class PhotoReconstructionTests: XCTestCase {
 
     func testPhotoAreaSamplesRespectSizeQuaternionAndGestureOverride() throws {
         let viewport = CGSize(width: 640, height: 480), frame = try frame(viewport: viewport)
-        var state = RenderState(); state.lightingEnabled = true
+        var state = RenderState(); state.lightingEnabled = true; state.productPreview = true
         var light = LightState(basePosition: .zero)
         light.lightId = "area"; light.space = "imageUV"; light.kind = "area"
         light.areaWidth = 0.6; light.areaHeight = 0.3

@@ -59,6 +59,7 @@
     "web": "expo start --web",
     "lint": "eslint src",
     "test:apple": "node --test tests/apple-session.test.mjs",
+    "test:photo": "node --test tests/photo-workbench.test.mjs",
     "check:local": "node scripts/check-local.cjs",
     "typecheck": "tsc --noEmit --incremental false",
     "check": "npm run check:local && npm run typecheck && npm run lint",

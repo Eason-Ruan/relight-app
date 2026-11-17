@@ -7,6 +7,8 @@ import UIKit
 public final class SpatialRelightView: ExpoView {
     let onPreviewReady = EventDispatcher()
     let onViewError = EventDispatcher()
+    let onSelectLight = EventDispatcher()
+    let onAimComplete = EventDispatcher()
     private let metalView = MTKView(frame: .zero)
     private var planeCoaching: ARCoachingOverlayView?
     private var runtime: RelightRuntime?
@@ -20,6 +22,8 @@ public final class SpatialRelightView: ExpoView {
     private var gestureGeneration: UInt64 = 0
     private var layoutGeneration: UInt64 = 0
     private var lastReadyRevision: UInt64 = 0
+    private var aimInFlight = false
+    private var photoDragAccepted = false
 
     public required init(appContext: AppContext? = nil) {
         super.init(appContext: appContext)
@@ -127,19 +131,29 @@ public final class SpatialRelightView: ExpoView {
 
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, let runtime, bounds.width > 0, bounds.height > 0 else { return }
-        guard interactionMode != "none" else { return }
+        guard interactionMode != "none", !(runtime.isProductPhoto && renderMode == "camera") else { return }
         let state = runtime.currentState()
+        let point = gesture.location(in: metalView)
         if runtime.sceneMode == "image" {
+            if runtime.isProductPhoto && interactionMode == "light" {
+                if let id = runtime.hitPhotoLight(at:point,viewport:bounds.size) {
+                    setActiveLight(id); onSelectLight(["lightId":id])
+                }
+                return
+            }
+            if interactionMode == "aim" && aimInFlight { return }
             guard let activeLightId,(state["lights"] as? [[String:Any]])?.contains(where: {$0["lightId"] as? String == activeLightId}) == true else {return}
         }
-        let point = gesture.location(in: metalView)
         let normalized: [String: Any] = ["x": point.x / bounds.width, "y": point.y / bounds.height]
         let context = runtime.currentContext()
         let revision = state["viewportRevision"] as? UInt64 ?? 0
         let lightId = activeLightId ?? (state["lights"] as? [[String: Any]])?.first?["lightId"] as? String ?? UUID().uuidString.lowercased()
         let mode = interactionMode,kind=placementKind
+        let generation=gestureGeneration
+        if mode == "aim" { aimInFlight = true }
         let displayedFrame = runtime.displayedGestureFrame
         Task { @MainActor [weak self] in
+            defer { self?.aimInFlight = false }
             do {
                 if mode == "calibrate" {
                     _ = try await runtime.selectCalibration(context, point: normalized, viewportRevision: revision, source: "gesture")
@@ -147,6 +161,11 @@ public final class SpatialRelightView: ExpoView {
                     _ = try await runtime.placeOrMoveLight(context, lightId: lightId, point: normalized, viewportRevision: revision, kind: kind, source: "gesture", displayedFrame: displayedFrame)
                 } else if mode == "aim" {
                     _ = try await runtime.aimLight(context, lightId: lightId, point: normalized, viewportRevision: revision, source: "gesture", displayedFrame: displayedFrame)
+                    if let self, self.runtime === runtime, runtime.isProductPhoto,
+                       self.gestureGeneration == generation, self.activeLightId == lightId {
+                        self.interactionMode = "light"
+                        self.onAimComplete(["lightId":lightId])
+                    }
                 } else { throw RelightError(code: "INVALID_INTERACTION", message: "Unknown interaction mode.") }
             } catch {
                 runtime.emitError(error, context: context)
@@ -156,6 +175,17 @@ public final class SpatialRelightView: ExpoView {
     }
 
     @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
+        guard !(runtime?.isProductPhoto == true && renderMode == "camera"), interactionMode != "none" else { return }
+        if runtime?.isProductPhoto == true {
+            if gesture.state == .began {
+                photoDragAccepted = activeLightId != nil && runtime?.hitPhotoLight(at:gesture.location(in:metalView),viewport:bounds.size) == activeLightId
+            }
+            guard photoDragAccepted else { return }
+            let delta=gesture.translation(in:metalView)
+            handleFreeGesture(gesture,translation:CGPoint(x:delta.x/max(1,bounds.width),y:delta.y/max(1,bounds.height)))
+            if [.ended,.cancelled,.failed].contains(gesture.state) { photoDragAccepted=false }
+            return
+        }
         if runtime?.isReconstruct == true {
             guard bounds.width > 0, bounds.height > 0 else { return }
             let delta = gesture.translation(in:metalView)
@@ -169,7 +199,7 @@ public final class SpatialRelightView: ExpoView {
         drainDrag()
     }
     @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
-        guard runtime?.isReconstruct == true else { return }
+        guard !(runtime?.isProductPhoto == true && renderMode == "camera"), runtime?.isReconstruct == true || runtime?.isProductPhoto == true else { return }
         handleFreeGesture(gesture,scale:gesture.scale)
     }
     private func handleFreeGesture(_ gesture: UIGestureRecognizer, translation: CGPoint = .zero, scale: CGFloat = 1) {

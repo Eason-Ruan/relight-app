@@ -4,9 +4,9 @@ import Metal
 import simd
 
 enum RenderMode: Int, CaseIterable, Identifiable {
-    case camera, relight, depth, normals, calibration
+    case camera, relight, depth, normals, calibration, lightReference
     var id: Int { rawValue }
-    var title: String { ["原图", "补光", "深度", "法线", "校准"][rawValue] }
+    var title: String { ["原图", "补光", "深度", "法线", "校准", "灯位参考"][rawValue] }
 }
 
 struct FrameGeometry: @unchecked Sendable {
@@ -141,11 +141,20 @@ struct LightState: Codable, Sendable {
 
 /// Appearance belongs to the active native session, never a scene/light revision.
 enum RelightLook: String, Sendable { case classic, typegpu }
+enum BulbDisplayMode: String, Sendable { case body, outline, hidden }
 
 struct RenderState: @unchecked Sendable {
     var showBulbs = false
     var productPreview = false
+    var bulbDisplayMode: BulbDisplayMode?
+    var effectiveBulbDisplayMode: BulbDisplayMode { bulbDisplayMode ?? (showBulbs ? .body : .hidden) }
+    var drawsBulbBodies: Bool { effectiveBulbDisplayMode == .body && mode == .relight }
     var markerLights: [LightState] {
+        if imageMode && productPreview {
+            if mode == .lightReference { return lights }
+            guard mode == .relight, effectiveBulbDisplayMode != .hidden, lightingEnabled else { return [] }
+            return lights.filter { $0.enabled && $0.intensity > 0 }
+        }
         guard productPreview else { return lights }
         guard mode == .relight, showBulbs, lightingEnabled else { return [] }
         return lights.filter { $0.enabled && $0.intensity > 0 }
@@ -175,7 +184,7 @@ struct RenderState: @unchecked Sendable {
     var calibrationFailures: [UUID: UInt64] = [:]
     var pendingCalibrationID: UUID?
     mutating func beginARSession(epoch: UInt64, lights: [LightState], awaitingRelocalization: Bool) {
-        self = RenderState(showBulbs: showBulbs, productPreview: productPreview,
+        self = RenderState(showBulbs: showBulbs, productPreview: productPreview, bulbDisplayMode: bulbDisplayMode,
                            ambientExposure: ambientExposure, lights: lights, activeLightId: activeLightId,
                            mode: mode, look: look, epoch: epoch, lightingEnabled: !awaitingRelocalization,
                            depthRevision: depthRevision)

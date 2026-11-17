@@ -34,7 +34,7 @@
     "app:install": "npm --prefix LightStudioRN ci",
     "app:check": "npm --prefix LightStudioRN run check",
     "app:export": "npm --prefix LightStudioRN run export:ios",
-    "check:integration": "pnpm check:handoff && pnpm app:check && npm --prefix LightStudioRN run test:apple"
+    "check:integration": "pnpm check:handoff && pnpm app:check && npm --prefix LightStudioRN run test:apple && npm --prefix LightStudioRN run test:photo"
   },
   "dependencies": {
     "@react-native-community/slider": "5.2.1",

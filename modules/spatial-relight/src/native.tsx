@@ -5,6 +5,8 @@ import type { InteractionMode, LightKind, SceneMetrics, NativeError, RelightLook
 
 type Subscription = { remove(): void };
 type NativeModule = import('./depthart/reconstructContracts').ReconstructNative & import('./depthart/contracts').DepthARTNative & Omit<SpatialRelightAdapter, 'subscribeState' | 'subscribeError' | 'subscribeMetrics'> & {
+  exportPhoto?(request: import('./types').PhotoExportRequest): Promise<import('./types').PhotoExportResult>;
+  shareExport?(uri: string): Promise<{completed: boolean; activity: string; error: string}>;
   reconstructBenchmarkEnabled?(): boolean;
   beginReconstructBenchmark?(): Promise<SessionState>;
   depthARTValidationEnabled(): boolean;
@@ -23,6 +25,8 @@ export interface SpatialRelightViewProps extends ViewProps {
   placementKind?: LightKind;
   onPreviewReady?: (event: { nativeEvent: { sessionId: string; viewportRevision: number } }) => void;
   onViewError?: (event: { nativeEvent: NativeError }) => void;
+  onSelectLight?: (event: {nativeEvent: {lightId: string}}) => void;
+  onAimComplete?: (event: {nativeEvent: {lightId: string}}) => void;
 }
 
 let native: NativeModule | null = null;
@@ -121,6 +125,10 @@ export const spatialRelight: SpatialRelightAdapter = {
     return method(ctx, appearance);
   },
   applyDraft: async (ctx, seq, lights, ambientExposure) => moduleOrThrow().applyDraft(ctx, seq, lights, ambientExposure),
+  flushGestures: async ctx => {
+    const module = moduleOrThrow();
+    return module.flushGestures ? module.flushGestures(ctx) : module.getState(ctx);
+  },
   selectCalibration: async (ctx, point, revision) => moduleOrThrow().selectCalibration(ctx, point, revision),
   placeOrMoveLight: async (ctx, id, point, revision) => moduleOrThrow().placeOrMoveLight(ctx, id, point, revision),
   aimLight: async (ctx, id, point, revision) => {
@@ -156,4 +164,17 @@ export async function readNativeArchiveFiles(mapId: string): Promise<import('./t
   const module=moduleOrThrow();
   if(typeof module.getArchiveFiles!=='function')throw Object.assign(new Error('请重新构建包含归档文件接口的 iOS 开发版本。'),{code:'NATIVE_MODULE_UNAVAILABLE'});
   return module.getArchiveFiles(mapId);
+}
+
+export async function exportPhoto(request: import('./types').PhotoExportRequest): Promise<import('./types').PhotoExportResult> {
+  const method = moduleOrThrow().exportPhoto;
+  if (!method) throw new Error('请更新包含图片导出功能的 iOS 开发构建。');
+  return method(request);
+}
+
+/** Presents system activities, including saving the file to Files. */
+export async function shareExport(uri: string): Promise<{completed: boolean; activity: string; error: string}> {
+  const method = moduleOrThrow().shareExport;
+  if (!method) throw new Error('请更新包含系统分享功能的 iOS 开发构建。');
+  return method(uri);
 }

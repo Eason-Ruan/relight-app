@@ -1,7 +1,7 @@
 import React, {forwardRef, useEffect, useImperativeHandle, useRef, useState} from 'react';
 import {ActivityIndicator, AppState, Pressable, Text, View} from 'react-native';
 import {SpatialRelightView, spatialRelight} from '../../../modules/spatial-relight';
-import type {RelightLook, SessionState} from '../../../modules/spatial-relight';
+import type {BulbDisplayMode, RelightLook, RenderMode, SessionState} from '../../../modules/spatial-relight';
 import type {PhotoLight} from '../../integration/PhotoLighting';
 import type {LightingSnapshotDTO} from '../../core/models/lighting';
 import {PhotoPreviewSession} from './PhotoPreviewSession';
@@ -14,10 +14,14 @@ interface Props {
   technicalDemo?: boolean;
   ambientExposure?: number;
   showBulbs?: boolean;
-  renderMode?: 'camera' | 'relight' | 'depth' | 'normals';
+  bulbDisplayMode?: BulbDisplayMode;
+  renderMode?: RenderMode;
+  onSelectLight?(id: string): void;
+  onAimComplete?(): void;
   onLightsChange(lights: PhotoLight[]): void;
   onReadyChange?(ready: boolean): void;
 }
+const displayMode = (props: Props): BulbDisplayMode => props.bulbDisplayMode ?? (props.showBulbs === undefined ? 'body' : props.showBulbs ? 'body' : 'hidden');
 /** Native events and acknowledgements are owned by one disposable scene generation. */
 export const PhotoRelightPreview = forwardRef<PhotoRelightPreviewHandle, Props>(function PhotoRelightPreview(props, ref) {
   const latest = useRef(props); latest.current = props;
@@ -32,11 +36,11 @@ export const PhotoRelightPreview = forwardRef<PhotoRelightPreviewHandle, Props>(
     const owner = controller.current;
     if (!owner) throw new Error('请等待照片预览就绪');
     owner.setLights(latest.current.lights, false);
-    owner.setAppearance(latest.current.ambientExposure ?? 0.50, latest.current.showBulbs ?? false, false);
+    owner.setAppearance(latest.current.ambientExposure ?? 0.50, displayMode(latest.current), false);
     return owner.capture();
   }, previewExposure: value => {
     latest.current = {...latest.current, ambientExposure: value};
-    controller.current?.setAppearance(value, latest.current.showBulbs ?? false);
+    controller.current?.setAppearance(value, displayMode(latest.current));
   }, completeExposure: async value => {
     latest.current = {...latest.current, ambientExposure: value};
     await controller.current?.completeAppearance(value);
@@ -48,13 +52,13 @@ export const PhotoRelightPreview = forwardRef<PhotoRelightPreviewHandle, Props>(
     const owner = new PhotoPreviewSession(spatialRelight, props, {
       currentLights: () => latest.current.lights,
       currentAmbientExposure: () => latest.current.ambientExposure ?? 0.50,
-      currentShowBulbs: () => latest.current.showBulbs ?? false,
+      currentBulbDisplayMode: () => displayMode(latest.current),
       state: value => {if (current()) setState(value);},
       error: value => {if (current()) setError(value);},
       lights: value => {if (current()) latest.current.onLightsChange(value);},
     }, {technicalDemo: props.technicalDemo});
     controller.current = owner;
-    owner.setLights(latest.current.lights, false); owner.setAppearance(latest.current.ambientExposure ?? 0.50, latest.current.showBulbs ?? false, false); owner.open();
+    owner.setLights(latest.current.lights, false); owner.setAppearance(latest.current.ambientExposure ?? 0.50, displayMode(latest.current), false); owner.open();
     owner.setForeground(AppState.currentState === 'active');
     const activity = AppState.addEventListener('change', value => owner.setForeground(value === 'active'));
     return () => {++generation.current; controller.current = null; activity.remove(); owner.dispose();};
@@ -62,7 +66,7 @@ export const PhotoRelightPreview = forwardRef<PhotoRelightPreviewHandle, Props>(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.workspaceId, props.projectId, props.sourceAssetId, props.sourceUri, props.technicalDemo, attempt]);
   useEffect(() => {controller.current?.setLights(props.lights);}, [props.lights]);
-  useEffect(() => {controller.current?.setAppearance(props.ambientExposure ?? 0.50, props.showBulbs ?? false);}, [props.ambientExposure, props.showBulbs]);
+  useEffect(() => {controller.current?.setAppearance(props.ambientExposure ?? 0.50, displayMode(props));}, [props.ambientExposure, props.showBulbs, props.bulbDisplayMode]);
   useEffect(() => {props.onReadyChange?.(Boolean(state?.canSave && !error && !working));}, [state?.canSave, error, working, props.onReadyChange]);
   async function changeModel(model: 'daV2Small' | 'da3') {
     const owner = controller.current, token = generation.current;
@@ -74,7 +78,7 @@ export const PhotoRelightPreview = forwardRef<PhotoRelightPreviewHandle, Props>(
   }
   const selected = props.lights.find(light => light.id === props.activeLightId);
   return <View style={{flex: 1, minHeight: 0, backgroundColor: '#171D20'}}>
-    {state ? <SpatialRelightView testID="photo-relight-preview" style={{flex: 1}} sessionId={state.sessionId} relightLook={props.relightLook} renderMode={props.renderMode ?? 'relight'} interactionMode={props.renderMode === 'camera' || !props.activeLightId ? 'none' : props.interactionMode ?? 'light'} activeLightId={props.activeLightId ?? undefined} placementKind={selected?.kind ?? 'area'} onPreviewReady={event => controller.current?.previewReady(event.nativeEvent.sessionId)} onViewError={event => controller.current?.viewError(event.nativeEvent)} /> : <ActivityIndicator style={{flex: 1}} color="#DDFB73" />}
+    {state ? <SpatialRelightView testID="photo-relight-preview" style={{flex: 1}} sessionId={state.sessionId} relightLook={props.relightLook} renderMode={props.renderMode ?? 'relight'} interactionMode={props.renderMode === 'camera' ? 'none' : props.interactionMode ?? 'light'} activeLightId={props.activeLightId ?? undefined} placementKind={selected?.kind ?? 'area'} onSelectLight={event => latest.current.onSelectLight?.(event.nativeEvent.lightId)} onAimComplete={() => latest.current.onAimComplete?.()} onPreviewReady={event => controller.current?.previewReady(event.nativeEvent.sessionId)} onViewError={event => controller.current?.viewError(event.nativeEvent)} /> : <ActivityIndicator style={{flex: 1}} color="#DDFB73" />}
     {props.technicalDemo && <View pointerEvents="box-none" testID="photo-demo-depth-model-selector" style={{position: 'absolute', top: 9, left: 9, right: 9, flexDirection: 'row', gap: 6}}>
       {(['daV2Small', 'da3'] as const).map(model => <Pressable key={model} disabled={working || state?.lifecycle !== 'running'} onPress={() => {void changeModel(model);}} accessibilityRole="button" accessibilityState={{selected: state?.depthModel === model, disabled: working || state?.lifecycle !== 'running'}} accessibilityLabel={`切换照片深度模型 ${model}`} style={{backgroundColor: state?.depthModel === model ? '#DDFB73' : '#FFFFFFDD', padding: 8, borderRadius: 12}}><Text style={{fontSize: 10, color: '#202A24'}}>{model === 'da3' ? 'DA3' : 'DA V2'}</Text></Pressable>)}
     </View>}

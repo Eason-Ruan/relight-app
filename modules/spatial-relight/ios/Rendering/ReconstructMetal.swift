@@ -96,7 +96,7 @@ final class ReconstructMetal: @unchecked Sendable {
         return result
     }
 
-    init(device: MTLDevice, resourceBundle: Bundle) throws {
+    init(device: MTLDevice, resourceBundle: Bundle, shaderLibrary: MTLLibrary? = nil) throws {
         self.device = device
         guard let queue = device.makeCommandQueue() else { throw Failure.unavailable }
         self.queue = queue
@@ -104,7 +104,7 @@ final class ReconstructMetal: @unchecked Sendable {
         guard CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache) == kCVReturnSuccess,
               let cache else { throw Failure.unavailable }
         self.cache = cache
-        let library = try device.makeLibrary(URL: RelightResources.shaderLibraryURL(in: resourceBundle))
+        let library = try shaderLibrary ?? device.makeLibrary(URL: RelightResources.shaderLibraryURL(in: resourceBundle))
         var states: [String: MTLComputePipelineState] = [:]
         for name in ["reconstructRangeReset", "reconstructRangeReduce", "reconstructHistogram",
                      "reconstructRangeFinalize", "reconstructNormalize", "reconstructSurface"] {
@@ -333,18 +333,20 @@ final class ReconstructMetal: @unchecked Sendable {
             let displayToImage = simd_float3x3(columns: (SIMD3(Float(inverse.a), Float(inverse.b), 0),
                                                         SIMD3(Float(inverse.c), Float(inverse.d), 0),
                                                         SIMD3(Float(inverse.tx), Float(inverse.ty), 1)))
+            let canonicalPhoto=frame.imageMode && state.productPreview
             let surfaceFromDisplay = validSnapshot.map {
-                frame.imageMode ? $0.surfaceFromDisplay * displayToImage : $0.surfaceFromDisplay
+                frame.imageMode && !canonicalPhoto ? $0.surfaceFromDisplay * displayToImage : $0.surfaceFromDisplay
             } ?? matrix_identity_float3x3
             let short = max(1, min(Float(viewport.width), Float(viewport.height)))
             var uniforms = DrawUniforms(displayToImage: displayToImage, surfaceFromDisplay: surfaceFromDisplay,
                                         color: try colorUniforms(frame.image),
-                                        aspect: SIMD2(Float(viewport.width) / short, Float(viewport.height) / short),
+                                        aspect: canonicalPhoto ? ReconstructProjection.aspect(CGSize(width:frame.geometry.imageWidth,height:frame.geometry.imageHeight)) : SIMD2(Float(viewport.width) / short, Float(viewport.height) / short),
                                         mode: UInt32(state.mode.rawValue), lightCount: UInt32(state.lightingEnabled ? lamps.count : 0),
                                         hasDepth: validSnapshot == nil ? 0 : 1, showBulbs: showBulbs ? 1 : 0,
                                         viewportSize: SIMD2(Float(drawable.texture.width), Float(drawable.texture.height)),
-                                        look: SIMD4(state.ambientExposure, 0.85, 0.22, 0.7), effects: SIMD4(0.55, 1, 1, 0),
-                                        contentRect: validSnapshot?.contentRect ?? SIMD4(0, 0, 1, 1))
+                                        look: SIMD4(state.ambientExposure, 0.85, 0.22, 0.7), effects: SIMD4(0.55, 1, 1, canonicalPhoto ? 1 : 0),
+                                        contentRect: validSnapshot?.contentRect ?? SIMD4(0, 0, 1, 1),
+                                        tileRect: SIMD4(0, 0, 1, 1), cameraRect: SIMD4(0, 0, 1, 1))
             encoder.setRenderPipelineState(renderPipeline)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<DrawUniforms>.stride, index: 0)
             if gpuLamps.isEmpty {
@@ -434,6 +436,75 @@ final class ReconstructMetal: @unchecked Sendable {
                 continuation.resume(returning: value.isFinite && (0...1).contains(value) ? -0.7 + 0.7 * value : nil)
             }
             command.commit()
+        }
+    }
+
+    /// Dedicated headless renderer: retains its immutable whole-image surface while
+    /// only a bounded color/output tile is resident on the GPU. All UVs used for
+    /// lighting, shadows, normals and dither remain whole-image coordinates.
+    func renderPhotoTile(state: RenderState, outputSize: SIMD2<Int>, tile: CGRect,
+                         colorImage: CVPixelBuffer, cameraRect: SIMD4<Float>) async throws -> Data {
+        lock.lock(); let snapshot = latest; lock.unlock()
+        guard let snapshot, let frame = state.frame, frame.imageMode,
+              snapshot.frame.geometry.epoch == state.epoch else { throw Failure.stale }
+        let width = Int(tile.width), height = Int(tile.height)
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+            width: width, height: height, mipmapped: false)
+        descriptor.storageMode = .private; descriptor.usage = [.renderTarget]
+        let rowBytes = (width * 4 + 255) & ~255
+        guard let target = device.makeTexture(descriptor: descriptor),
+              let readback = device.makeBuffer(length: rowBytes * height, options: .storageModeShared),
+              let command = queue.makeCommandBuffer() else { throw Failure.unavailable }
+        // The preceding tile has finished readback before the exporter requests this tile.
+        CVMetalTextureCacheFlush(cache, 0)
+        let camera = try cameraTextures(colorImage)
+        let lamps = Array(ReconstructProjection.lamps(frame: frame, state: state,
+            viewport: CGSize(width: frame.geometry.imageWidth, height: frame.geometry.imageHeight)).prefix(8)).map(GPULamp.init)
+        let imageAspect = Float(frame.geometry.imageWidth) / Float(frame.geometry.imageHeight)
+        var uniforms = DrawUniforms(displayToImage: matrix_identity_float3x3,
+            surfaceFromDisplay: snapshot.surfaceFromDisplay, color: try colorUniforms(colorImage),
+            aspect: SIMD2(max(1, imageAspect), max(1, 1 / imageAspect)),
+            mode: UInt32(RenderMode.relight.rawValue), lightCount: UInt32(lamps.count), hasDepth: 1, showBulbs: 0,
+            viewportSize: SIMD2(Float(outputSize.x), Float(outputSize.y)),
+            look: SIMD4(state.ambientExposure, 0.85, 0.22, 0.7), effects: SIMD4(0.55, 1, 1, 1),
+            contentRect: snapshot.contentRect,
+            tileRect: SIMD4(Float(tile.minX) / Float(outputSize.x), Float(tile.minY) / Float(outputSize.y),
+                           Float(width) / Float(outputSize.x), Float(height) / Float(outputSize.y)), cameraRect: cameraRect)
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .dontCare; pass.colorAttachments[0].storeAction = .store
+        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { throw Failure.unavailable }
+        encoder.setRenderPipelineState(renderPipeline)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<DrawUniforms>.stride, index: 0)
+        if lamps.isEmpty {
+            var zero = GPULamp.zero
+            encoder.setFragmentBytes(&zero, length: MemoryLayout<GPULamp>.stride, index: 1)
+        } else { lamps.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1) } }
+        encoder.setFragmentTexture(camera.y, index: 0); encoder.setFragmentTexture(camera.cbcr, index: 1)
+        encoder.setFragmentTexture(snapshot.slot.texture, index: 2)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); encoder.endEncoding()
+        guard let blit = command.makeBlitCommandEncoder() else { throw Failure.unavailable }
+        blit.copy(from: target, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                  sourceSize: MTLSize(width: width, height: height, depth: 1), to: readback, destinationOffset: 0,
+                  destinationBytesPerRow: rowBytes, destinationBytesPerImage: rowBytes * height)
+        blit.endEncoding()
+        return try await withCheckedThrowingContinuation { continuation in
+            command.addCompletedHandler { [snapshot, camera, target, readback] completed in
+                withExtendedLifetime((snapshot, camera, target)) {
+                    guard completed.status == .completed else {
+                        continuation.resume(throwing: completed.error ?? Failure.commandFailed); return
+                    }
+                    var data = Data(count: width * height * 4)
+                    data.withUnsafeMutableBytes { bytes in
+                        for row in 0..<height {
+                            memcpy(bytes.baseAddress!.advanced(by: row * width * 4),
+                                   readback.contents().advanced(by: row * rowBytes), width * 4)
+                        }
+                    }
+                    continuation.resume(returning: data)
+                }
+            }
+            command.label = "Immutable photo relight export tile"; command.commit()
         }
     }
 
@@ -530,6 +601,7 @@ private extension ReconstructMetal {
         var mode, lightCount, hasDepth, showBulbs: UInt32; var viewportSize: SIMD2<Float>
         var look, effects: SIMD4<Float>
         var contentRect: SIMD4<Float>
+        var tileRect, cameraRect: SIMD4<Float>
     }
     struct DrawKey: Equatable {
         let view: ObjectIdentifier
