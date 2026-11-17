@@ -125,14 +125,17 @@ export function StudioProvider({children}:{children:React.ReactNode}){
     if(templateId&&source!=='photo'){Alert.alert('需要场景转换','个人图片灯光组只能直接用于图片项目。');return null;}
     try {
       const b=bridge();let id:string;
-      if(source==='video')throw new Error('当前原生引擎尚不支持视频补光。');
       if(source==='photo'){
         const result=await ImagePicker.launchImageLibraryAsync({mediaTypes:['images'],allowsEditing:false,quality:1});
         if(result.canceled)return null;
         const asset=result.assets[0];
         return importPhoto(asset.uri,asset.mimeType||'image/jpeg',templateId);
-      }else id=await b.createCamera();
-      if(current.current!==b.store)return null;
+      }else {
+        const permission=await ImagePicker.getCameraPermissionsAsync();
+        if(!permission.granted)return null;
+        id=await b.createCamera();
+      }
+      if(current.current!==b.store){await b.remove(id);return null;}
       setProjects(await b.list());return id;
     }catch(e){
       showError(source==='photo'&&e instanceof Error&&/File unavailable\.?/i.test(e.message)

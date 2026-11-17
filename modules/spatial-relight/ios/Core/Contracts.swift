@@ -159,8 +159,10 @@ struct RenderState: @unchecked Sendable {
         return selectableLights
     }
     var selectableLights: [LightState] {
+        if productPreview && mode == .lightReference {
+            return imageMode || lightingEnabled ? lights : []
+        }
         if imageMode && productPreview {
-            if mode == .lightReference { return lights }
             guard mode == .relight, effectiveBulbDisplayMode != .hidden, lightingEnabled else { return [] }
             return lights.filter { $0.enabled && $0.intensity > 0 }
         }

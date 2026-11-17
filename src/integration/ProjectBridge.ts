@@ -1,6 +1,6 @@
 import type {LocalStore} from '../infrastructure/storage/LocalStore';
 export interface LightingProject {
- id:string;name:string;source:'camera'|'photo'|'video';updatedAt:string;status:'draft'|'previewed';
+ id:string;name:string;source:'camera'|'photo';updatedAt:string;status:'draft'|'previewed';
  style:string;lightCount:number;intensity:number;temperature:number;
 }
 /** Converts persisted business records to display summaries; never creates lighting snapshots. */
@@ -12,8 +12,9 @@ export class ProjectBridge {
       const page=await this.store.projects.list(this.store.workspace.workspaceId,cursor,100);
       for(const project of page.projects) {
         const asset=project.sourceAssetId?await this.store.assets.getMetadata(project.sourceAssetId):null;
+        if(asset?.kind==='video')continue;
         const revision=project.headRevisionId?await this.store.projects.getRevision(project.headRevisionId):null;
-        result.push({id:project.projectId,name:project.name,source:asset?.kind==='video'?'video':asset?'photo':'camera',
+        result.push({id:project.projectId,name:project.name,source:asset?'photo':'camera',
           updatedAt:project.updatedAt,status:'draft',style:'soft',lightCount:revision?.lights.length??0,
           intensity:revision?.lights[0]?.intensityScale??0,temperature:revision?.lights[0]?.colorTemperatureK??0});
       }

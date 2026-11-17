@@ -31,7 +31,7 @@ function AppNavigator() {
         <Stack.Screen name="cloud" options={{ title: '账号与云备份' }} />
         <Stack.Screen name="auth-required" options={{ title: '登录后使用' }} />
         <Stack.Screen name="source" options={{ title: '新建项目' }} />
-        <Stack.Screen name="video-workbench" options={{ title: '视频布光' }} />
+        <Stack.Screen name="camera-permission" options={{ headerShown: false }} />
         <Stack.Screen name="template/[id]" options={{ title: '模板详情' }} />
         <Stack.Screen name="editor/[id]" options={{ headerShown: false }} />
         <Stack.Screen name="guide/[id]" options={{ title: '灯位参考' }} />

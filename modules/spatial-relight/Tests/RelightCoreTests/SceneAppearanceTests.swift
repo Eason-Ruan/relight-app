@@ -54,6 +54,22 @@ final class SceneAppearanceTests: XCTestCase {
         state.lights[0].enabled = false
         XCTAssertTrue(state.markerLights.isEmpty)
     }
+    func testARLightReferenceShowsDisabledAndHiddenLampsOnlyAfterRelocalization() {
+        var state = RenderState()
+        state.productPreview = true
+        state.mode = .lightReference
+        let on = LightState(basePosition: .zero)
+        var off = LightState(basePosition: .zero)
+        off.enabled = false
+        state.lights = [on, off]
+        XCTAssertEqual(state.markerLights.map(\.lightId), [on.lightId, off.lightId])
+        XCTAssertFalse(state.drawsBulbBodies)
+        state.lightingEnabled = false
+        XCTAssertTrue(state.markerLights.isEmpty)
+        state.lightingEnabled = true
+        state.mode = .camera
+        XCTAssertTrue(state.markerLights.isEmpty)
+    }
     func testAmbientRangeAndStrictBridgeTypes() throws {
         XCTAssertNil(try SceneAppearance.parseAmbient(nil))
         for value in [0.0, 0.5, 1.2] { XCTAssertEqual(try SceneAppearance.parseAmbient(value), value) }

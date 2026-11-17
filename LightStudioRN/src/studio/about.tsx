@@ -5,7 +5,7 @@ import { colors } from './theme';
 import { Page } from './ui';
 
 const features: { icon: React.ComponentProps<typeof Ionicons>['name']; title: string; body: string }[] = [
-  { icon: 'camera-outline', title: '预演光影', body: '以相机画面、照片或短视频为素材，预览不同灯位和光线组合的效果。' },
+  { icon: 'camera-outline', title: '预演光影', body: '以实时相机画面或照片为素材，预览不同灯位和光线组合的效果。' },
   { icon: 'sunny-outline', title: '调整多盏灯', body: '规划主光、辅光等光源的方向、强弱、色温与柔和程度，找到合适的画面氛围。' },
   { icon: 'albums-outline', title: '查找与复用模板', body: '按场景和风格寻找布光模板，收藏常用方案，也能保存自己的方案供下次使用。' },
   { icon: 'git-compare-outline', title: '对比与摆灯参考', body: '对比原画面与布光效果，再根据灯位参考把方案用于现场摆灯。' },

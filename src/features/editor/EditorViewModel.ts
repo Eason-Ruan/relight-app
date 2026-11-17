@@ -7,6 +7,8 @@ import { ObservableViewModel } from '../../shared/ObservableViewModel';
 import { hexToLinearRGB, linearRGBToHex } from '../../shared/color';
 
 export interface EditorSnapshot {
+  projectName: string;
+  dirty: boolean;
   phase: 'idle' | 'loading' | 'unsupported' | 'ready' | 'error';
   capabilities: Capabilities | null;
   session: SessionState | null;
@@ -33,13 +35,23 @@ export interface EditorSnapshot {
   referenceImageUri?: string;
 }
 const initialSnapshot = (): EditorSnapshot => ({
-  phase: 'idle', capabilities: null, session: null, drafts: [], draftSeq: 0,
+  projectName: '', dirty: false, phase: 'idle', capabilities: null, session: null, drafts: [], draftSeq: 0,
   renderMode: 'relight', ambientExposure: 0.50, showBulbs: false, interactionMode: 'light', busy: false, applying: false,
   reconstructionBusy: false, error: null, notice: null, colorHex: '#FFE0B8', lastSnapshot: null, restoring: false, restorationPending: false,
 });
 function draftsFrom(state: SessionState): LightDraft[] {
   return state.lights.map(({colorLinearRGB, colorTransformVersion, basePositionM, heightM, ...draft}) => draft);
 
+}
+/** Persisted lighting only: display mode, selection and native observation counters are transient. */
+function lightingFingerprint(lights: LightDraft[], ambientExposure: number): string {
+  return JSON.stringify({ambientExposure, lights: lights.map(light => ({
+    lightId:light.lightId, space:light.space, pose:light.pose, enabled:light.enabled !== false,
+    kind:light.kind ?? 'point', colorMode:light.colorMode,
+    color:light.colorMode === 'temperature' ? light.colorTemperatureK : light.colorInputRGB,
+    intensityScale:light.intensityScale, areaWidth:light.areaWidth, areaHeight:light.areaHeight,
+    softness:light.softness, coneAngleDeg:light.coneAngleDeg,
+  }))});
 }
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -49,6 +61,10 @@ function errorMessage(error: unknown): string {
 
 /** Coordinates native state; an optional port commits captured results to the project service. */
 export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
+  private savedLighting: string | null = null;
+  private historicalRestore = false;
+  private savedPresetRevisionId?: string;
+  private saveWork: Promise<string | null> | null = null;
   private restorationLights: LightDraft[] | null = null;
   private restorationExposure: number | null = null;
   private restorationTargetSeq: number | null = null;
@@ -76,7 +92,17 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
   get technicalDemo(): boolean { return this.options.technicalDemo === true; }
   get reconstruct(): boolean { return this.technicalDemo && this.options.reconstruct === true; }
 
-  private patch(patch: Partial<EditorSnapshot>): void { this.publish({ ...this.snapshot, ...patch }); }
+  private patch(patch: Partial<EditorSnapshot>): void {
+    const next = {...this.snapshot, ...patch};
+    next.dirty = this.historicalRestore || (this.savedLighting !== null && next.appliedPresetRevisionId !== this.savedPresetRevisionId) || (this.savedLighting !== null && lightingFingerprint(next.drafts, next.ambientExposure) !== this.savedLighting);
+    this.publish(next);
+  }
+  private openedLighting(opened: Awaited<ReturnType<ProjectEditorPort['open']>>): void {
+    this.savedPresetRevisionId = opened.sourcePresetRevisionId;
+    this.savedLighting = lightingFingerprint(opened.lights ?? [], opened.ambientExposure ?? .50);
+    this.historicalRestore = !!opened.revisionId && !!opened.headRevisionId && opened.revisionId !== opened.headRevisionId;
+    this.patch({projectName: opened.projectName ?? '', dirty:this.historicalRestore});
+  }
   private context(): SceneContext {
     const session = this.snapshot.session;
     if (!session) throw new Error('场景尚未创建。');
@@ -136,6 +162,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       if (this.projectPort) {
         const opened = await this.projectPort.open();
         if (generation !== this.generation) return;
+        this.openedLighting(opened);
         this.projectId = opened.projectId;
         this.restorationLights = opened.lights ?? null;
         this.restorationExposure = opened.ambientExposure ?? 0.50;
@@ -205,14 +232,15 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     this.restorationLights = null;this.restorationExposure=0.50;this.restorationTargetSeq=null;this.patch({restorationPending:false,appliedPresetRevisionId:undefined});
     await this.createScene(this.generation);
   };
-  readonly restoreLatest = async (): Promise<void> => {
+  readonly restoreLatest = async (revisionId?: string): Promise<void> => {
     if (this.projectPort) {
       if (this.snapshot.busy || !this.snapshot.capabilities?.arSupported) return;
       const generation=this.generation;
       this.patch({busy:true,error:null});
       try {
-        const opened=await this.projectPort.open();
+        const opened=await this.projectPort.open(revisionId);
         if(generation!==this.generation)return;
+        this.openedLighting(opened);
         this.restorationLights=opened.lights??null;
         this.restorationExposure=opened.ambientExposure??0.50;
         this.patch({appliedPresetRevisionId:opened.sourcePresetRevisionId,savedRevisionId:opened.revisionId,referenceImageUri:opened.referenceImageUri,restorationPending:!!opened.lights});
@@ -419,6 +447,8 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     await this.previewAppearance({ambientExposure: this.snapshot.ambientExposure, showBulbs});
   };
   readonly setRenderMode = (renderMode: RenderMode): void => this.patch({ renderMode });
+  readonly projectRenamed = (projectName: string): void => this.patch({projectName});
+  readonly setPreviewMode = (mode: 'camera' | 'relight' | 'lightReference'): void => this.setRenderMode(mode);
   readonly setInteractionMode = (interactionMode: InteractionMode): void => {
     if(interactionMode==='calibrate'&&this.snapshot.session?.pipeline)return;
     this.patch({ interactionMode, placement: undefined });
@@ -442,7 +472,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     return !this.snapshot.busy && !this.snapshot.restorationPending && this.snapshot.session?.lifecycle === 'running';
   }
   private hasFreeSlot(): boolean {
-    if (this.snapshot.drafts.filter(light => light.enabled !== false).length < (this.snapshot.capabilities?.maxLights ?? 1)) return true;
+    if (this.snapshot.drafts.filter(light => light.enabled !== false).length < (this.technicalDemo ? this.snapshot.capabilities?.maxLights ?? 1 : Math.min(8, this.snapshot.capabilities?.maxLights ?? 8))) return true;
     this.patch({error: '已达到同时启用的灯数上限，请先关闭一盏。'});
     return false;
   }
@@ -555,32 +585,69 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     }
   }
 
-  readonly save = async (): Promise<void> => {
-    if (this.snapshot.busy || !this.snapshot.session) return;
+  /** Settle native gestures before deciding whether leaving/restoring would discard edits. */
+  readonly settleInteractions = async (): Promise<void> => {
+    if (this.snapshot.busy) throw new Error('请等待当前操作完成。');
+    const generation = this.generation, sceneGeneration = this.sceneGeneration;
+    this.patch({placement:undefined, interactionMode:'none', busy:true, error:null});
+    try {
+      if (this.snapshot.session && this.engine.flushGestures) this.receive(await this.engine.flushGestures(this.context()));
+      await this.flushDrafts();
+      if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) throw new Error('编辑场景已变化，请重试。');
+    } catch (error) {
+      if (generation === this.generation && sceneGeneration === this.sceneGeneration) this.patch({error:errorMessage(error)});
+      throw error;
+    } finally {
+      if (generation === this.generation && sceneGeneration === this.sceneGeneration) this.patch({busy:false, interactionMode:'light'});
+    }
+  };
+
+  readonly save = (): Promise<string | null> => {
+    if (this.saveWork) return this.saveWork;
+    const work = this.performSave();
+    this.saveWork = work;
+    void work.finally(() => {if (this.saveWork === work) this.saveWork = null;});
+    return work;
+  };
+  private async performSave(): Promise<string | null> {
+    if (this.snapshot.busy || !this.snapshot.session) return null;
     const generation = this.generation;
     const sceneGeneration = this.sceneGeneration;
     this.patch({ busy: true, error: null, notice: null });
     try {
+      // Commit the displayed drag/pinch before applying any queued slider changes.
+      if (this.engine.flushGestures) this.receive(await this.engine.flushGestures(this.context()));
       await this.flushDrafts();
-      if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
+      if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return null;
+      if (this.projectPort && this.snapshot.savedRevisionId && !this.snapshot.dirty && !this.snapshot.restorationPending) {
+        this.patch({notice:'当前布光已保存。'});
+        return this.snapshot.savedRevisionId;
+      }
       const session = this.snapshot.session;
       if (this.snapshot.restorationPending || this.restorationLights || !session?.canSave || session.appliedDraftSeq !== this.snapshot.draftSeq) throw new Error('请等待空间追踪、几何和最新灯光参数就绪后保存。');
       const draftSeq=this.snapshot.draftSeq;
+      const capturedLighting = lightingFingerprint(this.snapshot.drafts, this.snapshot.ambientExposure);
+      const capturedPresetRevisionId = this.snapshot.appliedPresetRevisionId;
       const snapshot = await this.engine.captureSnapshot(this.context(), draftSeq, session.stateRevision);
-      if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return;
+      if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return null;
       if(this.projectPort) {
         const revisionId=this.snapshot.appliedPresetRevisionId
           ?await this.projectPort.save(snapshot,draftSeq,session.stateRevision,this.snapshot.appliedPresetRevisionId)
           :await this.projectPort.save(snapshot,draftSeq,session.stateRevision);
-        if(generation!==this.generation||sceneGeneration!==this.sceneGeneration)return;
+        if(generation!==this.generation||sceneGeneration!==this.sceneGeneration)return null;
+        this.savedPresetRevisionId = capturedPresetRevisionId;
+        this.savedLighting = capturedLighting;
+        this.historicalRestore = false;
         this.patch({lastSnapshot:snapshot,savedRevisionId:revisionId,referenceImageUri:snapshot.referenceImageUri,notice:'项目已保存到本机。'});
+        return revisionId;
       } else this.patch({ lastSnapshot: snapshot, notice: '已保存到本机演示存档。下次恢复时需要回到原场景。' });
     } catch (error) {
       if (generation === this.generation && sceneGeneration === this.sceneGeneration) this.patch({ error: errorMessage(error) });
     } finally {
       if (generation === this.generation && sceneGeneration === this.sceneGeneration) this.patch({ busy: false });
     }
-  };
+    return null;
+  }
 
   /** Supplied by the reference/geometry owner; never inferred from an arbitrary lamp position. */
   readonly setTemplateReference=(reference:SceneReferenceDTO|null):void=>{

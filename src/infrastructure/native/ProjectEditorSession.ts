@@ -16,11 +16,12 @@ export class ProjectEditorSession implements ProjectEditorPort {
   get conversionAvailable(){return this.store.lightTranslation.available;}
   constructor(private readonly store:LocalStore, private readonly projectId:string,
     private readonly archives:ArchiveReader, private selectedRevisionId?:string) {}
-  async open(){
+  async open(revisionId?:string){
+    if(revisionId)this.selectedRevisionId=revisionId;
     const p=await this.store.projects.get(this.projectId);this.head=p.headRevisionId??null;
     const version=this.selectedRevisionId??p.headRevisionId;
 
-    if(!version){this.mapId=undefined;this.savedRevision=undefined;return {projectId:this.projectId};}
+    if(!version){this.mapId=undefined;this.savedRevision=undefined;return {projectId:this.projectId,projectName:p.name};}
     const plan=await this.store.projects.prepareRestore(this.projectId,version);
     if(!plan.map)throw new BusinessError('UNSUPPORTED_CAPABILITY','Image rendering is not implemented by the current native engine.');
     const info=await this.archives(plan.map.mapId).catch(()=>{
@@ -32,7 +33,7 @@ export class ProjectEditorSession implements ProjectEditorPort {
     });
     this.selectedRevisionId=undefined;this.mapId=plan.map.mapId;this.savedRevision=version;
     const source=(await this.store.projects.getRevision(version)).sourcePresetRevisionId;
-    return {projectId:this.projectId,revisionId:version,sourcePresetRevisionId:source,mapId:plan.map.mapId,lights,ambientExposure:plan.snapshot.ambientExposure??0.50,referenceImageUri:info.preview?.uri};
+    return {projectId:this.projectId,projectName:p.name,headRevisionId:p.headRevisionId,revisionId:version,sourcePresetRevisionId:source,mapId:plan.map.mapId,lights,ambientExposure:plan.snapshot.ambientExposure??0.50,referenceImageUri:info.preview?.uri};
   }
   async save(capture:CapturedSnapshot,expectedDraftSeq:number,expectedStateRevision:number,sourcePresetRevisionId?:string){
     if(capture.sourceAssetId!==undefined){

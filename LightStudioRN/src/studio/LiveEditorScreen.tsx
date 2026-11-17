@@ -1,0 +1,215 @@
+import {Ionicons} from '@expo/vector-icons';
+import Slider from '@react-native-community/slider';
+import {EditorViewModel, SpatialRelightView, lightAngles, lightQuaternion, type LightKind, type LightingRevisionDTO, type LocalStore} from '@relight/mobile';
+import {Image} from 'expo-image';
+import {Stack, router, usePreventRemove} from 'expo-router';
+import React, {useCallback, useEffect, useRef, useState, useSyncExternalStore} from 'react';
+import {ActivityIndicator, AppState, BackHandler, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View} from 'react-native';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
+import {runLiveEditorTransition, removeFreshLiveDraft, persistLiveEditorDraft, type LiveEditorIntent, type LiveEditorChoice} from './live-editor-transition';
+
+const ink = '#202A24', paper = '#F4F5EF', muted = '#8B958D', lime = '#DDFB73';
+const labels: Record<LightKind, string> = {point:'点光源', area:'面光源', spot:'聚光灯'};
+type Panel = 'add' | 'manage' | 'adjust' | 'environment' | 'draft' | 'history' | 'exit' | 'complete' | null;
+
+/** Product workbench. The native preview has one owner across tabs, sheets and comparison. */
+export function LiveEditorScreen({id, viewModel, localStore, history, active, fresh = false}: {
+  id: string; viewModel: EditorViewModel; localStore: LocalStore; history: readonly LightingRevisionDTO[]; active: boolean; fresh?:boolean;
+}) {
+  const state = useSyncExternalStore(viewModel.subscribe, viewModel.getSnapshot, viewModel.getSnapshot);
+  const insets = useSafeAreaInsets();
+  const [panel, setPanel] = useState<Panel>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [comparing, setComparing] = useState(false);
+  const [nameDraft, setName] = useState<string>();
+  const name = nameDraft ?? state.projectName;
+  const [leaving, setLeaving] = useState(false);
+  const [metadataBusy, setMetadataBusy] = useState(false);
+  const [transitionBusy, setTransitionBusy] = useState(false);
+  const [pendingIntent, setPendingIntent] = useState<LiveEditorIntent | null>(null);
+  const transitionInFlight = useRef(false);
+  const requestTransitionRef = useRef<(intent:LiveEditorIntent, choice?:LiveEditorChoice) => Promise<void>>(async () => {});
+  const [error, setError] = useState('');
+  const [rollHint, setRollHint] = useState<{id: string; value: number} | null>(null);
+  const session = state.session;
+  const light = state.drafts.find(item => item.lightId === state.selectedLightId);
+  const enabledCount = state.drafts.filter(item => item.enabled !== false).length;
+  const limit = Math.min(8, state.capabilities?.maxLights ?? 8);
+  const editable = session?.lifecycle === 'running' && !state.busy && !state.restorationPending && !metadataBusy && !transitionBusy;
+  const readyToSave = !!session?.canSave && !state.restorationPending && !state.busy && !metadataBusy && !transitionBusy;
+  const angles = light ? lightAngles(light.pose.orientationQuat, rollHint?.id === light.lightId ? rollHint.value : 0) : null;
+  const base = session?.lights.find(item => item.lightId === light?.lightId)?.basePositionM;
+  const height = light?.space === 'arWorld' && base ? Math.max(0, Math.min(3, light.pose.positionM.y - base.y)) : .6;
+
+  useEffect(() => viewModel.connect(), [viewModel]);
+  useEffect(() => {
+    viewModel.setAppActive(active && AppState.currentState === 'active');
+    const subscription = AppState.addEventListener('change', status => {viewModel.setAppActive(active && status === 'active'); if (status !== 'active') setComparing(false);});
+    return () => {subscription.remove(); viewModel.setAppActive(false);};
+  }, [viewModel, active]);
+
+  const disablePrevention = usePreventRemove(active && !leaving, () => {void requestTransitionRef.current({kind:'back'});});
+  const finishLeaving = useCallback(() => {setLeaving(true); disablePrevention(); router.back();}, [disablePrevention]);
+  const executeIntent = useCallback(async (intent:LiveEditorIntent) => {
+    if (intent.kind === 'back') {
+      await removeFreshLiveDraft({fresh,
+        read:() => localStore.projects.get(id),
+        hasRevisions:async () => (await localStore.projects.listRevisions(id)).items.length > 0,
+        remove:() => localStore.projects.remove(id),
+      });
+      finishLeaving(); return;
+    }
+    await viewModel.restoreLatest(intent.revisionId);
+    if (viewModel.getSnapshot().error) throw new Error(viewModel.getSnapshot().error!);
+    setName(undefined);
+    setPanel(null);
+  }, [finishLeaving, fresh, id, localStore, viewModel]);
+
+  async function requestTransition(intent:LiveEditorIntent, choice?:LiveEditorChoice) {
+    if (transitionInFlight.current || state.busy || metadataBusy) return;
+    transitionInFlight.current = true; setTransitionBusy(true); setError(''); setComparing(false);
+    try {
+      const result = await runLiveEditorTransition({
+        intent, choice, prepare:viewModel.settleInteractions,
+        hasChanges:() => viewModel.getSnapshot().dirty || name.trim() !== viewModel.getSnapshot().projectName,
+        save:() => save(), execute:executeIntent,
+      });
+      if (result === 'confirm') {setPendingIntent(intent); setPanel('exit');}
+      else if (result === 'continue') {setPendingIntent(null); setPanel(null);}
+      else if (result === 'complete') setPendingIntent(null);
+    } catch (cause) {setError(cause instanceof Error ? cause.message : '操作失败，请重试');}
+    finally {transitionInFlight.current = false; setTransitionBusy(false);}
+  }
+  // Keep the hardware handler on the latest draft without rebuilding native listeners per gesture.
+  useEffect(() => {requestTransitionRef.current = requestTransition;});
+  useEffect(() => {
+    if (!active) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => {void requestTransitionRef.current({kind:'back'}); return true;});
+    return () => back.remove();
+  }, [active]);
+
+  async function save(): Promise<string | null> {
+    setError('');
+    try {
+      return await persistLiveEditorDraft({name, projectName:viewModel.getSnapshot().projectName,
+        capture:viewModel.save,
+        rename:async savedName => {
+          setMetadataBusy(true);
+          try {await localStore.projects.updateMetadata(id, {name:savedName}); viewModel.projectRenamed(savedName);}
+          finally {setMetadataBusy(false);}
+        },
+      });
+    } catch (cause) {setError(cause instanceof Error ? cause.message : '保存失败，请重试'); return null;}
+  }
+  function closePanel() {if (transitionInFlight.current) return; setPendingIntent(null); setPanel(null); setError('');}
+  function place(kind: LightKind) {viewModel.beginPlacement(kind); setPanel(null); viewModel.setPreviewMode('relight');}
+  async function exportLights() {
+    const revisionId = await save();
+    if (!revisionId) return;
+    setPanel(null);
+    router.push({pathname:'/export/[id]', params:{id, revisionId, type:'lights'}});
+  }
+  const displayedName = name.trim() || state.projectName || '未命名项目';
+  const previewMode = comparing && active ? 'camera' : state.renderMode;
+  function previewStatus() {
+    if (state.phase === 'unsupported') return '此设备暂不支持实时布光';
+    if (state.phase === 'error') return '相机暂未就绪';
+    if (state.restorationPending || session?.tracking === 'relocalizing') return '对准原场景，正在恢复灯位…';
+    if (session?.tracking === 'limited') return '追踪受限，请缓慢移动手机并对准有纹理的物体';
+    if (session?.tracking !== 'normal') return '正在准备空间追踪，请缓慢移动手机…';
+    if (state.placement) return `轻点画面放置${labels[state.placement.kind]}`;
+    if (state.interactionMode === 'aim') return '轻点想要照亮的位置';
+    if (!state.drafts.length) return '轻点画面，在前方 1 米处放置第一盏灯';
+    if (previewMode === 'relight' && session.depthStatus !== 'available') return '灯已放置，正在准备补光…';
+    if (!session.canSave) return '缓慢横移手机，准备可保存的空间地图';
+    return null;
+  }
+  const status = previewStatus();
+  const sheetTitle: Record<Exclude<Panel, null>, string> = {add:'添加灯光', manage:'灯光管理', adjust:light ? labels[light.kind ?? 'point'] : '灯光参数', environment:'环境亮度', draft:'保存草稿', history:'历史版本', exit:pendingIntent?.kind === 'history' ? '切换历史版本？' : '离开实时布光？', complete:'完成当前布光'};
+
+  return <View style={{flex:1, backgroundColor:paper, paddingTop:fullscreen ? 0 : insets.top}}>
+    <Stack.Screen options={{headerShown:false, gestureEnabled:false}} />
+    {!fullscreen ? <>
+      <View style={styles.header}>
+        <Pressable accessibilityLabel="返回" onPress={() => {void requestTransition({kind:'back'});}} style={styles.iconButton}><WorkbenchIcon name="back" /></Pressable>
+        <View style={{flex:1}}><Text style={styles.title}>实时布光</Text><Text numberOfLines={1} style={styles.subtitle}>{displayedName} · {state.dirty || name.trim() !== state.projectName ? '未保存' : state.savedRevisionId ? '已存草稿' : '新项目'}</Text></View>
+        <Pressable accessibilityRole="button" disabled={state.busy} onPress={() => {setError(''); setPanel('draft');}} style={styles.pill}><Text style={styles.small}>存草稿</Text></Pressable>
+        <Pressable accessibilityRole="button" disabled={!editable} onPress={() => setPanel('complete')} style={[styles.pill, {backgroundColor:ink, opacity:editable ? 1 : .45}]}><Text style={[styles.small, {color:'#FFF'}]}>{state.busy ? '保存中' : '下一步'}</Text></Pressable>
+      </View>
+      <View style={styles.tabs}>{([['relight','模拟光效'],['camera','原片'],['lightReference','灯位参考']] as const).map(([mode, label]) => <Pressable accessibilityRole="tab" accessibilityState={{selected:state.renderMode === mode}} key={mode} onPress={() => {viewModel.setPreviewMode(mode); setComparing(false);}} style={[styles.tab, state.renderMode === mode && {backgroundColor:'#FFF'}]}><Text style={{color:state.renderMode === mode ? ink : muted, fontSize:12}}>{label}</Text></Pressable>)}</View>
+    </> : null}
+    <View style={{flex:1, marginHorizontal:fullscreen ? 0 : 16, borderRadius:fullscreen ? 0 : 24, overflow:'hidden', backgroundColor:'#252C26'}}>
+      {session ? <SpatialRelightView testID="live-relight-preview" sessionId={session.sessionId} renderMode={previewMode} relightLook="classic"
+        interactionMode={editable && !comparing && previewMode !== 'camera' && !panel ? state.placement || !state.drafts.length ? 'place' : state.interactionMode : 'none'}
+        activeLightId={state.placement?.lightId ?? state.selectedLightId} placementKind={state.placement?.kind ?? (!state.drafts.length ? 'point' : undefined)}
+        onSelectLight={event => {viewModel.selectLight(event.nativeEvent.lightId); viewModel.setInteractionMode('light');}} onAimComplete={() => viewModel.setInteractionMode('light')}
+        onPreviewReady={event => viewModel.previewReady(event.nativeEvent.sessionId, event.nativeEvent.viewportRevision)} onViewError={event => viewModel.viewError(event.nativeEvent)} style={StyleSheet.absoluteFill} /> : <View style={{flex:1, alignItems:'center', justifyContent:'center'}}><ActivityIndicator color={lime} /></View>}
+      {status ? <View pointerEvents="none" style={{position:'absolute', left:16, right:62, top:16}}><Text style={styles.previewStatus}>{status}</Text></View> : null}
+      <View style={{position:'absolute', right:12, top:12, gap:10}}>
+        <Pressable accessibilityLabel={fullscreen ? '退出全屏' : '全屏预览'} onPress={() => setFullscreen(value => !value)} style={styles.rail}><WorkbenchIcon name="fullscreen" /></Pressable>
+        <Pressable accessibilityLabel="查看历史版本" onPress={() => setPanel('history')} style={styles.rail}><WorkbenchIcon name="folder" /></Pressable>
+        <Pressable accessibilityLabel={state.showBulbs ? '隐藏灯体' : '显示灯体'} disabled={!editable} onPress={() => {void viewModel.toggleBulbs();}} style={styles.rail}><WorkbenchIcon name="eye" /></Pressable>
+      </View>
+      {state.placement || state.interactionMode === 'aim' ? <Pressable onPress={() => {viewModel.cancelPlacement(); viewModel.setInteractionMode('light');}} style={{position:'absolute', bottom:18, alignSelf:'center', backgroundColor:paper, padding:12, borderRadius:24}}><Text style={styles.small}>取消{state.placement ? '放置' : '瞄准'}</Text></Pressable> : null}
+      {state.error || error ? <View style={{position:'absolute', bottom:12, left:12, right:12, backgroundColor:'#FBECE7', padding:12, borderRadius:13}}><Text accessibilityRole="alert" style={{color:'#A34534', fontSize:12}}>{state.error || error}</Text>{state.phase === 'error' ? <Pressable onPress={() => {void viewModel.restoreLatest();}}><Text style={{color:ink, fontSize:12, marginTop:8}}>重试打开相机</Text></Pressable> : null}</View> : null}
+    </View>
+    {!fullscreen ? <>
+      <Pressable accessibilityRole="button" accessibilityLabel="灯光管理" onPress={() => setPanel('manage')} style={{paddingHorizontal:22, paddingTop:17, flexDirection:'row', alignItems:'center'}}>
+        <Text style={{fontSize:15, fontWeight:'700', color:ink, flex:1}}>当前布光 <Text style={{fontSize:11, fontWeight:'400', color:muted}}>{state.drafts.length} 盏灯 · 已开启 {enabledCount}</Text></Text>
+        <Text style={{color:muted, fontSize:12}}>管理 ›</Text>
+      </Pressable>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{flexGrow:0, minHeight:86}} contentContainerStyle={{paddingHorizontal:20, gap:9, paddingVertical:12}}>
+        {state.drafts.length ? state.drafts.map((item, index) => <Pressable accessibilityRole="button" accessibilityLabel={`编辑${labels[item.kind ?? 'point']} ${index + 1}`} key={item.lightId} onPress={() => {viewModel.selectLight(item.lightId); setPanel('adjust');}} style={[styles.lightChip, item.lightId === state.selectedLightId && {backgroundColor:lime}, item.enabled === false && {opacity:.45}]}><LightIcon kind={item.kind ?? 'point'} /><Text style={styles.small}>{labels[item.kind ?? 'point']} {index + 1}</Text></Pressable>) : <Pressable onPress={() => setPanel('add')} style={[styles.lightChip,{flexDirection:'row', gap:10, width:255, backgroundColor:'#E9EDE2'}]}><WorkbenchIcon name="single" /><Text style={{color:muted, fontSize:12}}>添加灯光，开始你的布光练习</Text></Pressable>}
+      </ScrollView>
+      <View style={{flexDirection:'row', alignItems:'center', paddingHorizontal:24, paddingBottom:Math.max(14,insets.bottom), gap:20}}>
+        <Pressable accessibilityLabel="调整环境亮度" onPress={() => setPanel('environment')} style={{flex:1, alignItems:'center', gap:5}}><Ionicons name="sunny-outline" size={22} color={ink} /><Text style={styles.small}>环境亮度</Text></Pressable>
+        <Pressable accessibilityLabel="添加灯光" disabled={!editable} onPress={() => setPanel('add')} style={{width:58, height:58, borderRadius:29, backgroundColor:ink, alignItems:'center', justifyContent:'center', opacity:editable ? 1 : .4}}><Ionicons name="add" size={27} color={lime} /></Pressable>
+        <Pressable accessibilityLabel="长按看原片" onPressIn={() => setComparing(true)} onPressOut={() => setComparing(false)} style={{flex:1, alignItems:'center', gap:5}}><WorkbenchIcon name="eye" /><Text style={styles.small}>长按看原片</Text></Pressable>
+      </View>
+    </> : null}
+    {panel ? <View style={styles.overlay}><Pressable accessibilityLabel="关闭面板" style={StyleSheet.absoluteFill} onPress={closePanel} /><View style={[styles.sheet, {paddingBottom:Math.max(insets.bottom,20)}]}>
+      <View style={styles.sheetHeader}><Text style={{color:ink, fontWeight:'800', fontSize:20, flex:1}}>{sheetTitle[panel]}</Text><Pressable accessibilityLabel="关闭面板" onPress={closePanel} style={styles.iconButton}><Ionicons name="close" size={20} color={ink} /></Pressable></View>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom:10}}>
+        {panel === 'add' ? <><Text style={styles.help}>选好灯型后，轻点画面放在前方 1 米处。</Text>{(['point','area','spot'] as const).map(kind => <Action key={kind} title={`＋ ${labels[kind]}`} disabled={!editable || enabledCount >= limit} onPress={() => place(kind)} />)}{enabledCount >= limit ? <><Text style={styles.help}>最多同时启用 {limit} 盏灯，请先关闭其他灯光。</Text><Action title="管理灯光" secondary onPress={() => setPanel('manage')} /></> : null}</> : null}
+        {panel === 'manage' ? <>{state.drafts.length ? state.drafts.map((item,index) => <View key={item.lightId} style={{flexDirection:'row', alignItems:'center', gap:8, paddingVertical:9}}><LightIcon kind={item.kind ?? 'point'} /><Pressable style={{flex:1}} onPress={() => {viewModel.selectLight(item.lightId); setPanel('adjust');}}><Text style={styles.small}>{labels[item.kind ?? 'point']} {index + 1}{item.lightId === state.selectedLightId ? ' · 已选中' : ''}</Text></Pressable><Switch accessibilityLabel={`启用灯光 ${index + 1}`} disabled={!editable || (item.enabled === false && enabledCount >= limit)} value={item.enabled !== false} onValueChange={() => viewModel.toggleLight(item.lightId)} trackColor={{true:lime}} /><Pressable accessibilityLabel={`删除灯光 ${index + 1}`} disabled={!editable} onPress={() => viewModel.deleteLight(item.lightId)} style={{padding:10}}><Ionicons name="trash-outline" color="#A35338" size={19} /></Pressable></View>) : <Text style={styles.help}>还没有灯光，轻点画面即可放置第一盏灯。</Text>}<Action title="添加灯光" disabled={!editable || enabledCount >= limit} onPress={() => setPanel('add')} /></> : null}
+        {panel === 'environment' ? <><Text style={styles.help}>控制画面原有光线的亮度，不添加灯光也可以调整。</Text><Control label="环境亮度" value={state.ambientExposure} min={0} max={1.2} unit="" disabled={!editable} onChange={viewModel.setAmbientExposure} onComplete={viewModel.completeAmbientExposure} /><Action title="恢复默认" secondary onPress={viewModel.resetAmbientExposure} disabled={!editable} /></> : null}
+        {panel === 'adjust' && light ? <>
+          <View style={{flexDirection:'row', gap:8}}><Action title="移动灯光" disabled={!editable} onPress={() => {viewModel.setInteractionMode('light'); closePanel();}} />{light.kind === 'area' || light.kind === 'spot' ? <Action title="点选照向位置" disabled={!editable} secondary onPress={() => {viewModel.setInteractionMode('aim'); closePanel();}} /> : null}</View>
+          <Control label="相对灯座高度" value={height} min={0} max={3} unit="m" disabled={!editable} onChange={viewModel.setHeight} onComplete={viewModel.completeHeight} />
+          <Control label="强度" value={light.intensityScale} min={0} max={4} unit="×" disabled={!editable} onChange={viewModel.setIntensity} onComplete={viewModel.completeIntensity} />
+          {angles && (light.kind === 'area' || light.kind === 'spot') ? <>
+            {(['yaw','pitch',...(light.kind === 'area' ? ['roll'] : [])] as ('yaw'|'pitch'|'roll')[]).map(axis => <Control key={axis} label={{yaw:'水平朝向',pitch:'俯仰',roll:'面内旋转'}[axis]} value={angles[axis]} min={axis === 'pitch' ? -90 : -180} max={axis === 'pitch' ? 90 : 180} unit="°" disabled={!editable} onChange={value => {const next = {...angles,[axis]:value}; setRollHint({id:light.lightId,value:next.roll}); viewModel.setOrientation(lightQuaternion(next));}} />)}
+            {light.kind === 'area' ? <><Control label="灯面宽度" value={light.areaWidth} min={.05} max={2} unit="m" disabled={!editable} onChange={value => viewModel.setShapeValue('areaWidth',value)} /><Control label="灯面高度" value={light.areaHeight} min={.05} max={2} unit="m" disabled={!editable} onChange={value => viewModel.setShapeValue('areaHeight',value)} /></> : <Control label="光束全角" value={light.coneAngleDeg} min={5} max={120} unit="°" disabled={!editable} onChange={value => viewModel.setShapeValue('coneAngleDeg',value)} />}
+            <Control label="边缘柔和度" value={light.softness * 100} min={0} max={100} unit="%" disabled={!editable} onChange={value => viewModel.setShapeValue('softness',value / 100)} />
+          </> : null}
+          <View style={{flexDirection:'row', gap:8}}><Action title="RGB 颜色" secondary={light.colorMode !== 'rgb'} disabled={!editable} onPress={() => viewModel.applyColor()} /><Action title="色温" secondary={light.colorMode !== 'temperature'} disabled={!editable} onPress={() => viewModel.setTemperature(light.colorTemperatureK ?? 5500)} /></View>
+          {light.colorMode === 'temperature' ? <Control label="色温" value={light.colorTemperatureK ?? 5500} min={2700} max={8000} unit="K" disabled={!editable} onChange={viewModel.setTemperature} /> : <><View style={{flexDirection:'row', alignItems:'center', gap:10, marginTop:12}}><TextInput accessibilityLabel="六位 RGB 颜色" value={state.colorHex} onChangeText={viewModel.setColorInput} autoCapitalize="characters" maxLength={7} autoCorrect={false} editable={editable} onSubmitEditing={() => viewModel.applyColor()} style={styles.input} /><Action title="应用" disabled={!editable} onPress={() => viewModel.applyColor()} /></View><View style={{flexDirection:'row', gap:12, marginVertical:14}}>{['#FFFFFF','#FFE0B8','#A9CDFF','#FF7D9C'].map(hex => <Pressable accessibilityLabel={`颜色 ${hex}`} key={hex} disabled={!editable} onPress={() => viewModel.applyColor(hex)} style={{width:35,height:35,borderRadius:18,backgroundColor:hex,borderWidth:1,borderColor:'#D8DFD2'}} />)}</View></>}
+          <Action title="完成调整" onPress={closePanel} />
+        </> : null}
+        {panel === 'history' ? <><Text style={styles.help}>选择已保存版本恢复到原场景；继续修改后保存为新版本。</Text>{history.length ? history.map((revision,index) => <Action key={revision.revisionId} title={`${index === 0 ? '最近保存' : `版本 ${history.length-index}`} · ${revision.lights.length} 盏灯 · ${new Date(revision.createdAt).toLocaleString()}`} disabled={state.busy} secondary onPress={() => {void requestTransition({kind:'history', revisionId:revision.revisionId});}} />) : <Text style={styles.help}>保存草稿后，这里会显示历史版本。</Text>}</> : null}
+        {panel === 'draft' ? <><Text style={styles.help}>灯光、环境亮度和场景位置会保存到本机项目。</Text><TextInput accessibilityLabel="项目名称" value={name} onChangeText={setName} placeholder="输入项目名称" style={styles.input} /><Action title="保存草稿" disabled={!readyToSave} onPress={() => {void save().then(revision => {if (revision) closePanel();});}} /></> : null}
+        {panel === 'complete' ? <><Text style={styles.help}>{displayedName} · {state.drafts.length} 盏灯</Text><Action title="保存项目" disabled={!readyToSave} onPress={() => {void save().then(revision => {if (revision) closePanel();});}} /><Action title="导出灯光信息" disabled={!readyToSave} onPress={() => {void exportLights();}} /><Action title="继续编辑" secondary onPress={closePanel} /></> : null}
+        {panel === 'exit' && pendingIntent ? <><Text style={styles.help}>当前布光有未保存的更改。{pendingIntent.kind === 'history' ? '切换前可以保存当前版本，或放弃更改。' : '保存后下次可回到原场景继续编辑。'}</Text><Action title={pendingIntent.kind === 'history' ? '保存并切换' : '保存并离开'} disabled={!readyToSave} onPress={() => {void requestTransition(pendingIntent, 'save');}} /><Action title="继续编辑" disabled={transitionBusy} secondary onPress={() => {void requestTransition(pendingIntent, 'continue');}} /><Pressable disabled={state.busy || metadataBusy || transitionBusy} onPress={() => {void requestTransition(pendingIntent, 'discard');}} style={{alignItems:'center',padding:17}}><Text style={{color:'#A35338',fontSize:13}}>{pendingIntent.kind === 'history' ? '放弃更改并切换' : '不保存并离开'}</Text></Pressable></> : null}
+        {error || state.error ? <Text accessibilityRole="alert" style={{color:'#A34534', fontSize:12, marginTop:12}}>{error || state.error}</Text> : null}
+      </ScrollView>
+    </View></View> : null}
+    {(state.busy || transitionBusy) && session?.lifecycle === 'running' || metadataBusy ? <View style={[styles.overlay,{alignItems:'center',justifyContent:'center'}]}><ActivityIndicator color={lime} /><Text style={{color:'#FFF',padding:12}}>{transitionBusy ? '正在整理当前布光…' : '正在保存布光…'}</Text></View> : null}
+  </View>;
+}
+
+function Control({label,value,min,max,unit,disabled,onChange,onComplete = onChange}: {label:string;value:number;min:number;max:number;unit:string;disabled?:boolean;onChange(value:number):void;onComplete?(value:number):void}) {
+  return <View style={{marginTop:16}}><View style={{flexDirection:'row',justifyContent:'space-between'}}><Text style={{fontSize:13,color:muted}}>{label}</Text><Text style={{color:ink,fontSize:18}}>{unit === 'm' || unit === '×' || !unit ? value.toFixed(2) : Math.round(value)} {unit}</Text></View><Slider accessibilityLabel={label} minimumValue={min} maximumValue={max} value={value} disabled={disabled} onValueChange={onChange} onSlidingComplete={onComplete} minimumTrackTintColor={lime} maximumTrackTintColor="#DFE5D8" thumbTintColor={ink} /></View>;
+}
+function Action({title,onPress,secondary = false,disabled = false}: {title:string;onPress():void;secondary?:boolean;disabled?:boolean}) {return <Pressable accessibilityRole="button" accessibilityState={{disabled}} disabled={disabled} onPress={onPress} style={{flex:1, minHeight:44, alignItems:'center',justifyContent:'center',backgroundColor:secondary ? '#FFF' : lime,borderRadius:14,padding:12,marginTop:9,opacity:disabled ? .4 : 1}}><Text style={{color:ink,fontSize:13}}>{title}</Text></Pressable>;}
+const icons = {
+  back:{source:require('../../assets/photo-workbench/back.svg'),width:10,height:18},
+  fullscreen:{source:require('../../assets/photo-workbench/fullscreen.svg'),width:20,height:20},
+  folder:{source:require('../../assets/photo-workbench/folder.svg'),width:20,height:16},
+  eye:{source:require('../../assets/photo-workbench/eye.svg'),width:22,height:14},
+  single:{source:require('../../assets/photo-workbench/single.svg'),width:22,height:22},
+};
+function WorkbenchIcon({name}: {name:keyof typeof icons}) {const icon = icons[name];return <Image source={icon.source} style={{width:icon.width,height:icon.height}} contentFit="contain" />;}
+function LightIcon({kind}: {kind:LightKind}) {return <View style={{width:28,height:32,alignItems:'center',justifyContent:'center'}}>{kind === 'area' ? <><Image source={require('../../assets/photo-workbench/area-body.svg')} style={{position:'absolute',top:1,width:24,height:23}} /><Image source={require('../../assets/photo-workbench/area-stem.svg')} style={{position:'absolute',top:24,width:1.6,height:6.6}} /></> : kind === 'spot' ? <><Image source={require('../../assets/photo-workbench/spot-body.svg')} style={{position:'absolute',top:2,width:20,height:16}} /><Image source={require('../../assets/photo-workbench/spot-stem.svg')} style={{position:'absolute',top:18,width:13.6,height:12.6}} /></> : <Image source={require('../../assets/photo-workbench/point.svg')} style={{width:24,height:24}} />}</View>;}
+const styles = StyleSheet.create({
+  header:{height:60,paddingHorizontal:20,flexDirection:'row',alignItems:'center',gap:9},title:{color:ink,fontSize:18,fontWeight:'800'},subtitle:{color:muted,fontSize:10,marginTop:3},small:{color:ink,fontSize:12},iconButton:{width:36,height:40,borderRadius:15,backgroundColor:'#FFF',alignItems:'center',justifyContent:'center'},pill:{backgroundColor:'#FFF',borderRadius:22,paddingHorizontal:15,paddingVertical:12},tabs:{marginHorizontal:20,marginBottom:12,marginTop:6,height:36,backgroundColor:'#E8EAE5',borderRadius:19,padding:3,flexDirection:'row'},tab:{flex:1,alignItems:'center',justifyContent:'center',borderRadius:16},rail:{width:38,height:38,borderRadius:19,backgroundColor:'#F4F5EFEB',alignItems:'center',justifyContent:'center'},previewStatus:{color:'#FFF',backgroundColor:'#202A2477',padding:9,borderRadius:12,fontSize:11,alignSelf:'flex-start',lineHeight:17},lightChip:{backgroundColor:'#FFF',borderRadius:16,paddingHorizontal:16,paddingVertical:8,alignItems:'center',justifyContent:'center',gap:5,minWidth:94},overlay:{position:'absolute',inset:0,backgroundColor:'#202A2455',justifyContent:'flex-end'},sheet:{maxHeight:'78%',backgroundColor:paper,borderTopLeftRadius:26,borderTopRightRadius:26,padding:22},sheetHeader:{flexDirection:'row',alignItems:'center',gap:10,marginBottom:10},help:{color:muted,fontSize:12,lineHeight:20,marginBottom:10},input:{flex:1,minHeight:44,backgroundColor:'#FFF',borderRadius:12,color:ink,paddingHorizontal:14,paddingVertical:12,fontSize:14},
+});

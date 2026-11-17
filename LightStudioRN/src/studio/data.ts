@@ -1,4 +1,4 @@
-export type MediaSource = 'camera' | 'photo' | 'video';
+export type MediaSource = 'camera' | 'photo';
 export type ProjectStatus = 'draft' | 'previewed';
 
 export type LightingProject = {
@@ -28,7 +28,6 @@ export type LightingTemplate = {
 export const sourceNames: Record<MediaSource, string> = {
   camera: '实时相机',
   photo: '图片',
-  video: '视频',
 };
 
 export const templates: LightingTemplate[] = [

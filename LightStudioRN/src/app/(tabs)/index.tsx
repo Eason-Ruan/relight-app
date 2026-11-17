@@ -9,9 +9,8 @@ import { colors } from '@/studio/theme';
 import { Page, PageTitle, ProjectCard, SectionHeader, TemplateCard, EmptyState } from '@/studio/ui';
 
 const shortcuts: { source: MediaSource; title: string; icon: React.ComponentProps<typeof Ionicons>['name'] }[] = [
-  { source: 'camera', title: '实时相机', icon: 'camera-outline' },
-  { source: 'photo', title: '导入图片', icon: 'image-outline' },
-  { source: 'video', title: '导入视频', icon: 'videocam-outline' },
+  { source: 'photo', title: '照片布光', icon: 'image-outline' },
+  { source: 'camera', title: '实时布光', icon: 'camera-outline' },
 ];
 
 export default function HomeScreen() {
@@ -32,7 +31,7 @@ export default function HomeScreen() {
       </Pressable>
     </LinearGradient>
     <View style={{ flexDirection: 'row', gap: 9, marginBottom: 26 }}>
-      {shortcuts.map((item) => <Pressable key={item.source} onPress={() => router.push('/source')} style={{ flex: 1, backgroundColor: colors.white, borderRadius: 15, padding: 13, height: 89, justifyContent: 'space-between' }} accessibilityRole="button">
+      {shortcuts.map((item) => <Pressable key={item.source} onPress={() => router.push(item.source === 'camera' ? '/camera-permission' : { pathname: '/source', params: { source: 'photo' } })} style={{ flex: 1, backgroundColor: colors.white, borderRadius: 15, padding: 13, height: 89, justifyContent: 'space-between' }} accessibilityRole="button">
         <Ionicons name={item.icon} size={22} color={colors.ink} /><Text style={{ color: colors.ink, fontWeight: '700', fontSize: 11 }}>{item.title}</Text>
       </Pressable>)}
     </View>

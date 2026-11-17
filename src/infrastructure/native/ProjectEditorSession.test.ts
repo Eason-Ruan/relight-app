@@ -30,6 +30,7 @@ describe('native-to-project persistence boundary (synthetic native capture, real
     const revision=await session.save({...h.capture,ambientExposure:0.85},3,7);
     const reopened=await h.reopen();
     const opened=await new ProjectEditorSession(reopened,h.p.projectId,h.reader).open();
+    expect(opened.projectName).toBe('AR project');expect(opened.headRevisionId).toBe(revision);
     expect(opened.revisionId).toBe(revision);expect(opened.mapId).toBe(h.capture.mapId);
     expect(opened.lights?.[0].intensityScale).toBe(h.capture.lights[0].intensityScale);
     expect(opened.ambientExposure).toBe(0.85);

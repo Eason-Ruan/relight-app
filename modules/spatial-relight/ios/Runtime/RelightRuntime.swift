@@ -575,6 +575,12 @@ final class RelightRuntime {
     }
     var displayedGestureFrame: FramePacket? { isReconstruct ? exchange.read().shownFrame : nil }
     var isProductPhoto: Bool { sceneMode == "image" && productReconstruct }
+    var isProductAR: Bool { sceneMode == "ar" && productReconstruct }
+    func referenceLight(at point: CGPoint) -> String? {
+        let state = exchange.read()
+        guard isProductAR, state.mode == .lightReference else { return nil }
+        return renderer.referenceLight(at: point, lights: state.selectableLights)
+    }
 
     func beginFreeGesture(id: String) -> Bool {
         cancelFreeGesture()

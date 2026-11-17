@@ -235,7 +235,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
             if let frame = state.shownFrame {
                 if let light = state.gestureLight, let index = state.lights.firstIndex(where: { $0.lightId == light.lightId }) { state.lights[index] = light }
                 updateLampMarkers(view: view, frame: frame, state: state)
-            }
+            } else { lampMarkers.values.forEach { $0.isHidden = true } }
             return
         }
         let now = ProcessInfo.processInfo.systemUptime
@@ -606,10 +606,7 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
                 let enabled=light.enabled && light.intensity > 0
                 layer.lineDashPattern=enabled ? nil : [3,3]; layer.opacity=enabled ? 1 : 0.35
                 layer.strokeColor=UIColor(red:CGFloat(light.color.x),green:CGFloat(light.color.y),blue:CGFloat(light.color.z),alpha:1).cgColor
-                let label=(layer.sublayers?.first as? CATextLayer) ?? CATextLayer()
-                if label.superlayer == nil { label.contentsScale=view.contentScaleFactor; label.fontSize=12; label.alignmentMode = .center; layer.addSublayer(label) }
-                label.string=String((state.lights.firstIndex(where:{$0.lightId == light.lightId}) ?? 0)+1)
-                label.foregroundColor=layer.strokeColor; label.frame=CGRect(x:marker.center.x+12,y:marker.center.y-22,width:22,height:18)
+                updateLampNumber(layer, light: light, state: state, center: marker.center, scale: view.contentScaleFactor)
                 layer.isHidden=false
                 continue
             }
@@ -625,6 +622,9 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
                 let projected = corners.compactMap(project)
                 if projected.count == 4 { path.addLines(between: projected); path.closeSubpath() }
                 else { path.addRect(CGRect(x: center.x - 12, y: center.y - 8, width: 24, height: 16)) }
+                if state.productPreview, state.mode == .lightReference, let tip = project(position + forward * 0.25) {
+                    path.move(to: center); path.addLine(to: tip)
+                }
                 path.addEllipse(in: CGRect(x: center.x - 3, y: center.y - 3, width: 6, height: 6))
             } else if light.kind == "spot" {
                 var tip = project(position + forward * 0.3)
@@ -652,8 +652,31 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
             layer.opacity = light.enabled ? 1 : 0.45
             layer.strokeColor = UIColor(red: CGFloat(light.color.x), green: CGFloat(light.color.y),
                                         blue: CGFloat(light.color.z), alpha: 1).cgColor
+            if state.productPreview && state.mode == .lightReference {
+                layer.fillColor = nil
+                updateLampNumber(layer, light: light, state: state, center: center, scale: view.contentScaleFactor)
+            }
             layer.isHidden = false
         }
+    }
+
+    @MainActor private func updateLampNumber(_ layer: CAShapeLayer, light: LightState, state: RenderState, center: CGPoint, scale: CGFloat) {
+        guard let index = state.lights.firstIndex(where: { $0.lightId == light.lightId }) else { return }
+        let label = layer.sublayers?.first as? CATextLayer ?? CATextLayer()
+        if label.superlayer == nil {
+            label.contentsScale = scale; label.fontSize = 12; label.alignmentMode = .center
+            layer.addSublayer(label)
+        }
+        label.string = String(index + 1)
+        label.foregroundColor = layer.strokeColor
+        label.frame = CGRect(x: center.x + 12, y: center.y - 22, width: 22, height: 18)
+    }
+
+    @MainActor func referenceLight(at point: CGPoint, lights: [LightState]) -> String? {
+        lights.reversed().first { light in
+            guard let layer = lampMarkers[light.lightId], !layer.isHidden, let path = layer.path else { return false }
+            return path.contains(point) || path.copy(strokingWithWidth: 24, lineCap: .round, lineJoin: .round, miterLimit: 2).contains(point)
+        }?.lightId
     }
 
     private static func orientation(_ light: LightState) -> simd_quatf {

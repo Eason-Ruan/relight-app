@@ -3,12 +3,12 @@ import type {PresetRevisionDTO,SavePresetOptionsDTO} from '../preset/models/cont
 import type {LightCapabilitiesDTO} from '../translation/models/contracts';
 import type { CapturedSnapshot, LightDraft } from '../../../modules/spatial-relight/src/types';
 export interface ProjectEditorOpenResult {
-  projectId: string; revisionId?: string; mapId?: string; sourcePresetRevisionId?:string;
+  projectId: string; projectName?: string; headRevisionId?: string; revisionId?: string; mapId?: string; sourcePresetRevisionId?:string;
   lights?: LightDraft[]; ambientExposure?: number; referenceImageUri?: string;
 }
 /** ViewModel captures authoritative native state; this port commits business data afterward. */
 export interface ProjectEditorPort {
-  open(): Promise<ProjectEditorOpenResult>;
+  open(revisionId?: string): Promise<ProjectEditorOpenResult>;
   readonly conversionAvailable?:boolean;
   preparePreset?(revisionId:string,reference:SceneReferenceDTO|null,capabilities:LightCapabilitiesDTO):Promise<TranslationResultDTO<readonly LightDraft[]>>;
   saveAsPreset?(reference:SceneReferenceDTO|null,options?:SavePresetOptionsDTO):Promise<TranslationResultDTO<PresetRevisionDTO>>;

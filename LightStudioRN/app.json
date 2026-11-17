@@ -27,7 +27,6 @@
     },
     "plugins": [
       "expo-router",
-      "expo-video",
       [
         "expo-splash-screen",
         {
@@ -40,7 +39,9 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "允许打光助手选择照片，用于创建本机布光项目。"
+          "photosPermission": "允许打光助手选择照片，用于创建本机布光项目。",
+          "cameraPermission": "允许打光助手使用相机，用于实时补光与空间定位。",
+          "microphonePermission": false
         }
       ]
     ],

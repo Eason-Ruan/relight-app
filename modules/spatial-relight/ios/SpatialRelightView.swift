@@ -23,6 +23,7 @@ public final class SpatialRelightView: ExpoView {
     private var layoutGeneration: UInt64 = 0
     private var lastReadyRevision: UInt64 = 0
     private var aimInFlight = false
+    private var placementInFlight = false
     private var photoDragAccepted = false
 
     public required init(appContext: AppContext? = nil) {
@@ -131,9 +132,17 @@ public final class SpatialRelightView: ExpoView {
 
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, let runtime, bounds.width > 0, bounds.height > 0 else { return }
-        guard interactionMode != "none", !(runtime.isProductPhoto && renderMode == "camera") else { return }
+        guard interactionMode != "none", !((runtime.isProductPhoto || runtime.isProductAR) && renderMode == "camera") else { return }
         let state = runtime.currentState()
         let point = gesture.location(in: metalView)
+        if runtime.isProductAR && interactionMode == "light" {
+            if let id = runtime.referenceLight(at: point) {
+                setActiveLight(id); onSelectLight(["lightId": id])
+            }
+            return
+        }
+        if interactionMode == "place" && (!runtime.isProductAR || placementInFlight) { return }
+        if interactionMode == "aim" && aimInFlight { return }
         if runtime.sceneMode == "image" {
             if runtime.isProductPhoto && interactionMode == "light" {
                 if let id = runtime.hitPhotoLight(at:point,viewport:bounds.size) {
@@ -141,27 +150,35 @@ public final class SpatialRelightView: ExpoView {
                 }
                 return
             }
-            if interactionMode == "aim" && aimInFlight { return }
             guard let activeLightId,(state["lights"] as? [[String:Any]])?.contains(where: {$0["lightId"] as? String == activeLightId}) == true else {return}
         }
         let normalized: [String: Any] = ["x": point.x / bounds.width, "y": point.y / bounds.height]
         let context = runtime.currentContext()
         let revision = state["viewportRevision"] as? UInt64 ?? 0
-        let lightId = activeLightId ?? (state["lights"] as? [[String: Any]])?.first?["lightId"] as? String ?? UUID().uuidString.lowercased()
         let mode = interactionMode,kind=placementKind
+        let lights = state["lights"] as? [[String: Any]] ?? []
+        let lightId = activeLightId ?? (mode == "place" ? nil : lights.first?["lightId"] as? String) ?? UUID().uuidString.lowercased()
+        if mode == "place" {
+            // React may still be displaying the placement prompt after the native commit.
+            if lights.contains(where: { $0["lightId"] as? String == lightId }) || (activeLightId == nil && !lights.isEmpty) { return }
+            placementInFlight = true
+        }
         let generation=gestureGeneration
         if mode == "aim" { aimInFlight = true }
         let displayedFrame = runtime.displayedGestureFrame
         Task { @MainActor [weak self] in
-            defer { self?.aimInFlight = false }
+            defer {
+                if mode == "place" { self?.placementInFlight = false }
+                if mode == "aim" { self?.aimInFlight = false }
+            }
             do {
                 if mode == "calibrate" {
                     _ = try await runtime.selectCalibration(context, point: normalized, viewportRevision: revision, source: "gesture")
-                } else if mode == "light" {
+                } else if mode == "light" || mode == "place" {
                     _ = try await runtime.placeOrMoveLight(context, lightId: lightId, point: normalized, viewportRevision: revision, kind: kind, source: "gesture", displayedFrame: displayedFrame)
                 } else if mode == "aim" {
                     _ = try await runtime.aimLight(context, lightId: lightId, point: normalized, viewportRevision: revision, source: "gesture", displayedFrame: displayedFrame)
-                    if let self, self.runtime === runtime, runtime.isProductPhoto,
+                    if let self, self.runtime === runtime, runtime.isProductPhoto || runtime.isProductAR,
                        self.gestureGeneration == generation, self.activeLightId == lightId {
                         self.interactionMode = "light"
                         self.onAimComplete(["lightId":lightId])

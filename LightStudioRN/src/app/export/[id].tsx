@@ -15,7 +15,7 @@ export default function ExportScreen() {
   const {id, revisionId, type} = useLocalSearchParams<{id: string; revisionId?: string; type?: string}>();
   const {localStore} = useStudio();
   const insets = useSafeAreaInsets();
-  const kind = type === 'lights' ? 'lights' : type === 'video' ? 'video' : 'image';
+  const kind = type === 'lights' ? 'lights' : 'image';
   const [format, setFormat] = useState<'JPG' | 'PNG'>('JPG');
   const [quality, setQuality] = useState<'original' | 'small'>('original');
   const [state, setState] = useState<State>('settings');
@@ -66,7 +66,6 @@ export default function ExportScreen() {
   const startExport = useCallback(async () => {
     if (working.current) return;
     if (!plan) { setLoadAttempt(value => value + 1); setState('settings'); return; }
-    if (kind === 'video') { setError('当前版本尚未提供视频渲染与导出接口。'); setState('failure'); return; }
     working.current = true; setState('working'); setError('');
     try {
       if (kind === 'lights') {
@@ -98,16 +97,16 @@ export default function ExportScreen() {
     <Stack.Screen options={{headerShown: false}} />
     <View style={{paddingHorizontal: 17, height: 60, flexDirection: 'row', alignItems: 'center', gap: 10}}>
       <Pressable accessibilityLabel="返回编辑" onPress={() => router.back()} style={{width: 35, height: 35, borderRadius: 18, backgroundColor: '#FFF', alignItems: 'center', justifyContent: 'center'}}><Ionicons name="chevron-back" size={20} color={ink} /></Pressable>
-      <View style={{flex: 1}}><Text style={{color: ink, fontSize: 17, fontWeight: '800'}}>{kind === 'lights' ? '灯光信息' : kind === 'video' ? '视频布光' : '效果图片'}</Text><Text style={{color: muted, fontSize: 10, marginTop: 2}}>{plan?.projectName || '读取项目中'}{plan ? ` · ${plan.revision.lights.length} 盏灯` : ''}</Text></View>
+      <View style={{flex: 1}}><Text style={{color: ink, fontSize: 17, fontWeight: '800'}}>{kind === 'lights' ? '灯光信息' : '效果图片'}</Text><Text style={{color: muted, fontSize: 10, marginTop: 2}}>{plan?.projectName || '读取项目中'}{plan ? ` · ${plan.revision.lights.length} 盏灯` : ''}</Text></View>
       {plan ? <Text style={{color: muted, fontSize: 10}}>已保存版本</Text> : null}
     </View>
     <View style={{marginHorizontal: 16, borderRadius: 18, flex: 1, backgroundColor: '#262824', overflow: 'hidden', alignItems: 'center', justifyContent: 'center'}}>
       {cleanPreview ? <Image accessibilityLabel="无标记补光成片预览" source={{uri: cleanPreview}} style={{width: '100%', height: '100%'}} resizeMode="contain" /> : kind === 'image' ? <View style={{alignItems: 'center', padding: 22}}>
         {previewLoading || loading ? <><ActivityIndicator color={lime} /><Text style={{color: '#FFF', fontSize: 12, marginTop: 12}}>正在生成成片预览…</Text></> : <><Text style={{color: '#FFF', textAlign: 'center', fontSize: 12}}>{previewError || error || '成片预览尚未就绪'}</Text>{plan ? <Action title="重试预览" onPress={() => setPreviewAttempt(value => value + 1)} /> : null}</>}
-      </View> : <Ionicons name={kind === 'lights' ? 'document-text-outline' : 'film-outline'} size={64} color={lime} />}
+      </View> : <Ionicons name="document-text-outline" size={64} color={lime} />}
     </View>
     <View style={{padding: 20, paddingBottom: Math.max(insets.bottom, 18)}}>
-      <Text style={{color: ink, fontSize: 20, fontWeight: '800'}}>{kind === 'lights' ? '导出灯光信息' : kind === 'video' ? '导出效果视频' : '导出效果图片'}</Text>
+      <Text style={{color: ink, fontSize: 20, fontWeight: '800'}}>{kind === 'lights' ? '导出灯光信息' : '导出效果图片'}</Text>
       <Text style={{color: muted, fontSize: 11, marginTop: 5, marginBottom: 15}}>{kind === 'lights' ? 'JSON 包含已保存版本、环境曝光与全部灯光参数' : '成片保留补光与阴影，不包含灯泡和编辑标记'}</Text>
       {error && state === 'settings' ? <Text accessibilityRole="alert" style={{color: '#A34534', fontSize: 12, marginBottom: 8}}>{error}</Text> : null}
       {kind === 'image' ? <>

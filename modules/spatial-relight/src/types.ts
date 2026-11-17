@@ -7,7 +7,7 @@ export interface ReconstructionOptions extends ReconstructionCombination {timing
 export type RelightLook = 'classic' | 'typegpu';
 export type RenderMode = 'camera' | 'relight' | 'depth' | 'normals' | 'lightReference';
 export type BulbDisplayMode = 'body' | 'outline' | 'hidden';
-export type InteractionMode = 'calibrate' | 'light' | 'aim' | 'none';
+export type InteractionMode = 'calibrate' | 'light' | 'place' | 'aim' | 'none';
 export type LightKind = 'point' | 'area' | 'spot';
 export type Vec3 = Readonly<{ x: number; y: number; z: number }>;
 export type RGB = readonly [number, number, number];

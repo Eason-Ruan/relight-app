@@ -30,7 +30,6 @@
     "expo-status-bar": "~58.0.4",
     "expo-symbols": "~58.0.4",
     "expo-system-ui": "~58.0.7",
-    "expo-video": "~58.0.13",
     "expo-web-browser": "~58.0.7",
     "react": "19.3.0",
     "react-dom": "19.3.0",
@@ -64,7 +63,8 @@
     "typecheck": "tsc --noEmit --incremental false",
     "check": "npm run check:local && npm run typecheck && npm run lint",
     "prebuild": "expo prebuild --platform ios --no-install",
-    "export:ios": "expo export --platform ios --max-workers 1"
+    "export:ios": "expo export --platform ios --max-workers 1",
+    "test:entry": "node --test tests/live-entry.test.mjs"
   },
   "private": true,
   "expo": {

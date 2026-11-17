@@ -651,3 +651,76 @@ it('ignores delayed exposure preview replies after creating a fresh scene', asyn
   expect(h.vm.getSnapshot().ambientExposure).toBe(0.75);
   expect(h.engine.applyDraft).not.toHaveBeenCalled();
 });
+
+describe('product revision save coordination', () => {
+  async function project() {
+    const h = harness();
+    const port = {open:vi.fn(async () => ({projectId:'live',projectName:'窗边人像'})), save:vi.fn(async () => 'saved-live')};
+    const vm = new EditorViewModel(h.engine,port);
+    cleanups.push(vm.connect()); await settle();
+    h.emit(state({lifecycle:'created'})); vm.previewReady('session-1',1); await settle();
+    return {h,vm,port};
+  }
+  it('keeps preview, selection and bulb visibility changes out of persisted versions', async () => {
+    const {h,vm,port} = await project();
+    expect(vm.getSnapshot().projectName).toBe('窗边人像');
+    expect(await vm.save()).toBe('saved-live');
+    vm.setPreviewMode('lightReference'); vm.selectLight('lamp'); await vm.toggleBulbs();
+    expect(vm.getSnapshot().dirty).toBe(false);
+    expect(await vm.save()).toBe('saved-live');
+    expect(port.save).toHaveBeenCalledOnce();
+    expect(h.engine.captureSnapshot).toHaveBeenCalledOnce();
+    vm.setIntensity(2); expect(vm.getSnapshot().dirty).toBe(true);
+    expect(await vm.save()).toBe('saved-live');
+    expect(port.save).toHaveBeenCalledTimes(2);
+    expect(vm.getSnapshot().dirty).toBe(false);
+  });
+  it('drains the native gesture before pending sliders and coalesces repeated saves', async () => {
+    const {h,vm,port} = await project();
+    const gate = deferred<SessionState>();
+    h.engine.flushGestures = vi.fn(() => gate.promise);
+    vm.setIntensity(2.7);
+    const first = vm.save(), second = vm.save();
+    expect(first).toBe(second);
+    expect(h.engine.captureSnapshot).not.toHaveBeenCalled();
+    gate.resolve(state({eventSeq:2,stateRevision:2,source:'gesture',lights:state().lights.map(light => light.space === 'arWorld' ? {...light,basePositionM:{x:4,y:1,z:-3},pose:{...light.pose,positionM:{x:4,y:1.6,z:-3}}} : light)}));
+    expect(await first).toBe('saved-live');
+    expect(h.engine.applyDraft).toHaveBeenLastCalledWith(expect.anything(),expect.any(Number),[expect.objectContaining({intensityScale:2.7,pose:expect.objectContaining({positionM:{x:4,y:1.6,z:-3}})})],.5);
+    expect(port.save).toHaveBeenCalledOnce();
+  });
+  it('cancels an unplaced lamp without making a saved empty project dirty', async () => {
+    const {h,vm} = await project();
+    h.emit(state({eventSeq:10,stateRevision:10,lights:[]}));
+    await vm.save();
+    vm.beginPlacement('spot');
+    expect(vm.getSnapshot().placement?.kind).toBe('spot');
+    await vm.settleInteractions();
+    expect(vm.getSnapshot()).toMatchObject({dirty:false,placement:undefined,busy:false,interactionMode:'light'});
+    expect(h.engine.closeScene).not.toHaveBeenCalled();
+  });
+  it('settles unfinished gestures and sliders before reporting transition dirtiness', async () => {
+    const {h,vm} = await project(); await vm.save();
+    vm.setIntensity(2.3);
+    h.engine.flushGestures = vi.fn(async () => state({eventSeq:2,stateRevision:2,source:'gesture',lights:state().lights.map(light => light.space === 'arWorld' ? {...light,basePositionM:{x:4,y:1,z:-3},pose:{...light.pose,positionM:{x:4,y:1.6,z:-3}}} : light)}));
+    await vm.settleInteractions();
+    expect(vm.getSnapshot().dirty).toBe(true);
+    expect(vm.getSnapshot().drafts[0]).toMatchObject({intensityScale:2.3,pose:{positionM:{x:4,y:1.6,z:-3}}});
+    expect(h.engine.closeScene).not.toHaveBeenCalled();
+  });
+  it('keeps the active scene and propagates gesture settlement failure', async () => {
+    const {h,vm} = await project(); await vm.save();
+    const previous = vm.getSnapshot().session?.sessionId;
+    h.engine.flushGestures = vi.fn(async () => {throw new Error('gesture unavailable');});
+    await expect(vm.settleInteractions()).rejects.toThrow('gesture unavailable');
+    expect(vm.getSnapshot()).toMatchObject({busy:false,error:'gesture unavailable',session:{sessionId:previous}});
+    expect(h.engine.closeScene).not.toHaveBeenCalled();
+  });
+  it('creates a fresh revision when the explicitly restored version is older than project head', async () => {
+    const h = harness(), port = {open:vi.fn(async () => ({projectId:'live',revisionId:'old',headRevisionId:'head',lights:state().lights})),save:vi.fn(async () => 'restored')};
+    const vm = new EditorViewModel(h.engine,port); cleanups.push(vm.connect()); await settle();
+    h.emit(state({lifecycle:'created'})); vm.previewReady('session-1',1); await settle(); await vm.flushDrafts();
+    expect(vm.getSnapshot().dirty).toBe(true);
+    expect(await vm.save()).toBe('restored'); expect(port.save).toHaveBeenCalledOnce();
+    expect(vm.getSnapshot().dirty).toBe(false);
+  });
+});

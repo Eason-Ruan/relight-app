@@ -39,3 +39,13 @@ it('frontend summaries include subsequent pages',async()=>{
  for(let i=0;i<101;i++)await b.createCamera();
  expect(await b.list()).toHaveLength(101);
 });
+it('legacy video records stay in storage while photo and live projects remain available',async()=>{
+ const h=await setup(),b=new ProjectBridge(h.store),source=join(h.root,'source.mov');writeFileSync(source,Buffer.from([1,2,3]));
+ const video=await h.store.assets.importToPersistentStorage(pathToFileURL(source).href,{workspaceId:h.store.workspace.workspaceId,kind:'video',contentType:'video/quicktime'});
+ const {localRelativePath:_,...metadata}=video;
+ const legacy=await h.store.projects.create({workspaceId:h.store.workspace.workspaceId,name:'旧视频',sourceAsset:metadata,syncMode:'localOnly'});
+ const camera=await b.createCamera();
+ const rows=await b.list();
+ expect(rows.map(row=>row.id)).toEqual([camera]);
+ expect(await h.store.projects.get(legacy.projectId)).toMatchObject({name:'旧视频'});
+});
