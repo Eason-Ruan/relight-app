@@ -1,3 +1,4 @@
+import type { TemplatePlacement } from '../../../core/models/cylinderTemplate';
 import type { BusinessId, PageDTO, UTCDateTime } from '../../../core/models/common';
 import type { LightingSnapshotDTO, LightSnapshotDTO } from '../../../core/models/lighting';
 import type { AssetDTO } from '../../assets/models/contracts';
@@ -22,6 +23,7 @@ export interface LightingRevisionDTO {
   schemaVersion: number;
   createdAt: UTCDateTime;
   ambientExposure?: number;
+  templatePlacements?: readonly TemplatePlacement[];
   lights: readonly LightSnapshotDTO[];
 }
 export interface ARMapDTO {

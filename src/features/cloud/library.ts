@@ -18,7 +18,7 @@ export function validateLibrarySnapshot(input:unknown):asserts input is LibraryS
    object(g,['id','name','createdAt','lights'],'photoGroup');validateId(g.id);validateName(g.name);validateUTC(g.createdAt);
    requireInput(!ids.has(g.id),'photoGroup.duplicate');ids.add(g.id);
    requireInput(Array.isArray(g.lights)&&g.lights.length>=0,'photoGroup.lights');
-   for(const l of g.lights)object(l,['id','kind','u','v','zPreview','intensity','rgb','areaSize','softness','enabled','areaWidth','areaHeight','coneAngleDeg','orientationQuat','colorTemperatureK'],'photoLight');
+   for(const l of g.lights)object(l,['id','kind','u','v','zPreview','intensity','rgb','areaSize','softness','enabled','areaWidth','areaHeight','coneAngleDeg','orientationQuat','colorTemperatureK','aimTarget'],'photoLight');
    validatePhotoLightGroup(g.lights);
  }
  const versions=new Set<string>();

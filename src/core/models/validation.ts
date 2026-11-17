@@ -1,3 +1,4 @@
+import type { CylinderTemplatePayload } from './cylinderTemplate';
 import { LIGHTING_SCHEMA_VERSION } from './common';
 import { BusinessError } from './errors';
 import { isPhotoDepth } from './photoDepth';
@@ -66,7 +67,7 @@ export function validateSchemaVersion(value: unknown): void {
 }
 export function validateLightingSnapshot(input: unknown): asserts input is LightingSnapshotDTO {
   const value = record(input, 'snapshot');
-  keys(value, ['schemaVersion', 'lights', 'mapId', 'mapAssetRefs', 'ambientExposure'], 'snapshot');
+  keys(value, ['schemaVersion', 'lights', 'mapId', 'mapAssetRefs', 'ambientExposure', 'templatePlacements'], 'snapshot');
   if (value.ambientExposure !== undefined) {
     finite(value.ambientExposure, 'ambientExposure');
     requireInput(value.ambientExposure >= 0 && value.ambientExposure <= 1.2, 'ambientExposure');
@@ -79,7 +80,7 @@ export function validateLightingSnapshot(input: unknown): asserts input is Light
     const light = record(item, 'light');
     keys(light, ['lightId', 'space', 'pose', 'colorMode', 'colorInputRGB', 'colorTemperatureK',
       'intensityScale', 'colorLinearRGB', 'colorTransformVersion', 'photoAppearance',
-      'kind', 'enabled', 'areaWidth', 'areaHeight', 'softness', 'coneAngleDeg'], 'light');
+      'kind', 'enabled', 'areaWidth', 'areaHeight', 'softness', 'coneAngleDeg', 'aimTarget'], 'light');
     validateId(light.lightId, 'lightId');
     requireInput(!ids.has(light.lightId), 'lightId'); ids.add(light.lightId);
     requireInput(light.space === 'imageUV' || light.space === 'arWorld', 'space');
@@ -90,7 +91,7 @@ export function validateLightingSnapshot(input: unknown): asserts input is Light
       keys(pose, ['positionM', 'orientationQuat'], 'pose'); vector(pose.positionM, 'positionM');
     } else {
       keys(pose, ['u', 'v', 'zPreview', 'orientationQuat'], 'pose');
-      for (const axis of ['u', 'v']) { finite(pose[axis], axis); requireInput(Number(pose[axis]) >= 0 && Number(pose[axis]) <= 1, axis); }
+      for (const axis of ['u', 'v']) finite(pose[axis], axis);
       requireInput(isPhotoDepth(pose.zPreview), 'zPreview');
     }
     if (light.photoAppearance !== undefined) {
@@ -101,6 +102,7 @@ export function validateLightingSnapshot(input: unknown): asserts input is Light
     }
     color(light); rgb(light.colorLinearRGB, 'colorLinearRGB');
     requireInput(typeof light.colorTransformVersion === 'string' && light.colorTransformVersion.length > 0, 'colorTransformVersion');
+    if(light.aimTarget!==undefined)vector(light.aimTarget,'aimTarget');
     nonnegative(light.intensityScale, 'intensityScale');
     if (value.schemaVersion === 1) requireInput(['kind','enabled','areaWidth','areaHeight','softness','coneAngleDeg'].every(field=>light[field]===undefined),'light.v1');
     if (value.schemaVersion === 2) {
@@ -111,6 +113,18 @@ export function validateLightingSnapshot(input: unknown): asserts input is Light
   }
   if (value.schemaVersion === 2) requireInput(value.lights.filter(l => (l as Record<string, unknown>).enabled === true).length <= 8, 'lights.enabled');
   requireInput(spaces.size <= 1, 'lights.space');
+  if(value.templatePlacements!==undefined){
+    requireInput(Array.isArray(value.templatePlacements),'templatePlacements');
+    for(const entry of value.templatePlacements){
+      const placement=record(entry,'templatePlacement');keys(placement,['presetRevisionId','cylinder','lightIds','sourceLightIds'],'templatePlacement');validateId(placement.presetRevisionId,'presetRevisionId');
+      const cylinder=record(placement.cylinder,'cylinder');keys(cylinder,['space','center','diameter','height','yaw'],'cylinder');
+      requireInput(cylinder.space==='arWorld'||cylinder.space==='imageUV','cylinder.space');
+      requireInput(spaces.size===0||spaces.has(cylinder.space),'cylinder.space');vector(cylinder.center,'cylinder.center');positive(cylinder.diameter,'cylinder.diameter');positive(cylinder.height,'cylinder.height');finite(cylinder.yaw,'cylinder.yaw');
+      requireInput(Array.isArray(placement.lightIds),'templatePlacement.lightIds');
+      if(placement.sourceLightIds!==undefined){requireInput(Array.isArray(placement.sourceLightIds)&&placement.sourceLightIds.length===placement.lightIds.length,'templatePlacement.sourceLightIds');const sourceIds=new Set<string>();for(const id of placement.sourceLightIds){validateId(id,'templatePlacement.sourceLightId');requireInput(!sourceIds.has(id),'templatePlacement.sourceLightId');sourceIds.add(id);}}
+      const members=new Set<string>();for(const id of placement.lightIds){validateId(id,'templatePlacement.lightId');requireInput(ids.has(id)&&!members.has(id),'templatePlacement.lightId');members.add(id);}
+    }
+  }
   const ar = spaces.has('arWorld') || value.mapId !== undefined;
   if (ar) {
     requireInput(!spaces.has('imageUV'), 'mapId');
@@ -176,12 +190,14 @@ export function validateSceneReference(input: unknown): asserts input is SceneRe
 }
 export function validatePresetRevision(input: unknown): asserts input is PresetRevisionDTO {
   const p = record(input, 'presetRevision');
-  keys(p, ['presetRevisionId', 'presetId', 'schemaVersion', 'lightIntents', 'createdAt'], 'presetRevision');
+  keys(p, ['presetRevisionId', 'presetId', 'schemaVersion', 'lightIntents', 'cylinderTemplate', 'createdAt'], 'presetRevision');
   validateId(p.presetId, 'presetId'); validateId(p.presetRevisionId, 'presetRevisionId');
   validateUTC(p.createdAt);
   requireInput(Number.isSafeInteger(p.schemaVersion) && Number(p.schemaVersion)>0,'schemaVersion');
-  if(p.schemaVersion!==1)throw new BusinessError('UNSUPPORTED_SCHEMA_VERSION','Unsupported preset schema.',{schemaVersion:p.schemaVersion});
+  if(p.schemaVersion!==1&&p.schemaVersion!==2)throw new BusinessError('UNSUPPORTED_SCHEMA_VERSION','Unsupported preset schema.',{schemaVersion:p.schemaVersion});
   requireInput(Array.isArray(p.lightIntents), 'lightIntents');
+  if(p.schemaVersion===2){requireInput(p.lightIntents.length===0,'lightIntents.v2');validateCylinderTemplate(p.cylinderTemplate);return;}
+  requireInput(p.cylinderTemplate===undefined,'cylinderTemplate.v1');
   const ids = new Set<string>();
   for (const item of p.lightIntents) {
     const intent = record(item, 'lightIntent');
@@ -202,7 +218,7 @@ export function validateLightDrafts(input:unknown):asserts input is readonly Lig
   requireInput(Array.isArray(input),'drafts');
   const lights=input.map(value=>{
     const light=record(value,'draft');
-    keys(light,['lightId','space','pose','colorMode','colorInputRGB','colorTemperatureK','intensityScale','kind','enabled','areaWidth','areaHeight','softness','coneAngleDeg'],'draft');
+    keys(light,['lightId','space','pose','colorMode','colorInputRGB','colorTemperatureK','intensityScale','kind','enabled','areaWidth','areaHeight','softness','coneAngleDeg','aimTarget'],'draft');
     return {...light,colorLinearRGB:[0,0,0],colorTransformVersion:'draft-validation'};
   });
   const ar=lights.some(l=>'space' in l&&l.space==='arWorld');
@@ -223,4 +239,24 @@ function validateLightParameters(light:Record<string,unknown>,space:string):void
   if (light.kind === 'spot') requireInput(light.areaWidth===undefined && light.areaHeight===undefined,'spot.parameters');
   if (light.kind === 'area' || light.kind === 'spot') range(light.softness,0,1,'softness');
   if (light.kind === 'spot' || light.coneAngleDeg !== undefined) range(light.coneAngleDeg,5,120,'coneAngleDeg');
+}
+
+/** Portable, versioned capture; no world map, URI or absolute scene position is accepted. */
+export function validateCylinderTemplate(input:unknown):asserts input is CylinderTemplatePayload {
+  const p=record(input,'cylinderTemplate');keys(p,['version','compensationVersion','sourceSpace','diameter','height','ambientExposure','lights'],'cylinderTemplate');
+  requireInput(p.version===2,'cylinderTemplate.version');requireInput(p.compensationVersion===1,'cylinderTemplate.compensationVersion');
+  requireInput(p.sourceSpace==='arWorld'||p.sourceSpace==='imageUV','cylinderTemplate.sourceSpace');
+  positive(p.diameter,'diameter');positive(p.height,'height');range(p.ambientExposure,0,1.2,'ambientExposure');
+  requireInput(Array.isArray(p.lights)&&p.lights.length<=128,'cylinderTemplate.lights');
+  const ids=new Set<string>();let enabled=0;
+  for(const entry of p.lights){
+    const light=record(entry,'cylinderTemplate.light');keys(light,['lightId','kind','enabled','color','intensityScale','offset','orientationQuat','aimOffset','areaWidth','areaHeight','softness','coneAngleDeg','sourceFalloff'],'cylinderTemplate.light');
+    validateId(light.lightId,'lightId');requireInput(!ids.has(light.lightId),'lightId');ids.add(light.lightId);
+    vector(light.offset,'offset');quaternion(light.orientationQuat);if(light.aimOffset!==undefined)vector(light.aimOffset,'aimOffset');
+    const c=record(light.color,'color');keys(c,['colorMode','colorInputRGB','colorTemperatureK'],'color');color(c);
+    if(c.colorMode==='temperature')range(c.colorTemperatureK,2700,8000,'colorTemperatureK');
+    range(light.intensityScale,0,4,'intensityScale');positive(light.sourceFalloff,'sourceFalloff');
+    validateLightParameters(light,p.sourceSpace as string);if(light.enabled)enabled++;
+  }
+  requireInput(enabled<=8,'lights.enabled');
 }

@@ -286,7 +286,7 @@ describe('EditorViewModel business project handoff',()=>{
     const pending=vm.save();await settle();
     expect(vm.getSnapshot().notice).not.toBe('项目已保存到本机。');
     saved.resolve('revision-saved');await pending;
-    expect(port.save).toHaveBeenCalledWith(expect.objectContaining({mapId:'map-1'}),0,1);
+    expect(port.save).toHaveBeenCalledWith(expect.objectContaining({mapId:'map-1'}),0,1,undefined,[]);
     expect(vm.getSnapshot().savedRevisionId).toBe('revision-saved');
     expect(vm.getSnapshot().notice).toBe('项目已保存到本机。');
   });
@@ -380,7 +380,7 @@ describe('EditorViewModel personal template handoff (scripted owner port)',()=>{
     expect(vm.getSnapshot().appliedPresetRevisionId).toBe('template-v1');
     expect(port.save).not.toHaveBeenCalled();
     await vm.save();
-    expect(port.save).toHaveBeenCalledWith(expect.objectContaining({mapId:'map-1'}),1,2,'template-v1');
+    expect(port.save).toHaveBeenCalledWith(expect.objectContaining({mapId:'map-1'}),1,2,'template-v1',[]);
   });
   it('preserves prior draft and provenance when native rejects before applying',async()=>{
     const {h,port,vm}=await setup(),before=structuredClone(vm.getSnapshot().drafts);
@@ -675,6 +675,18 @@ describe('product revision save coordination', () => {
     h.emit(state({lifecycle:'created'})); vm.previewReady('session-1',1); await settle();
     return {h,vm,port};
   }
+  it('saves an aim target change even when the emitter and orientation stay unchanged',async()=>{
+    const {h,vm,port}=await project();
+    await vm.save();
+    expect(vm.getSnapshot().dirty).toBe(false);
+    const before=vm.getSnapshot().session!;
+    h.emit({...before,eventSeq:before.eventSeq+1,stateRevision:before.stateRevision+1,source:'gesture',
+      lights:before.lights.map(light=>({...light,aimTarget:{x:2,y:1.6,z:-5}}))});
+    expect(vm.getSnapshot().drafts[0].aimTarget).toEqual({x:2,y:1.6,z:-5});
+    expect(vm.getSnapshot().dirty).toBe(true);
+    await vm.save();
+    expect(port.save).toHaveBeenCalledTimes(2);
+  });
   it('keeps preview, selection and bulb visibility changes out of persisted versions', async () => {
     const {h,vm,port} = await project();
     expect(vm.getSnapshot().projectName).toBe('窗边人像');
@@ -737,4 +749,60 @@ describe('product revision save coordination', () => {
     expect(await vm.save()).toBe('restored'); expect(port.save).toHaveBeenCalledOnce();
     expect(vm.getSnapshot().dirty).toBe(false);
   });
+});
+
+describe('cylinder template draft isolation',()=>{
+  it('retains source/member pairs after deleting a template lamp and keeps the historical revision',async()=>{
+    const h=await connected();
+    const cylinder={space:'arWorld' as const,center:{x:0,y:.75,z:-1},diameter:.6,height:1.5,yaw:0};
+    const placement={presetRevisionId:'historical-template-v1',cylinder,lightIds:['placed-key','placed-fill'],sourceLightIds:['source-key','source-fill']};
+    const original=h.vm.getSnapshot().drafts[0];
+    const lights=[{...original,lightId:'placed-key'},{...original,lightId:'placed-fill',enabled:false}];
+    await h.vm.applyCylinderTemplate(lights,.7,placement,'replace');
+    h.vm.deleteLight('placed-key');await h.vm.flushDrafts();
+    expect(h.vm.getSnapshot().drafts.map(light=>light.lightId)).toEqual(['placed-fill']);
+    expect(h.vm.getSnapshot().templatePlacements).toEqual([{...placement,lightIds:['placed-fill'],sourceLightIds:['source-fill']}]);
+    expect(h.vm.getSnapshot().appliedPresetRevisionId).toBe('historical-template-v1');
+    // A later delete leaves a reopenable application, without dangling member IDs.
+    h.vm.deleteLight('placed-fill');await h.vm.flushDrafts();
+    expect(h.vm.getSnapshot().templatePlacements).toEqual([{...placement,lightIds:[],sourceLightIds:[]}]);
+  });
+  it('extracts the settled unsaved draft without requiring a project revision or world-map capture',async()=>{
+    const h=await connected();
+    h.vm.setIntensity(2.6);
+    const current=await h.vm.captureTemplateDraft();
+    expect(current.lights[0].intensityScale).toBe(2.6);
+    expect(h.engine.captureSnapshot).not.toHaveBeenCalled();
+    current.lights[0].intensityScale=1;
+    expect(h.vm.getSnapshot().drafts[0].intensityScale).toBe(2.6);
+  });
+  it('previews and cancels without changing lighting, ambient or selection',async()=>{
+    const h=await connected(),before=h.vm.getSnapshot();
+    h.engine.setTemplatePreview=vi.fn(async()=>({...before.session!,eventSeq:10,source:'template'}));
+    h.engine.clearTemplatePreview=vi.fn(async()=>({...before.session!,eventSeq:11,source:'template'}));
+    await h.vm.previewTemplate(before.drafts.map(light=>({...light,intensityScale:3})),1.1);
+    await h.vm.clearTemplatePreview();
+    expect(h.vm.getSnapshot()).toMatchObject({drafts:before.drafts,ambientExposure:before.ambientExposure,selectedLightId:before.selectedLightId,dirty:before.dirty});
+    expect(h.engine.applyDraft).not.toHaveBeenCalled();
+  });
+  it('commits resolved lights and exposure in one acknowledgement, then records the immutable placement',async()=>{
+    const h=await connected();
+    const cylinder={space:'arWorld' as const,center:{x:0,y:.75,z:-1},diameter:.6,height:1.5,yaw:0};
+    const placement={presetRevisionId:'template-v1',cylinder,lightIds:['placed'],sourceLightIds:['key']};
+    const lights=h.vm.getSnapshot().drafts.map(light=>({...light,lightId:'placed',intensityScale:2}));
+    await h.vm.applyCylinderTemplate(lights,.7,placement,'replace');
+    expect(h.engine.applyDraft).toHaveBeenCalledOnce();
+    expect(h.engine.applyDraft).toHaveBeenCalledWith(expect.anything(),expect.any(Number),lights,.7);
+    expect(h.vm.getSnapshot()).toMatchObject({templatePlacements:[placement],appliedPresetRevisionId:'template-v1',selectedLightId:'placed',ambientExposure:.7,dirty:true});
+  });
+});
+
+it('re-edits an empty template application without appending another empty placement',async()=>{
+  const h=await connected();
+  const placement={presetRevisionId:'ambient-v1',cylinder:{space:'arWorld' as const,center:{x:0,y:.75,z:-1},diameter:.6,height:1.5,yaw:0},lightIds:[],sourceLightIds:[]};
+  await h.vm.applyCylinderTemplate([],.6,placement,'replace');
+  const original=h.vm.getSnapshot().templatePlacements[0];
+  const edited={...placement,cylinder:{...placement.cylinder,yaw:1}};
+  await h.vm.applyCylinderTemplate([],.6,edited,'append',original);
+  expect(h.vm.getSnapshot().templatePlacements).toEqual([edited]);
 });

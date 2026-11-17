@@ -124,6 +124,13 @@ export const spatialRelight: SpatialRelightAdapter = {
     if (!method) throw new Error('请更新原生补光模块后调整环境曝光。');
     return method(ctx, appearance);
   },
+  setTemplatePreview: async (ctx, preview) => moduleOrThrow().setTemplatePreview!(ctx, preview),
+  clearTemplatePreview: async ctx => moduleOrThrow().clearTemplatePreview!(ctx),
+  setTemplateTool: async (ctx, tool) => moduleOrThrow().setTemplateTool!(ctx, tool),
+  setTemplateCylinder: async (ctx, cylinder) => moduleOrThrow().setTemplateCylinder!(ctx, cylinder),
+  placeTemplateCylinder: async (ctx, point, revision) => moduleOrThrow().placeTemplateCylinder!(ctx, point, revision),
+  faceTemplateCylinderCamera: async ctx => moduleOrThrow().faceTemplateCylinderCamera!(ctx),
+  bringLightIntoView: async (ctx, id) => moduleOrThrow().bringLightIntoView!(ctx, id),
   applyDraft: async (ctx, seq, lights, ambientExposure) => moduleOrThrow().applyDraft(ctx, seq, lights, ambientExposure),
   flushGestures: async ctx => {
     const module = moduleOrThrow();

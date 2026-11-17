@@ -15,8 +15,8 @@ export class SqlLibrary{
      const roots=await c.all<{preset_id:string;name:string;head_preset_revision_id:string}>('SELECT * FROM presets WHERE workspace_id=? AND deleted_at IS NULL AND head_preset_revision_id IS NOT NULL ORDER BY preset_id',[this.workspaceId]);
      const presets=[];
      for(const p of roots){
-       const rows=await c.all<{preset_revision_id:string;schema_version:number;light_intents_json:string;created_at:string}>('SELECT * FROM preset_revisions WHERE preset_id=? AND workspace_id=? ORDER BY created_at,preset_revision_id',[p.preset_id,this.workspaceId]);
-       presets.push({presetId:p.preset_id,name:p.name,headPresetRevisionId:p.head_preset_revision_id,revisions:rows.map(r=>({presetId:p.preset_id,presetRevisionId:r.preset_revision_id,schemaVersion:r.schema_version,lightIntents:JSON.parse(r.light_intents_json),createdAt:r.created_at}))});
+       const rows=await c.all<{preset_revision_id:string;schema_version:number;light_intents_json:string;cylinder_template_json:string|null;created_at:string}>('SELECT * FROM preset_revisions WHERE preset_id=? AND workspace_id=? ORDER BY created_at,preset_revision_id',[p.preset_id,this.workspaceId]);
+       presets.push({presetId:p.preset_id,name:p.name,headPresetRevisionId:p.head_preset_revision_id,revisions:rows.map(r=>({presetId:p.preset_id,presetRevisionId:r.preset_revision_id,schemaVersion:r.schema_version,lightIntents:JSON.parse(r.light_intents_json),...(r.cylinder_template_json?{cylinderTemplate:JSON.parse(r.cylinder_template_json)}:{}),createdAt:r.created_at}))});
      }
      const favorites=JSON.parse((await c.get<{favorites_json:string}>('SELECT favorites_json FROM workspace_preferences WHERE workspace_id=?',[this.workspaceId]))?.favorites_json??'[]');
      return {schemaVersion:1 as const,workspaceId:this.workspaceId,favorites,photoGroups,presets};
@@ -34,7 +34,7 @@ export class SqlLibrary{
        const id=this.id();ids.set(p.presetId,id);let head='';
        await c.run('INSERT INTO presets(preset_id,workspace_id,name,created_at,updated_at) VALUES(?,?,?,?,?)',[id,this.workspaceId,p.name,time,time]);
        for(const r of p.revisions){const rid=this.id();if(r.presetRevisionId===p.headPresetRevisionId)head=rid;
-         await c.run('INSERT INTO preset_revisions(preset_revision_id,workspace_id,preset_id,schema_version,light_intents_json,created_at) VALUES(?,?,?,?,?,?)',[rid,this.workspaceId,id,r.schemaVersion,JSON.stringify(r.lightIntents),r.createdAt]);
+         await c.run('INSERT INTO preset_revisions(preset_revision_id,workspace_id,preset_id,schema_version,light_intents_json,cylinder_template_json,created_at) VALUES(?,?,?,?,?,?,?)',[rid,this.workspaceId,id,r.schemaVersion,JSON.stringify(r.lightIntents),r.cylinderTemplate?JSON.stringify(r.cylinderTemplate):null,r.createdAt]);
        }
        await c.run('UPDATE presets SET head_preset_revision_id=? WHERE preset_id=?',[head,id]);
      }

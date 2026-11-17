@@ -1,4 +1,4 @@
-import type {BulbDisplayMode, DepthModel, NativeError, SceneContext, SessionState, SpatialRelightAdapter} from '../../../modules/spatial-relight/src/types';
+import type {BulbDisplayMode, DepthModel, NativeError, SceneContext, SessionState, SpatialRelightAdapter, TemplateCylinder, TemplateTool} from '../../../modules/spatial-relight/src/types';
 import type {LightingSnapshotDTO} from '../../core/models/lighting';
 import {adaptNativeSnapshot} from '../../infrastructure/native/NativeSnapshotAdapter';
 import type {PhotoLight} from '../../integration/PhotoLighting';
@@ -12,6 +12,7 @@ let sceneWork: Promise<void> = Promise.resolve();
 
 /** Each mount owns one generation. No mutable operation state is reused by a later scene. */
 export class PhotoPreviewSession {
+  private templateActive = false;
   private disposed = false;
   private state: SessionState | null = null;
   private lights: PhotoLight[] = [];
@@ -34,7 +35,7 @@ export class PhotoPreviewSession {
 
   constructor(private readonly engine: SpatialRelightAdapter, private readonly identity: Identity, private readonly listeners: Listeners, private readonly options: {technicalDemo?: boolean} = {}) {}
   open(): Promise<void> {
-    this.unsubscribers = [this.engine.subscribeState(next => this.receive(next, next.source !== 'command')),
+    this.unsubscribers = [this.engine.subscribeState(next => this.receive(next, next.source !== 'command' && next.source !== 'template')),
       this.engine.subscribeError(error => {if (!this.disposed && error.sessionId === this.ownedId && (!error.sceneEpoch || error.sceneEpoch >= (this.state?.sceneEpoch ?? 0))) this.listeners.error(error.message);})];
     this.opening = sceneWork.catch(() => {}).then(async () => {
       if (this.disposed) return;
@@ -82,6 +83,7 @@ export class PhotoPreviewSession {
     return this.enqueue(() => this.flush());
   }
   private scheduleFlush(): void {
+    if (this.templateActive) return;
     clearTimeout(this.timer); this.timer = setTimeout(() => {void this.enqueue(() => this.flush()).catch(error => this.report(error));}, 45);
   }
   private syncLatest(): void {this.setLights(this.listeners.currentLights(), false); this.setAppearance(this.listeners.currentAmbientExposure?.() ?? this.ambientExposure, this.listeners.currentBulbDisplayMode?.() ?? this.listeners.currentShowBulbs?.() ?? this.bulbDisplayMode, false);}
@@ -132,6 +134,9 @@ export class PhotoPreviewSession {
             changed = true;
           }
         }
+        if (!equal(before.aimTarget,after.aimTarget) && equal(light.aimTarget,before.aimTarget)) {
+          merged.aimTarget=after.aimTarget;changed=true;
+        }
         return merged;
       });
       if (changed) {++this.draftVersion; this.listeners.lights(this.lights); this.scheduleFlush();}
@@ -141,7 +146,9 @@ export class PhotoPreviewSession {
     return true;
   }
   private async flush(): Promise<void> {
-    this.assertLive(); this.syncLatest();
+    this.assertLive();
+    if (this.templateActive) return;
+    this.syncLatest();
     while (this.state?.lifecycle === 'running' && this.appliedVersion !== this.draftVersion) {
       if (this.lights.filter(light => light.enabled !== false).length > 8) throw new Error('请先选择最多 8 盏启用的灯光');
       const target = this.draftVersion;
@@ -175,6 +182,66 @@ export class PhotoPreviewSession {
       const next = await this.engine.startScene(this.context()); this.acknowledge(next);
     }
     await this.flush();
+  }
+  settleTemplateCylinder(): Promise<TemplateCylinder | undefined> {
+    return this.enqueue(async () => {
+      const next=this.engine.flushGestures ? await this.engine.flushGestures(this.context()):await this.engine.getState(this.context());
+      return this.acknowledge(next).templateCylinder;
+    });
+  }
+  setTemplateTool(tool: TemplateTool): Promise<void> {
+    return this.enqueue(async () => {
+      if (!this.engine.setTemplateTool) throw new Error('请更新原生模块以使用布光模板');
+      this.acknowledge(await this.engine.setTemplateTool(this.context(), tool));
+    });
+  }
+  setTemplateCylinder(cylinder: TemplateCylinder | null): Promise<void> {
+    return this.enqueue(async () => {
+      if (!this.engine.setTemplateCylinder) throw new Error('请更新原生模块以使用布光模板');
+      this.acknowledge(await this.engine.setTemplateCylinder(this.context(), cylinder));
+    });
+  }
+  placeTemplateCylinder(): Promise<void> {
+    return this.enqueue(async () => {
+      if (!this.engine.placeTemplateCylinder || !this.state) throw new Error('请更新原生模块以使用布光模板');
+      this.acknowledge(await this.engine.placeTemplateCylinder(this.context(), {x:0.5,y:0.5}, this.state.viewportRevision));
+    });
+  }
+  faceTemplateCylinderCamera(): Promise<TemplateCylinder | undefined> {
+    return this.enqueue(async () => {
+      if (!this.engine.faceTemplateCylinderCamera) throw new Error('请更新原生模块以使用布光模板');
+      return this.acknowledge(await this.engine.faceTemplateCylinderCamera(this.context())).templateCylinder;
+    });
+  }
+  setTemplatePreview(lights: readonly PhotoLight[], ambientExposure: number): Promise<void> {
+    this.templateActive = true; clearTimeout(this.timer);
+    return this.enqueue(async () => {
+      if (!this.engine.setTemplatePreview) throw new Error('请更新原生模块以使用布光模板');
+      this.acknowledge(await this.engine.setTemplatePreview(this.context(), {lights:photoNativeDrafts(lights),ambientExposure}));
+    });
+  }
+  clearTemplatePreview(): Promise<void> {
+    return this.enqueue(async () => {
+      try {if (this.engine.clearTemplatePreview) this.acknowledge(await this.engine.clearTemplatePreview(this.context()));}
+      finally {this.templateActive = false;}
+    });
+  }
+  applyTemplate(lights: readonly PhotoLight[], ambientExposure: number): Promise<void> {
+    clearTimeout(this.timer);
+    return this.enqueue(async () => {
+      const sequence=++this.draftSeq;
+      const result=await this.engine.applyDraft(this.context(),sequence,photoNativeDrafts(lights),ambientExposure);
+      if (result.status!=='applied') throw new Error('模板更新已过期，请重试');
+      this.acknowledge(result.state,sequence);
+      this.lights=lights.map(light=>({...light}));this.ambientExposure=ambientExposure;
+      this.lastInput=lights;++this.draftVersion;this.appliedVersion=this.draftVersion;this.templateActive=false;
+    });
+  }
+  bringLightIntoView(id: string): Promise<void> {
+    return this.enqueue(async () => {
+      if (!this.engine.bringLightIntoView) throw new Error('请更新原生模块以移回灯光');
+      this.receive(await this.engine.bringLightIntoView(this.context(), id), true);
+    });
   }
   setModel(model: DepthModel): Promise<void> {
     return this.enqueue(async () => {

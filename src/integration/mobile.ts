@@ -23,3 +23,9 @@ export {exportPhoto,shareExport,type PhotoExportRequest,type PhotoExportResult} 
 export {loadSavedExportPlan,photoExportRequest,lightingExportJSON,type SavedExportPlan} from './PhotoExportPlan';
 
 export type {LightKind,LightDraft} from '../../modules/spatial-relight';
+export {captureCylinderTemplate,resolveCylinderTemplate} from '../features/translation/cylinderTemplate';
+export type {CylinderReference,CylinderTemplatePayload,TemplatePlacement} from '../core/models/cylinderTemplate';
+export {photoLightsFromDrafts} from '../features/photo/photoNativeDrafts';
+
+export {photoNativeDrafts} from '../features/photo/photoNativeDrafts';
+export {pruneTemplatePlacements} from '../features/editor/templatePlacements';

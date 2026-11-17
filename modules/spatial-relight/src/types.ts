@@ -7,7 +7,7 @@ export interface ReconstructionOptions extends ReconstructionCombination {timing
 export type RelightLook = 'classic' | 'typegpu';
 export type RenderMode = 'camera' | 'relight' | 'depth' | 'normals' | 'lightReference';
 export type BulbDisplayMode = 'body' | 'outline' | 'hidden';
-export type InteractionMode = 'calibrate' | 'light' | 'place' | 'aim' | 'none';
+export type InteractionMode = 'calibrate' | 'light' | 'place' | 'aim' | 'template' | 'none';
 export type LightKind = 'point' | 'area' | 'spot';
 export type Vec3 = Readonly<{ x: number; y: number; z: number }>;
 export type RGB = readonly [number, number, number];
@@ -31,6 +31,8 @@ export type LightDraft = LightPlacement & LightShape & {
   colorInputRGB?: RGB;
   colorTemperatureK?: number;
   intensityScale: number;
+  /** AR world or photo x-right/y-up image short-side units, with signed zPreview. */
+  aimTarget?: Vec3;
 };
 export type LightSnapshot = LightDraft & {
   colorLinearRGB: RGB;
@@ -38,6 +40,18 @@ export type LightSnapshot = LightDraft & {
   basePositionM?: Vec3;
   heightM?: number;
 };
+export type TemplateTool = 'place' | 'scale' | 'aim';
+export interface TemplateCylinder {
+  space: 'arWorld' | 'imageUV';
+  /** x right / y up / short-side units for photos; world metres for AR. */
+  center: Vec3;
+  diameter: number;
+  height: number;
+  /** Radians: zero faces +Z, positive turns toward +X. */
+  yaw: number;
+}
+export interface TemplatePreview {lights: LightDraft[]; ambientExposure?: number}
+export interface TemplateCylinderProjection {center: ViewportPoint; width: number; height: number; yaw: number}
 export interface SceneMetrics {
   sessionId: string;
   sceneEpoch: number;
@@ -65,6 +79,8 @@ export interface SceneMetrics {
 export interface SessionState {
   mode?: 'ar' | 'image';
   sourceAssetId?: string;
+  imageWidth?: number;
+  imageHeight?: number;
   sessionId: string;
   sceneEpoch: number;
   eventSeq: number;
@@ -97,6 +113,11 @@ export interface SessionState {
   calibrationSelected: boolean;
   geometryStatus: 'waitingCalibration' | 'valid' | 'stale' | 'failed';
   lights: LightSnapshot[];
+  templateTool?: TemplateTool;
+  templateCylinder?: TemplateCylinder;
+  templateCylinderProjection?: TemplateCylinderProjection;
+  templateCameraYaw?: number;
+  templatePreviewActive?: boolean;
   canSave: boolean;
   message?: string;
   modelMessage?: string;
@@ -169,6 +190,13 @@ export interface SpatialRelightAdapter {
   setDepthModel(context: SceneContext, model: DepthModel): Promise<SessionState>;
   setReconstruction?(context: SceneContext, options: ReconstructionOptions): Promise<SessionState>;
   setSceneAppearance?(context: SceneContext, appearance: SceneAppearance): Promise<SessionState>;
+  setTemplatePreview?(context: SceneContext, preview: TemplatePreview): Promise<SessionState>;
+  clearTemplatePreview?(context: SceneContext): Promise<SessionState>;
+  setTemplateTool?(context: SceneContext, tool: TemplateTool): Promise<SessionState>;
+  setTemplateCylinder?(context: SceneContext, cylinder: (TemplateCylinder & {restoreOrientation?: boolean}) | null): Promise<SessionState>;
+  placeTemplateCylinder?(context: SceneContext, point: ViewportPoint, viewportRevision: number): Promise<SessionState>;
+  faceTemplateCylinderCamera?(context: SceneContext): Promise<SessionState>;
+  bringLightIntoView?(context: SceneContext, lightId: string): Promise<SessionState>;
   /** Commit the currently displayed native gesture before flushing/capturing a draft. */
   flushGestures?(context: SceneContext): Promise<SessionState>;
   applyDraft(context: SceneContext, draftSeq: number, lights: LightDraft[], ambientExposure?: number): Promise<{ status: 'applied' | 'superseded'; state: SessionState }>;

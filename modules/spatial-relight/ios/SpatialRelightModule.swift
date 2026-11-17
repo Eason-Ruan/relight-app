@@ -155,6 +155,27 @@ public final class SpatialRelightModule: Module {
         AsyncFunction("setSceneAppearance") { (context: [String:Any], appearance: [String:Any], promise: Promise) in
             self.perform(promise, context:context) { try await self.host().runtime(for:context).setSceneAppearance(context,appearance:appearance) }
         }
+        AsyncFunction("setTemplatePreview") { (context:[String:Any], preview:[String:Any], promise:Promise) in
+            self.perform(promise,context:context) {try await self.host().runtime(for:context).setTemplatePreview(context,preview:preview)}
+        }
+        AsyncFunction("clearTemplatePreview") { (context:[String:Any], promise:Promise) in
+            self.perform(promise,context:context) {try await self.host().runtime(for:context).clearTemplatePreview(context)}
+        }
+        AsyncFunction("setTemplateTool") { (context:[String:Any], tool:String, promise:Promise) in
+            self.perform(promise,context:context) {try self.host().runtime(for:context).setTemplateTool(context,tool:tool)}
+        }
+        AsyncFunction("setTemplateCylinder") { (context:[String:Any], value:[String:Any]?, promise:Promise) in
+            self.perform(promise,context:context) {try self.host().runtime(for:context).setTemplateCylinder(context,value:value)}
+        }
+        AsyncFunction("placeTemplateCylinder") { (context:[String:Any], point:[String:Any], revision:Double, promise:Promise) in
+            self.perform(promise,context:context) {try await self.host().runtime(for:context).placeTemplateCylinder(context,point:point,viewportRevision:Self.sequence(revision))}
+        }
+        AsyncFunction("faceTemplateCylinderCamera") { (context:[String:Any], promise:Promise) in
+            self.perform(promise,context:context) {try self.host().runtime(for:context).faceTemplateCylinderCamera(context)}
+        }
+        AsyncFunction("bringLightIntoView") { (context:[String:Any], id:String, promise:Promise) in
+            self.perform(promise,context:context) {try await self.host().runtime(for:context).bringLightIntoView(context,lightId:id)}
+        }
         AsyncFunction("applyDraft") { (context: [String: Any], sequence: Double, lights: [[String: Any]], ambientExposure: Double?, promise: Promise) in
             self.perform(promise, context: context) {
                 try await self.host().runtime(for: context).applyDraft(context, draftSeq: Self.sequence(sequence), lights: lights, ambientExposure: ambientExposure)

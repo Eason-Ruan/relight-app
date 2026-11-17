@@ -1,11 +1,12 @@
+import {CylinderTemplateWorkbench, type CylinderTemplateOwner} from './CylinderTemplateWorkbench';
 import {PreviewControls} from './PreviewControls';
 import { Ionicons } from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
-import {photoLightsFromSnapshot,photoAreaDimensions,photoLightColorHex,PhotoRelightPreview,createPhotoLight,photoLightAngles,photoLightOrientation,PHOTO_DEPTH_MIN,PHOTO_DEPTH_MAX,type PhotoRelightPreviewHandle,type LightingRevisionDTO,type LocalStore} from '@relight/mobile';
+import {photoLightsFromSnapshot,photoAreaDimensions,photoLightColorHex,PhotoRelightPreview,createPhotoLight,photoLightAngles,photoLightOrientation,PHOTO_DEPTH_MIN,PHOTO_DEPTH_MAX,type PhotoRelightPreviewHandle,type LightingRevisionDTO,type LocalStore,type CylinderReference,type TemplatePlacement,photoLightsFromDrafts,photoNativeDrafts,pruneTemplatePlacements} from '@relight/mobile';
 import { Stack, router, useFocusEffect } from 'expo-router';
 import { Image } from 'expo-image';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {copyPhotoLights, enabledLightCount, rollbackLightTransaction, trialPhotoGroup, nextPhotoTrialId, resolveCapturedPhotoRevision, photoHeight, photoVFromHeight, type LightTransaction} from './photo-workbench-state';
 import { listPhotoLightGroups, savePhotoLightGroup, type PhotoLight, type PhotoLightGroup } from './photo-light-groups';
@@ -55,9 +56,21 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
   const [localHistory, setLocalHistory] = useState(history);
   const saveInFlight = useRef<Promise<string | null> | null>(null);
   const headRef = useRef<string | null>(null);
+  const sourcePresetRef=useRef<string|undefined>(undefined);
   const [groupMode, setGroupMode] = useState<'replace' | 'append'>('replace');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
+  const [templateInteractive,setTemplateInteractive]=useState(false);
+  const [templateMode,setTemplateMode]=useState<'save'|'library'|null>(null);
+  const [templateCylinder,setTemplateCylinder]=useState<CylinderReference>();
+  const [imageSize,setImageSize]=useState<{width:number;height:number}>();
+  const [templatePlacements,setTemplatePlacements]=useState<readonly TemplatePlacement[]>([]);
+  const [reopenTemplate,setReopenTemplate]=useState<TemplatePlacement|null>(null);
+  const placementsRef=useRef<readonly TemplatePlacement[]>([]);
+  function setPlacements(value:readonly TemplatePlacement[]){placementsRef.current=value;setTemplatePlacements(value);}
+  function previewOwner(){const value=preview.current;if(!value)throw new Error('请等待照片预览就绪');return value;}
+  function openTemplates(mode:'save'|'library',placement:TemplatePlacement|null=null){setReopenTemplate(placement);setPanel(null);setTemplateMode(mode);setComparing(false);setViewMode('relight');}
+
   const [viewMode, setViewMode] = useState<ViewMode>('relight');
   const [ambientExposure, setAmbientExposure] = useState(0.50);
   const exposureRef = useRef(0.50);
@@ -80,6 +93,26 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
   const [hexInput, setHexInput] = useState('#FFD8A8');
 
 
+  const templateOwner:CylinderTemplateOwner={
+    settle:async()=>{await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));const snapshot=await previewOwner().capture(exposureRef.current);const captured=photoLightsFromSnapshot(snapshot.lights);setLights(captured);return {lights:photoNativeDrafts(captured),ambientExposure:snapshot.ambientExposure??exposureRef.current};},
+    setCylinder:value=>previewOwner().setTemplateCylinder(value),
+    initializeCylinder:()=>previewOwner().placeTemplateCylinder(),
+    setTool:tool=>previewOwner().setTemplateTool(tool),
+    flushCylinder:()=>previewOwner().settleTemplateCylinder(),
+    faceCamera:async()=>{await previewOwner().faceTemplateCylinderCamera();},
+    preview:(value,exposure)=>previewOwner().setTemplatePreview(photoLightsFromDrafts(value),exposure),
+    clear:async()=>{if(preview.current){await preview.current.clearTemplatePreview();await preview.current.setTemplateCylinder(null);}},
+    apply:async(value,exposure,placement,mode,replacing)=>{const next=photoLightsFromDrafts(value);await previewOwner().applyTemplate(next,exposure);setLights(next);exposureRef.current=exposure;setAmbientExposure(exposure);setSelectedId(placement.lightIds[0]??null);sourcePresetRef.current=placement.presetRevisionId;setPlacements(mode==='append'?[...placementsRef.current.filter(item=>item!==replacing&&!item.lightIds.some(id=>placement.lightIds.includes(id))),placement]:[placement]);setDirty(true);transaction.current=null;},
+  };
+
+  const cancelTemplateRef=useRef(()=>{});
+  useEffect(()=>{cancelTemplateRef.current=()=>{void templateOwner.clear().then(()=>{setTemplateMode(null);setReopenTemplate(null);}).catch(cause=>setError(cause instanceof Error?cause.message:'取消模板失败'));};});
+  useEffect(()=>{
+    if(!templateMode||!focused)return;
+    const subscription=BackHandler.addEventListener('hardwareBackPress',()=>{cancelTemplateRef.current();return true;});
+    return()=>subscription.remove();
+  },[templateMode,focused]);
+
   useEffect(() => {if (!notice) return; const timer = setTimeout(() => setNotice(''), 3500); return () => clearTimeout(timer);}, [notice]);
 
   useEffect(() => { void listPhotoLightGroups(localStore).then(setGroups).catch(() => {}); }, [localStore]);
@@ -95,7 +128,7 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
         if (!active) return;
         setDraftName(project.name || '人像练习');
         const loaded = revision ? lightFromRevision(revision) : [];
-        setLights(loaded);
+        setLights(loaded);setPlacements(revision?.templatePlacements??[]);sourcePresetRef.current=revision?.sourcePresetRevisionId;
         if (loaded.filter(light => light.enabled !== false).length > 8) setPanel('manage');
 
         const exposure = revision?.ambientExposure ?? 0.50;
@@ -127,7 +160,7 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
 
   function updateLight(patch: Partial<LightDraft>) {
     if (!selectedId) return;
-    setLights((current) => current.map((light) => light.id === selectedId ? { ...light, ...patch } : light));
+    setLights((current) => current.map((light) => light.id === selectedId ? { ...light, ...(patch.orientationQuat?{aimTarget:undefined}:{}), ...patch } : light));
     setDirty(true);
     setNotice('');
   }
@@ -162,13 +195,14 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
             if (!owner) throw new Error('照片预览尚未准备好');
             // capture drains native gestures before applying the final lighting/exposure draft.
             const snapshot = await owner.capture(exposureRef.current);
-            return {snapshot, lighting: {lights: photoLightsFromSnapshot(snapshot.lights), ambientExposure: snapshot.ambientExposure}};
+            const templatePlacements=pruneTemplatePlacements(placementsRef.current,snapshot.lights.map(light=>light.lightId));
+            return {snapshot:{...snapshot,templatePlacements}, lighting: {lights: photoLightsFromSnapshot(snapshot.lights), ambientExposure: snapshot.ambientExposure,templatePlacements,sourcePresetRevisionId:sourcePresetRef.current}};
           },
           readSavedLighting: async savedId => {
             const revision = await localStore.projects.getRevision(savedId);
-            return {lights: lightFromRevision(revision), ambientExposure: revision.ambientExposure};
+            return {lights: lightFromRevision(revision), ambientExposure: revision.ambientExposure,templatePlacements:revision.templatePlacements,sourcePresetRevisionId:revision.sourcePresetRevisionId};
           },
-          commit: snapshot => localStore.projects.commitRevision(id, expectedHead, snapshot),
+          commit: snapshot => localStore.projects.commitRevision(id, expectedHead, {...snapshot,templatePlacements:pruneTemplatePlacements(placementsRef.current,snapshot.lights.map(light=>light.lightId))},sourcePresetRef.current),
         });
         const capturedLights = photoLightsFromSnapshot(snapshot.lights);
         setLights(capturedLights); headRef.current = nextId;
@@ -200,6 +234,7 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
 
   function finishLeaving() {if (leaveIntent.current === 'source') router.push('/source'); else router.back();}
   function leaveEditor(intent: 'back' | 'source' = 'back') {
+    if(templateMode){void templateOwner.clear().then(()=>{setTemplateMode(null);setReopenTemplate(null);}).catch(cause=>setError(cause instanceof Error?cause.message:'取消模板失败'));return;}
     leaveIntent.current = intent;
     if (dirty) setPanel('exit'); else finishLeaving();
   }
@@ -209,7 +244,7 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
     try {
       const project = await localStore.projects.get(id);
       const persisted = project.headRevisionId ? await localStore.projects.getRevision(project.headRevisionId) : null;
-      const restored = persisted ? lightFromRevision(persisted) : [];
+      const restored = persisted ? lightFromRevision(persisted) : [];setPlacements(persisted?.templatePlacements??[]);sourcePresetRef.current=persisted?.sourcePresetRevisionId;
       const exposure = persisted?.ambientExposure ?? .5;
       setLights(restored); setSelectedId(restored.some(light => light.id === selectedId) ? selectedId : restored[0]?.id ?? null);
       exposureRef.current = exposure; savedExposureRef.current = exposure; setAmbientExposure(exposure);
@@ -276,7 +311,7 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
     setPanel(null); setError('');
   }
   function deleteLight(lightId: string) {
-    const remaining = lights.filter(light => light.id !== lightId); setLights(remaining);
+    const remaining = lights.filter(light => light.id !== lightId); setLights(remaining);setPlacements(pruneTemplatePlacements(placementsRef.current,remaining.map(light=>light.id)));
     if (selectedId === lightId) setSelectedId(remaining[0]?.id ?? null);
     transaction.current = null; setDirty(true);
   }
@@ -287,22 +322,23 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
     <Stack.Screen options={{ headerShown: false, gestureEnabled: false }} />
     <View style={{flex: 1, backgroundColor: paper, paddingTop: fullscreen ? 0 : insets.top}}>
       {!fullscreen ? <>
-        <View style={{height: 60, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', gap: 10}}>
+        <View pointerEvents={templateMode?'none':'auto'} style={{height: 60, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', gap: 10}}>
           <Pressable onPress={() => leaveEditor()} accessibilityLabel="返回" style={{width: 40, height: 40, borderRadius: 15, backgroundColor: surface, alignItems: 'center', justifyContent: 'center'}}><WorkbenchIcon name="back" /></Pressable>
           <View style={{flex: 1}}><Text style={{color: ink, fontSize: 18, fontWeight: '800'}}>图片布光</Text><Text numberOfLines={1} style={{color: muted, fontSize: 10, marginTop: 3}}>{draftName} · {dirty ? '未保存' : '已存草稿'}</Text></View>
           <Pressable disabled={saving} onPress={() => setPanel('draft')} style={{backgroundColor: surface, borderRadius: 22, paddingHorizontal: 15, paddingVertical: 12}}><Text style={{color: ink, fontSize: 12}}>{saving ? '保存中' : '存草稿'}</Text></Pressable>
           <Pressable disabled={saving || !previewReady} onPress={() => {void nextStep();}} style={{backgroundColor: ink, borderRadius: 22, paddingHorizontal: 20, paddingVertical: 12, opacity: previewReady ? 1 : .5}}><Text style={{color: surface, fontSize: 12}}>下一步</Text></Pressable>
         </View>
-        <View style={{marginHorizontal: 20, marginBottom: 12, marginTop: 6, height: 36, backgroundColor: '#E8EAE5', borderRadius: 19, padding: 3, flexDirection: 'row'}}>
+        <View pointerEvents={templateMode?'none':'auto'} style={{marginHorizontal: 20, marginBottom: 12, marginTop: 6, height: 36, backgroundColor: '#E8EAE5', borderRadius: 19, padding: 3, flexDirection: 'row'}}>
           {([['camera', '原片'], ['relight', '模拟光效'], ['lightReference', '灯位参考']] as const).map(([mode, label]) => <Pressable key={mode} onPress={() => setViewMode(mode)} accessibilityRole="tab" accessibilityState={{selected: viewMode === mode}} style={{flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: viewMode === mode ? surface : 'transparent', borderRadius: 16}}><Text style={{color: viewMode === mode ? ink : muted, fontSize: 12}}>{label}</Text></Pressable>)}
         </View>
       </> : null}
       <View style={{flex: 1, minHeight: 180, marginHorizontal: fullscreen ? 0 : 16, borderRadius: fullscreen ? 0 : 24, overflow: 'hidden'}}>
         {focused ? <PhotoRelightPreview ref={preview} workspaceId={localStore.workspace.workspaceId} projectId={id} sourceAssetId={sourceAssetId} sourceUri={uri} lights={lights}
-          activeLightId={selectedId} interactionMode={saving || comparing || panel === 'manage' || viewMode === 'camera' ? 'none' : interactionMode} renderMode={comparing ? 'camera' : viewMode} ambientExposure={ambientExposure} bulbDisplayMode={bulbDisplayMode}
+          activeLightId={selectedId} interactionMode={templateMode ? templateInteractive?'template':'none' : saving || comparing || panel === 'manage' || viewMode === 'camera' ? 'none' : interactionMode} renderMode={comparing ? 'camera' : viewMode} ambientExposure={ambientExposure} bulbDisplayMode={bulbDisplayMode}
           onSelectLight={lightId => {if (!saving) {setSelectedId(lightId); setInteractionMode('light');}}} onAimComplete={() => {setInteractionMode('light'); setNotice('已完成瞄准');}}
+          onTemplateCylinderChange={value=>setTemplateCylinder(current=>JSON.stringify(current)===JSON.stringify(value)?current:value)} onImageSizeChange={value=>setImageSize(current=>current?.width===value.width&&current.height===value.height?current:value)}
           onReadyChange={setPreviewReady} onLightsChange={value => {if (!discarding.current) {setLights(value); setDirty(true);}}} /> : <View style={{flex: 1, backgroundColor: '#171D20'}} />}
-        <PreviewControls fullscreen={fullscreen}>
+        {!templateMode?<PreviewControls fullscreen={fullscreen}>
           <View pointerEvents="none" style={{position: 'absolute', top: fullscreen ? 16 : 18, left: 16, backgroundColor: '#343F34B8', paddingHorizontal: 18, paddingVertical: 7, borderRadius: 18}}><Text style={{color: surface, fontSize: 12}}>{comparing || viewMode === 'camera' ? '原片' : viewMode === 'lightReference' ? '灯位参考' : '效果预览'}</Text></View>
           <Pressable onPress={() => setFullscreen(value => !value)} hitSlop={6} accessibilityRole="button" accessibilityLabel={fullscreen ? '退出全屏' : '全屏预览'} style={{position: 'absolute', right: 16, top: 16, width: 32, height: 32, backgroundColor: '#56614BC0', borderRadius: 10, alignItems: 'center', justifyContent: 'center'}}><WorkbenchIcon name="fullscreen" /></Pressable>
           {viewMode !== 'camera' && !comparing ? <View testID="photo-light-rail" style={{position: 'absolute', right: 16, top: fullscreen ? 68 : 66, maxHeight: '65%', backgroundColor: '#F6F8F0F5', borderRadius: 22, padding: 5, alignItems: 'center'}}>
@@ -315,17 +351,18 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
             <Text style={{color: '#E3E7DD', fontSize: 10}}>01 / 01</Text>
           </View>
           {notice || error ? <View pointerEvents="none" style={{position: 'absolute', left: 16, right: 68, top: fullscreen ? 60 : 57, backgroundColor: error ? '#863D35E8' : '#202A24E8', borderRadius: 12, padding: 11}}><Text accessibilityRole={error ? 'alert' : undefined} style={{color: surface, fontSize: 12}}>{error || notice}</Text></View> : null}
-        </PreviewControls>
+        </PreviewControls>:null}
       </View>
-      {!fullscreen ? <View style={{paddingHorizontal: 20, paddingTop: 14, paddingBottom: Math.max(insets.bottom, 14)}}>
+      {!fullscreen && !templateMode ? <View style={{paddingHorizontal: 20, paddingTop: 14, paddingBottom: Math.max(insets.bottom, 14)}}>
         <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 11}}><Text style={{color: ink, fontWeight: '800', fontSize: 18}}>当前布光</Text><Pressable onPress={() => setPanel('manage')} style={{backgroundColor: surface, borderRadius: 20, paddingHorizontal: 20, paddingVertical: 7}}><Text style={{color: muted, fontSize: 12}}>{lights.length} 盏灯</Text></Pressable></View>
         <View style={{backgroundColor: surface, borderRadius: 26, height: 78, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14}}>
           <Pressable onPress={() => leaveEditor('source')} style={{alignItems: 'center', width: 54, gap: 9}}><WorkbenchIcon name="folder" /><Text style={{color: muted, fontSize: 10}}>更换素材</Text></Pressable>
           <Pressable onPress={() => setPanel(current => current === 'addChoice' ? null : 'addChoice')} accessibilityLabel="添加灯光" style={{backgroundColor: lime, width: 54, height: 54, borderRadius: 27, alignItems: 'center', justifyContent: 'center'}}><WorkbenchIcon name="add" /></Pressable>
           <Pressable onPressIn={() => setComparing(true)} onPressOut={() => setComparing(false)} accessibilityLabel="长按看原片" style={{alignItems: 'center', width: 62, gap: 9}}><WorkbenchIcon name="eye" /><Text style={{color: muted, fontSize: 10}}>长按看原片</Text></Pressable>
         </View>
-      </View> : <Pressable onPressIn={() => setComparing(true)} onPressOut={() => setComparing(false)} accessibilityLabel="全屏长按看原片" style={{position: 'absolute', bottom: Math.max(insets.bottom, 18), alignSelf: 'center', backgroundColor: '#F6F8F0DD', borderRadius: 20, padding: 12}}><WorkbenchIcon name="eye" /></Pressable>}
+      </View> : !templateMode?<Pressable onPressIn={() => setComparing(true)} onPressOut={() => setComparing(false)} accessibilityLabel="全屏长按看原片" style={{position: 'absolute', bottom: Math.max(insets.bottom, 18), alignSelf: 'center', backgroundColor: '#F6F8F0DD', borderRadius: 20, padding: 12}}><WorkbenchIcon name="eye" /></Pressable>:null}
 
+      {templateMode?<CylinderTemplateWorkbench mode={templateMode} store={localStore} owner={templateOwner} space="imageUV" cylinder={templateCylinder??reopenTemplate?.cylinder} initialPlacement={reopenTemplate??undefined} onInteractionEnabledChange={setTemplateInteractive} imageSize={imageSize} onClose={()=>{setTemplateMode(null);setReopenTemplate(null);}}/>:null}
       {panel === 'manage' ? <View testID="photo-light-management" style={{position: 'absolute', right: 28, top: fullscreen ? insets.top + 80 : insets.top + 170, width: 296, maxHeight: '60%', backgroundColor: '#F7F8F0', borderRadius: 26, padding: 12, shadowColor: '#000', shadowOpacity: .15, shadowRadius: 15, elevation: 8}}>
         <View style={{flexDirection: 'row', alignItems: 'center', padding: 5, marginBottom: 8}}><View style={{flex: 1}}><Text style={{color: ink, fontWeight: '800', fontSize: 17}}>灯光管理</Text><Text style={{color: muted, fontSize: 11, marginTop: 5}}>{lights.length} 盏灯 · {enabledCount} 盏开启</Text></View><Pressable onPress={() => setPanel(null)} style={{backgroundColor: surface, borderRadius: 18, padding: 9}}><Text style={{color: muted, fontSize: 12}}>收起</Text></Pressable></View>
         <ScrollView showsVerticalScrollIndicator={false}>
@@ -338,14 +375,16 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
             <Pressable onPress={() => deleteLight(light.id)} accessibilityLabel={`删除灯光 ${index + 1}`} hitSlop={6}><Ionicons name="trash-outline" size={16} color={muted} /></Pressable>
           </View>)}
         </ScrollView>
-        <SheetButton title="一键存为灯光组" onPress={() => {setGroupName('我的灯光组'); setPanel('saveGroup');}} />
+        <SheetButton title="存为主体布光模板" disabled={!previewReady} onPress={()=>openTemplates('save')} />
+        <SheetButton title="打开模板库" secondary disabled={!previewReady} onPress={()=>openTemplates('library')} />
+        {templatePlacements.map((placement,index)=><SheetButton key={index} title={`重新打开模板灯组 ${index+1}`} secondary onPress={()=>openTemplates('library',placement)}/>)}
       </View> : null}
 
       {panel === 'addChoice' ? <View pointerEvents="box-none" style={{position: 'absolute', inset: 0}}>
         <Pressable onPress={() => setPanel(null)} accessibilityLabel="收起添加选项" style={{position: 'absolute', inset: 0, bottom: Math.max(insets.bottom, 12) + 78}} />
         <View style={{position: 'absolute', bottom: Math.max(insets.bottom, 12) + 148, alignSelf: 'center', flexDirection: 'row', gap: 40}}>
           <Pressable onPress={() => setPanel('add')} accessibilityLabel="添加单个灯光" style={{width: 76, height: 76, borderRadius: 38, backgroundColor: surface, alignItems: 'center', justifyContent: 'center', gap: 10}}><WorkbenchIcon name="single" /><Text style={{color: ink, fontSize: 11}}>单个灯光</Text></Pressable>
-          <Pressable onPress={() => setPanel('groups')} accessibilityLabel="添加灯光组" style={{width: 76, height: 76, borderRadius: 38, backgroundColor: lime, alignItems: 'center', justifyContent: 'center', gap: 10}}><WorkbenchIcon name="group" /><Text style={{color: ink, fontSize: 11}}>灯光组</Text></Pressable>
+          <Pressable onPress={() => openTemplates('library')} accessibilityLabel="从模板库添加灯光" style={{width: 76, height: 76, borderRadius: 38, backgroundColor: lime, alignItems: 'center', justifyContent: 'center', gap: 10}}><WorkbenchIcon name="group" /><Text style={{color: ink, fontSize: 11}}>布光模板</Text></Pressable>
         </View>
       </View> : null}
 
@@ -408,6 +447,7 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
             <View style={{flexDirection: 'row', gap: 12}}><SheetButton title="取消" onPress={closePanel} secondary /><SheetButton title="保存灯光组" tone="ink" onPress={() => {void saveGroup();}} /></View>
           </> : null}
           {panel === 'position' && selected ? <>
+            <SheetButton title="将选中灯光移回画面" secondary onPress={()=>{if(selected)void previewOwner().bringLightIntoView(selected.id).catch(cause=>setError(cause instanceof Error?cause.message:'移动失败'));}}/>
             <Text style={{ color: muted, fontSize: 12, marginBottom: 14 }}>拖动画面上的灯位，或在这里精确调整位置。</Text>
             <Control label="水平位置" value={selected.u} min={0} max={1} display={`${Math.round(selected.u * 100)}%`} onChange={(u) => updateLight({ u })} />
             <Control label="高度" value={photoHeight(selected.v)} min={0} max={1} display={`${Math.round((1 - selected.v) * 100)}%`} onChange={(height) => updateLight({ v: photoVFromHeight(height) })} />
@@ -441,7 +481,7 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
             <View style={{flexDirection: 'row', gap: 12}}><SheetButton title="取消" onPress={closePanel} secondary /><SheetButton title={saving ? '保存中…' : '保存草稿'} tone="ink" onPress={() => {void saveNamedDraft();}} /></View>
             {localHistory.length ? <>
               <Text style={{color: ink, fontSize: 12, fontWeight: '700', marginTop: 12, marginBottom: 7}}>历史版本</Text>
-              {localHistory.slice(0, 20).map((revision, index) => <Pressable key={revision.revisionId} onPress={() => {const restored = lightFromRevision(revision); const exposure = revision.ambientExposure ?? 0.50; exposureRef.current = exposure; setAmbientExposure(exposure); setLights(restored); setSelectedId(restored[0]?.id ?? null); setDirty(true); setPanel(restored.filter(light => light.enabled !== false).length > 8 ? 'manage' : null); setNotice('已载入历史版本，保存后会创建新版本');}} style={{padding: 10, borderRadius: 10, backgroundColor: surface, marginBottom: 5}}><Text style={{color: ink, fontSize: 11}}>{index === 0 ? '最近保存' : `版本 ${localHistory.length - index}`} · {revision.lights.length} 盏灯 · {new Date(revision.createdAt).toLocaleString()}</Text></Pressable>)}
+              {localHistory.slice(0, 20).map((revision, index) => <Pressable key={revision.revisionId} onPress={() => {const restored = lightFromRevision(revision); const exposure = revision.ambientExposure ?? 0.50; exposureRef.current = exposure; setAmbientExposure(exposure); setLights(restored);setPlacements(revision.templatePlacements??[]);sourcePresetRef.current=revision.sourcePresetRevisionId; setSelectedId(restored[0]?.id ?? null); setDirty(true); setPanel(restored.filter(light => light.enabled !== false).length > 8 ? 'manage' : null); setNotice('已载入历史版本，保存后会创建新版本');}} style={{padding: 10, borderRadius: 10, backgroundColor: surface, marginBottom: 5}}><Text style={{color: ink, fontSize: 11}}>{index === 0 ? '最近保存' : `版本 ${localHistory.length - index}`} · {revision.lights.length} 盏灯 · {new Date(revision.createdAt).toLocaleString()}</Text></Pressable>)}
             </> : null}
 
           </> : null}

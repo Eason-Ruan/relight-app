@@ -20,7 +20,7 @@ describe('business boundary validation', () => {
     { ...imageSnapshotFixture(), lights: [{ ...imageSnapshotFixture().lights[0], intensityScale: NaN }] },
     { ...imageSnapshotFixture(), lights: [{ ...imageSnapshotFixture().lights[0], colorTemperatureK: 5000 }] },
     { ...imageSnapshotFixture(), lights: [{ ...imageSnapshotFixture().lights[0], colorLinearRGB: [-1, 1, 1] }] },
-    { ...imageSnapshotFixture(), lights: [{ ...imageSnapshotFixture().lights[0], pose: { u: 2, v: 0, zPreview: 1, orientationQuat: [0, 0, 0, 1] } }] },
+    { ...imageSnapshotFixture(), lights: [{ ...imageSnapshotFixture().lights[0], pose: { u: Infinity, v: 0, zPreview: 1, orientationQuat: [0, 0, 0, 1] } }] },
     { ...imageSnapshotFixture(), lights: [{ ...imageSnapshotFixture().lights[0], pose: { u: 0, v: 0, zPreview: 1, orientationQuat: [0, 0, 0, 2] } }] },
     { ...imageSnapshotFixture(), lights: [{ ...imageSnapshotFixture().lights[0], pose: { positionM: { x: 1, y: 2, z: 3 }, orientationQuat: [0, 0, 0, 1] } }] },
     { ...imageSnapshotFixture(), lights: [{ ...imageSnapshotFixture().lights[0], localUri: 'file:///private/file' }] },

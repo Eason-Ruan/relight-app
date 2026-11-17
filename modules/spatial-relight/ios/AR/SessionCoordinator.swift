@@ -237,6 +237,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
                 let direction = cameraOrigin.map { position - $0 } ?? (light.basePosition - light.worldPosition)
                 light.orientationQuat = Self.orientation(toward: direction)
             }
+            light.updateAimOrientation()
             self.replaceLamp(light)
             return light
         }
@@ -272,6 +273,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
                 throw RelightError(code: "INVALID_AIM", message: "Aim at a surface away from the light emitter.")
             }
             light.orientationQuat = Self.orientation(toward: direction)
+            light.aimTarget = PositionM(x:target.x,y:target.y,z:target.z)
             self.replaceLamp(light)
             return light
         }
@@ -293,6 +295,7 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
                 throw RelightError(code: "LIGHT_NOT_FOUND", message: "所选灯已经移除。")
             }
             light.basePosition = position - SIMD3(0, light.height, 0)
+            light.updateAimOrientation()
             self.replaceLamp(light)
         }
     }

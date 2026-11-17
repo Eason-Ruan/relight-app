@@ -29,6 +29,9 @@ function harness(id = 'scene', technicalDemo = false) {
       const lights = drafts.map(draft => ({...draft, colorLinearRGB: [1, 1, 1], colorTransformVersion: 'linear-srgb-v1'})) as LightSnapshot[];
       return {status: 'applied' as const, state: emit({lights, ambientExposure, appliedDraftSeq: seq, source: 'command'})};
     }),
+    setTemplatePreview: vi.fn(async () => emit({source:'template',templatePreviewActive:true})),
+    clearTemplatePreview: vi.fn(async () => emit({source:'template',templatePreviewActive:false,templateCylinder:undefined})),
+    setTemplateCylinder: vi.fn(async (_:unknown, cylinder:SessionState['templateCylinder']) => emit({source:'template',templateCylinder:cylinder})),
     captureSnapshot: vi.fn(async (_: unknown, seq: number, revision: number) => ({schemaVersion: 2 as const, ambientExposure: state.ambientExposure, sourceAssetId: identity.sourceAssetId, appliedDraftSeq: seq, stateRevision: revision, createdAt: '2026-11-14T12:00:00.000Z', lights: state.lights})),
   } as unknown as SpatialRelightAdapter;
   let ui: readonly PhotoLight[] = [lamp('first'), lamp('second')];
@@ -42,6 +45,33 @@ function harness(id = 'scene', technicalDemo = false) {
   };
 }
 describe('photo scene concurrency', () => {
+  it('settles the authoritative cylinder without capturing a transient preview', async () => {
+    const h=harness();await h.ready();
+    const cylinder={space:'imageUV' as const,center:{x:0.1,y:0.2,z:-0.3},diameter:0.4,height:1,yaw:0.5};
+    await h.owner.setTemplateCylinder(cylinder);
+    h.engine.flushGestures=vi.fn(async () => h.emit({source:'template',templateCylinder:{...cylinder,yaw:0.9}}));
+    expect(await h.owner.settleTemplateCylinder()).toMatchObject({yaw:0.9});
+    expect(h.engine.flushGestures).toHaveBeenCalledOnce();
+    expect(h.engine.captureSnapshot).not.toHaveBeenCalled();h.owner.dispose();
+  });
+  it('keeps template previews out of document drafts until explicit confirmation', async () => {
+    const h=harness();await h.ready();
+    const calls=vi.mocked(h.engine.applyDraft).mock.calls.length;
+    const candidates=[{...lamp('candidate'),u:-1.2,aimTarget:{x:0,y:0,z:-0.35}}];
+    await h.owner.setTemplatePreview(candidates,0.1);
+    expect(h.state().lights.map(light=>light.lightId)).toEqual(['first','second']);
+    expect(h.engine.applyDraft).toHaveBeenCalledTimes(calls);
+    expect(h.changed).not.toHaveBeenCalled();
+    await h.owner.clearTemplatePreview();
+    expect(h.state().templatePreviewActive).toBe(false);
+    expect(h.engine.applyDraft).toHaveBeenCalledTimes(calls);
+    await h.owner.setTemplatePreview(candidates,0.1);
+    await h.owner.applyTemplate(candidates,0.1);
+    expect(h.engine.applyDraft).toHaveBeenCalledTimes(calls+1);
+    expect(h.state().lights[0]).toMatchObject({lightId:'candidate',aimTarget:{x:0,y:0,z:-0.35},pose:{u:-1.2}});
+    expect(h.state().ambientExposure).toBe(0.1);h.owner.dispose();
+  });
+
   it('merges only moved fields of the changed lamp and preserves adjacent manual edits', async () => {
     const h = harness(); await h.ready();
     h.setUI([{...h.ui()[0], v: 0.8, zPreview: 1.8}, {...h.ui()[1], u: 0.9, orientationQuat: [0, 0.2, 0, Math.sqrt(0.96)]}]);

@@ -1,7 +1,8 @@
+import {CylinderTemplateWorkbench, type CylinderTemplateOwner} from './CylinderTemplateWorkbench';
 import {PreviewControls} from './PreviewControls';
 import {Ionicons} from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
-import {EditorViewModel, SpatialRelightView, lightAngles, lightQuaternion, type LightKind, type LightingRevisionDTO, type LocalStore} from '@relight/mobile';
+import {EditorViewModel, SpatialRelightView, lightAngles, lightQuaternion, type LightKind, type LightingRevisionDTO, type LocalStore, type TemplatePlacement} from '@relight/mobile';
 import {Image} from 'expo-image';
 import {Stack, router, usePreventRemove} from 'expo-router';
 import React, {useCallback, useEffect, useRef, useState, useSyncExternalStore} from 'react';
@@ -20,6 +21,12 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
   const state = useSyncExternalStore(viewModel.subscribe, viewModel.getSnapshot, viewModel.getSnapshot);
   const insets = useSafeAreaInsets();
   const [panel, setPanel] = useState<Panel>(null);
+  const [templateInteractive,setTemplateInteractive]=useState(false);
+  const [templateMode,setTemplateMode] = useState<'save'|'library'|null>(null);
+  const [reopenTemplate,setReopenTemplate] = useState<TemplatePlacement|null>(null);
+  const templateOwner:CylinderTemplateOwner = {settle:viewModel.captureTemplateDraft,setCylinder:viewModel.setTemplateCylinder,initializeCylinder:viewModel.initializeTemplateCylinder,faceCamera:viewModel.faceTemplateCylinderCamera,setTool:viewModel.setTemplateTool,flushCylinder:viewModel.flushTemplateCylinder,preview:viewModel.previewTemplate,clear:viewModel.clearTemplatePreview,apply:viewModel.applyCylinderTemplate};
+  function openTemplates(mode:'save'|'library', placement:TemplatePlacement|null=null){setReopenTemplate(placement);setPanel(null);setTemplateMode(mode);setComparing(false);viewModel.setPreviewMode('relight');}
+
   const [fullscreen, setFullscreen] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [nameDraft, setName] = useState<string>();
@@ -69,6 +76,7 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
   }, [finishLeaving, fresh, id, localStore, viewModel]);
 
   async function requestTransition(intent:LiveEditorIntent, choice?:LiveEditorChoice) {
+    if(templateMode){try{await viewModel.clearTemplatePreview();setTemplateMode(null);setReopenTemplate(null);}catch(cause){setError(cause instanceof Error?cause.message:'取消模板失败');}return;}
     if (transitionInFlight.current || state.busy || metadataBusy) return;
     transitionInFlight.current = true; setTransitionBusy(true); setError(''); setComparing(false);
     try {
@@ -143,21 +151,21 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
   return <View style={{flex:1, backgroundColor:paper, paddingTop:fullscreen ? 0 : insets.top}}>
     <Stack.Screen options={{headerShown:false, gestureEnabled:false}} />
     {!fullscreen ? <>
-      <View style={styles.header}>
+      <View pointerEvents={templateMode?'none':'auto'} style={styles.header}>
         <Pressable accessibilityLabel="返回" onPress={() => {void requestTransition({kind:'back'});}} style={styles.iconButton}><WorkbenchIcon name="back" /></Pressable>
         <View style={{flex:1}}><Text style={styles.title}>实时布光</Text><Text numberOfLines={1} style={styles.subtitle}>{displayedName} · {state.dirty || name.trim() !== state.projectName ? '未保存' : state.savedRevisionId ? '已存草稿' : '新项目'}</Text></View>
         <Pressable accessibilityRole="button" disabled={state.busy} onPress={() => {setError(''); setPanel('draft');}} style={styles.pill}><Text style={styles.small}>存草稿</Text></Pressable>
         <Pressable accessibilityRole="button" disabled={!editable} onPress={() => setPanel('complete')} style={[styles.pill, {backgroundColor:ink, opacity:editable ? 1 : .45}]}><Text style={[styles.small, {color:'#FFF'}]}>{state.busy ? '保存中' : '下一步'}</Text></Pressable>
       </View>
-      <View style={styles.tabs}>{([['relight','模拟光效'],['camera','原片'],['lightReference','灯位参考']] as const).map(([mode, label]) => <Pressable accessibilityRole="tab" accessibilityState={{selected:state.renderMode === mode}} key={mode} onPress={() => {viewModel.setPreviewMode(mode); setComparing(false);}} style={[styles.tab, state.renderMode === mode && {backgroundColor:'#FFF'}]}><Text style={{color:state.renderMode === mode ? ink : muted, fontSize:12}}>{label}</Text></Pressable>)}</View>
+      <View pointerEvents={templateMode?'none':'auto'} style={styles.tabs}>{([['relight','模拟光效'],['camera','原片'],['lightReference','灯位参考']] as const).map(([mode, label]) => <Pressable accessibilityRole="tab" accessibilityState={{selected:state.renderMode === mode}} key={mode} onPress={() => {viewModel.setPreviewMode(mode); setComparing(false);}} style={[styles.tab, state.renderMode === mode && {backgroundColor:'#FFF'}]}><Text style={{color:state.renderMode === mode ? ink : muted, fontSize:12}}>{label}</Text></Pressable>)}</View>
     </> : null}
     <View style={{flex:1, marginHorizontal:fullscreen ? 0 : 16, borderRadius:fullscreen ? 0 : 24, overflow:'hidden', backgroundColor:'#252C26'}}>
       {session ? <SpatialRelightView testID="live-relight-preview" sessionId={session.sessionId} renderMode={previewMode} relightLook="classic"
-        interactionMode={editable && !comparing && previewMode !== 'camera' && !panel ? state.placement || !state.drafts.length ? 'place' : state.interactionMode : 'none'}
+        interactionMode={templateMode ? templateInteractive?'template':'none' : editable && !comparing && previewMode !== 'camera' && !panel ? state.placement || !state.drafts.length ? 'place' : state.interactionMode : 'none'}
         activeLightId={state.placement?.lightId ?? state.selectedLightId} placementKind={state.placement?.kind ?? (!state.drafts.length ? 'point' : undefined)}
         onSelectLight={event => {viewModel.selectLight(event.nativeEvent.lightId); viewModel.setInteractionMode('light');}} onAimComplete={() => viewModel.setInteractionMode('light')}
         onPreviewReady={event => viewModel.previewReady(event.nativeEvent.sessionId, event.nativeEvent.viewportRevision)} onViewError={event => viewModel.viewError(event.nativeEvent)} style={StyleSheet.absoluteFill} /> : <View style={{flex:1, alignItems:'center', justifyContent:'center'}}><ActivityIndicator color={lime} /></View>}
-      <PreviewControls fullscreen={fullscreen}>
+      {!templateMode?<PreviewControls fullscreen={fullscreen}>
         {status ? <View pointerEvents="none" style={{position:'absolute', left:16, right:62, top:16}}><Text style={styles.previewStatus}>{status}</Text></View> : null}
         <View style={{position:'absolute', right:12, top:12, gap:10}}>
           <Pressable hitSlop={3} accessibilityRole="button" accessibilityLabel={fullscreen ? '退出全屏' : '全屏预览'} onPress={() => setFullscreen(value => !value)} style={styles.rail}><WorkbenchIcon name="fullscreen" /></Pressable>
@@ -166,9 +174,9 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
         </View>
         {state.placement || state.interactionMode === 'aim' ? <Pressable onPress={() => {viewModel.cancelPlacement(); viewModel.setInteractionMode('light');}} style={{position:'absolute', bottom:18, alignSelf:'center', backgroundColor:paper, padding:12, borderRadius:24}}><Text style={styles.small}>取消{state.placement ? '放置' : '瞄准'}</Text></Pressable> : null}
         {state.error || error ? <View style={{position:'absolute', bottom:12, left:12, right:12, backgroundColor:'#FBECE7', padding:12, borderRadius:13}}><Text accessibilityRole="alert" style={{color:'#A34534', fontSize:12}}>{state.error || error}</Text>{state.phase === 'error' ? <Pressable onPress={() => {void viewModel.restoreLatest();}}><Text style={{color:ink, fontSize:12, marginTop:8}}>重试打开相机</Text></Pressable> : null}</View> : null}
-      </PreviewControls>
+      </PreviewControls>:null}
     </View>
-    {!fullscreen ? <>
+    {!fullscreen && !templateMode ? <>
       <Pressable accessibilityRole="button" accessibilityLabel="灯光管理" onPress={() => setPanel('manage')} style={{paddingHorizontal:22, paddingTop:17, flexDirection:'row', alignItems:'center'}}>
         <Text style={{fontSize:15, fontWeight:'700', color:ink, flex:1}}>当前布光 <Text style={{fontSize:11, fontWeight:'400', color:muted}}>{state.drafts.length} 盏灯 · 已开启 {enabledCount}</Text></Text>
         <Text style={{color:muted, fontSize:12}}>管理 ›</Text>
@@ -186,8 +194,8 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
       <View style={styles.sheetHeader}><Text style={{color:ink, fontWeight:'800', fontSize:20, flex:1}}>{sheetTitle[panel]}</Text><Pressable accessibilityLabel="关闭面板" onPress={closePanel} style={styles.iconButton}><Ionicons name="close" size={20} color={ink} /></Pressable></View>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom:10}}>
         {panel === 'draft' || panel === 'complete' || panel === 'exit' ? <Text style={styles.help}>{saveStatus()}</Text> : null}
-        {panel === 'add' ? <><Text style={styles.help}>选好灯型后，轻点画面放在前方 1 米处。</Text>{(['point','area','spot'] as const).map(kind => <Action key={kind} title={`＋ ${labels[kind]}`} disabled={!editable || enabledCount >= limit} onPress={() => place(kind)} />)}{enabledCount >= limit ? <><Text style={styles.help}>最多同时启用 {limit} 盏灯，请先关闭其他灯光。</Text><Action title="管理灯光" secondary onPress={() => setPanel('manage')} /></> : null}</> : null}
-        {panel === 'manage' ? <>{state.drafts.length ? state.drafts.map((item,index) => <View key={item.lightId} style={{flexDirection:'row', alignItems:'center', gap:8, paddingVertical:9}}><LightIcon kind={item.kind ?? 'point'} /><Pressable style={{flex:1}} onPress={() => {viewModel.selectLight(item.lightId); setPanel('adjust');}}><Text style={styles.small}>{labels[item.kind ?? 'point']} {index + 1}{item.lightId === state.selectedLightId ? ' · 已选中' : ''}</Text></Pressable><Switch accessibilityLabel={`启用灯光 ${index + 1}`} disabled={!editable || (item.enabled === false && enabledCount >= limit)} value={item.enabled !== false} onValueChange={() => viewModel.toggleLight(item.lightId)} trackColor={{true:lime}} /><Pressable accessibilityLabel={`删除灯光 ${index + 1}`} disabled={!editable} onPress={() => viewModel.deleteLight(item.lightId)} style={{padding:10}}><Ionicons name="trash-outline" color="#A35338" size={19} /></Pressable></View>) : <Text style={styles.help}>还没有灯光，轻点画面即可放置第一盏灯。</Text>}<Action title="添加灯光" disabled={!editable || enabledCount >= limit} onPress={() => setPanel('add')} /></> : null}
+        {panel === 'add' ? <><Action title="＋ 从布光模板添加" secondary disabled={!editable} onPress={()=>openTemplates('library')} /><Text style={styles.help}>选好灯型后，轻点画面放在前方 1 米处。</Text>{(['point','area','spot'] as const).map(kind => <Action key={kind} title={`＋ ${labels[kind]}`} disabled={!editable || enabledCount >= limit} onPress={() => place(kind)} />)}{enabledCount >= limit ? <><Text style={styles.help}>最多同时启用 {limit} 盏灯，请先关闭其他灯光。</Text><Action title="管理灯光" secondary onPress={() => setPanel('manage')} /></> : null}</> : null}
+        {panel === 'manage' ? <>{state.drafts.length ? state.drafts.map((item,index) => <View key={item.lightId} style={{flexDirection:'row', alignItems:'center', gap:8, paddingVertical:9}}><LightIcon kind={item.kind ?? 'point'} /><Pressable style={{flex:1}} onPress={() => {viewModel.selectLight(item.lightId); setPanel('adjust');}}><Text style={styles.small}>{labels[item.kind ?? 'point']} {index + 1}{item.lightId === state.selectedLightId ? ' · 已选中' : ''}</Text></Pressable><Switch accessibilityLabel={`启用灯光 ${index + 1}`} disabled={!editable || (item.enabled === false && enabledCount >= limit)} value={item.enabled !== false} onValueChange={() => viewModel.toggleLight(item.lightId)} trackColor={{true:lime}} /><Pressable accessibilityLabel={`删除灯光 ${index + 1}`} disabled={!editable} onPress={() => viewModel.deleteLight(item.lightId)} style={{padding:10}}><Ionicons name="trash-outline" color="#A35338" size={19} /></Pressable></View>) : <Text style={styles.help}>还没有灯光，轻点画面即可放置第一盏灯。</Text>}<Action title="添加灯光" disabled={!editable || enabledCount >= limit} onPress={() => setPanel('add')} /><Action title="存为主体布光模板" disabled={!editable} onPress={()=>openTemplates('save')} /><Action title="打开模板库" secondary disabled={!editable} onPress={()=>openTemplates('library')} />{state.templatePlacements.map((placement,index)=><Action key={index} title={`重新打开模板灯组 ${index+1}`} secondary disabled={!editable} onPress={()=>openTemplates('library',placement)}/>)}</> : null}
         {panel === 'environment' ? <><Text style={styles.help}>控制画面原有光线的亮度，不添加灯光也可以调整。</Text><Control label="环境亮度" value={state.ambientExposure} min={0} max={1.2} unit="" disabled={!editable} onChange={viewModel.setAmbientExposure} onComplete={viewModel.completeAmbientExposure} /><Action title="恢复默认" secondary onPress={viewModel.resetAmbientExposure} disabled={!editable} /></> : null}
         {panel === 'adjust' && light ? <>
           <View style={{flexDirection:'row', gap:8}}><Action title="移动灯光" disabled={!editable} onPress={() => {viewModel.setInteractionMode('light'); closePanel();}} />{light.kind === 'area' || light.kind === 'spot' ? <Action title="点选照向位置" disabled={!editable} secondary onPress={() => {viewModel.setInteractionMode('aim'); closePanel();}} /> : null}</View>
@@ -200,7 +208,7 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
           </> : null}
           <View style={{flexDirection:'row', gap:8}}><Action title="RGB 颜色" secondary={light.colorMode !== 'rgb'} disabled={!editable} onPress={() => viewModel.applyColor()} /><Action title="色温" secondary={light.colorMode !== 'temperature'} disabled={!editable} onPress={() => viewModel.setTemperature(light.colorTemperatureK ?? 5500)} /></View>
           {light.colorMode === 'temperature' ? <Control label="色温" value={light.colorTemperatureK ?? 5500} min={2700} max={8000} unit="K" disabled={!editable} onChange={viewModel.setTemperature} /> : <><View style={{flexDirection:'row', alignItems:'center', gap:10, marginTop:12}}><TextInput accessibilityLabel="六位 RGB 颜色" value={state.colorHex} onChangeText={viewModel.setColorInput} autoCapitalize="characters" maxLength={7} autoCorrect={false} editable={editable} onSubmitEditing={() => viewModel.applyColor()} style={styles.input} /><Action title="应用" disabled={!editable} onPress={() => viewModel.applyColor()} /></View><View style={{flexDirection:'row', gap:12, marginVertical:14}}>{['#FFFFFF','#FFE0B8','#A9CDFF','#FF7D9C'].map(hex => <Pressable accessibilityLabel={`颜色 ${hex}`} key={hex} disabled={!editable} onPress={() => viewModel.applyColor(hex)} style={{width:35,height:35,borderRadius:18,backgroundColor:hex,borderWidth:1,borderColor:'#D8DFD2'}} />)}</View></>}
-          <Action title="完成调整" onPress={closePanel} />
+          <Action title="将选中灯光移回画面" secondary disabled={!editable} onPress={()=>{void viewModel.bringLightIntoView().catch(cause=>setError(cause instanceof Error?cause.message:'移动失败'));}} /><Action title="完成调整" onPress={closePanel} />
         </> : null}
         {panel === 'history' ? <><Text style={styles.help}>选择已保存版本恢复到原场景；继续修改后保存为新版本。</Text>{history.length ? history.map((revision,index) => <Action key={revision.revisionId} title={`${index === 0 ? '最近保存' : `版本 ${history.length-index}`} · ${revision.lights.length} 盏灯 · ${new Date(revision.createdAt).toLocaleString()}`} disabled={state.busy} secondary onPress={() => {void requestTransition({kind:'history', revisionId:revision.revisionId});}} />) : <Text style={styles.help}>保存草稿后，这里会显示历史版本。</Text>}</> : null}
         {panel === 'draft' ? <><Text style={styles.help}>灯光、环境亮度和场景位置会保存到本机项目。</Text><TextInput accessibilityLabel="项目名称" value={name} onChangeText={setName} placeholder="输入项目名称" style={styles.input} /><Action title="保存草稿" disabled={!readyToSave} onPress={() => {void save().then(revision => {if (revision) closePanel();});}} /></> : null}
@@ -209,6 +217,7 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
         {error || state.error ? <Text accessibilityRole="alert" style={{color:'#A34534', fontSize:12, marginTop:12}}>{error || state.error}</Text> : null}
       </ScrollView>
     </View></View> : null}
+    {templateMode ? <CylinderTemplateWorkbench mode={templateMode} store={localStore} owner={templateOwner} space="arWorld" cylinder={session?.templateCylinder??reopenTemplate?.cylinder} initialPlacement={reopenTemplate??undefined} onInteractionEnabledChange={setTemplateInteractive} maxLights={limit} onClose={()=>{setTemplateMode(null);setReopenTemplate(null);}}/> : null}
     {(state.busy || transitionBusy) && session?.lifecycle === 'running' || metadataBusy ? <View style={[styles.overlay,{alignItems:'center',justifyContent:'center'}]}><ActivityIndicator color={lime} /><Text style={{color:'#FFF',padding:12}}>{transitionBusy ? '正在整理当前布光…' : '正在保存布光…'}</Text></View> : null}
   </View>;
 }
