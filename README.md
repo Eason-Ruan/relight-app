@@ -9,14 +9,16 @@
 ```sh
 pnpm install --frozen-lockfile
 pnpm app:install
-pnpm models:fetch
+npm --prefix LightStudioRN run models:fetch
 pnpm start
 # 另一终端：
 pnpm ios
 ```
 
 需要固定 Node/pnpm、Xcode、MetalToolchain 和 CocoaPods；联网安装使用本机代理。
-运行 `pnpm models:fetch` 获取并校验 Core ML 的 DA V2、DA3 和技术 Demo 的 DepthART Small、Base。技术 Demo 在普通 iPhone 上默认使用 DepthART Small，在支持 LiDAR 的设备上优先使用场景深度。「对比」页可分别选择深度来源与补光外观。选择 DA V2 或 DA3 时仍使用 Core ML。
+产品照片与实时布光统一使用 Apple DA V2 Small F16 + Metal。上面的产品模型命令只下载 V2。需要技术 Demo 的多模型对比时，运行 `pnpm models:fetch`，准备 V2、DA3 和 DepthART Small / Base / Large。
+
+主 App 的首次配置、签名、Metro 调试、Release 安装和旧前端差异见[main 开发说明](docs/handoff/main-app-development.md)。
 产品 App 首次原生生成、Pods 和配置见 [产品 README](LightStudioRN/README.md)。
 
 ```sh

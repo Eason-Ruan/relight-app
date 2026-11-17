@@ -5,6 +5,8 @@
 业务服务使用仓库根目录 `src/integration/{mobile,cloud}.ts`，原生模块使用 `../modules/spatial-relight`。
 只需一个 checkout，无需克隆第二个分支、编辑外部路径或运行 link:relight。
 
+首次联调、模型下载、个人签名和 Release 构建见[main 主 App 开发说明](../docs/handoff/main-app-development.md)。
+
 ## 安装和运行
 
 在仓库根目录使用 `.node-version` 指定的 Node 和 package.json 指定的 pnpm：
@@ -30,7 +32,7 @@ BUNDLE_GEMFILE=../../Gemfile rbenv exec bundle exec pod install
 
 ## 当前能力
 
-- 首页、项目列表、照片工作台、灯光组、模板展示、视频原片预览及导出流程。
+- 首页、项目列表、照片工作台、实时布光、灯光组、模板展示及照片成片导出流程。
 - 项目、历史版本、素材、灯光组和收藏通过同仓库的业务服务持久化。
 - 照片工作台和 AR 编辑器使用 Apple DA V2 Small F16 和 Metal。最多同时启用八盏点光、矩形面光或聚光灯。预览可切换原图、显示灯体、调节环境亮度。环境亮度随项目版本保存。
 - 照片从底部「＋」加灯，右侧逐盏选择、调节和开关。编辑预览可显示灯体、仅显示框线或隐藏灯位。
@@ -43,7 +45,7 @@ BUNDLE_GEMFILE=../../Gemfile rbenv exec bundle exec pod install
 
 个人开发团队可在生成 iOS 工程及构建时设置 `LIGHTSTUDIO_LOCAL_BUNDLE_ID`，使用独立的 Bundle ID 签名。此构建可从「本机联调（无需登录，可保存项目）」进入。正式产品签名沿用默认 Bundle ID 和 Apple 登录能力。
 
-从首页点「开始布光」，再选「或从实时相机输入」或「选择照片」。AR 在追踪就绪后点击预览放灯。原位恢复需返回保存时的环境。照片可以在零灯时调整环境亮度，再逐盏添加光源。
+首页「照片布光」直接选图，「实时布光」进入相机流程，「开始布光」提供二选一。AR 在追踪就绪后点击预览放灯。原位恢复需返回保存时的环境。照片可以在零灯时调整环境亮度，再逐盏添加光源。
 
 本机开发不要求运行云端 API。可选云端地址在 `.env.local` 配置：
 
