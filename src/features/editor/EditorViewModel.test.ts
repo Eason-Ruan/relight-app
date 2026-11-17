@@ -44,6 +44,9 @@ function harness() {
     selectCalibration: vi.fn(async () => current),
     placeOrMoveLight: vi.fn(async () => current),
     captureSnapshot: vi.fn(async (_context, seq, revision) => ({ ...archived, ambientExposure: current.ambientExposure, appliedDraftSeq: seq, stateRevision: revision })),
+    captureRelitPhoto: vi.fn(async () => ({uri:'file:///photo.jpg',effectApplied:true})),
+    startRelitVideo: vi.fn(async () => ({recording:true})),
+    stopRelitVideo: vi.fn(async () => ({uri:'file:///video.mp4'})),
     suspendScene: vi.fn(async () => { current = state({ ...current, lifecycle: 'suspended', eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1 }); return current; }),
     resumeScene: vi.fn(async () => { current = state({ ...current, lifecycle: 'running', sceneEpoch: current.sceneEpoch + 1, eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1 }); return current; }),
     closeScene: vi.fn(async () => undefined),
@@ -155,6 +158,16 @@ describe('EditorViewModel native lifecycle', () => {
 });
 
 describe('EditorViewModel light draft and archives', () => {
+  it('applies pending light changes before taking a photo or starting video', async () => {
+    const h=await connected();
+    h.vm.completeIntensity(2.4);
+    expect(await h.vm.captureRelitPhoto()).toEqual({uri:'file:///photo.jpg',effectApplied:true});
+    expect(vi.mocked(h.engine.applyDraft).mock.invocationCallOrder.at(-1)!).toBeLessThan(vi.mocked(h.engine.captureRelitPhoto!).mock.invocationCallOrder[0]);
+    h.vm.completeIntensity(3.2);
+    await h.vm.startRelitVideo();
+    expect(vi.mocked(h.engine.applyDraft).mock.invocationCallOrder.at(-1)!).toBeLessThan(vi.mocked(h.engine.startRelitVideo!).mock.invocationCallOrder[0]);
+    expect(await h.vm.stopRelitVideo()).toEqual({uri:'file:///video.mp4'});
+  });
   it('edits only the selected light, then deletes it without a late observation resurrecting it', async () => {
     const h = await connected();
     const first = state().lights[0];

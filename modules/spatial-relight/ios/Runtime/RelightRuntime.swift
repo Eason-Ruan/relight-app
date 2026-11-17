@@ -811,6 +811,26 @@ final class RelightRuntime {
         event("onLightChanged",source:"command",requestId:command.requestId,documentChanged:changed)
         return ["status":"applied","state":currentState()]
     }
+    func captureRelitPhoto(_ context:[String:Any]) async throws -> [String:Any] {
+        _ = try validate(context);try requireRunning()
+        guard sceneMode == "ar",let reconstruction else { throw RelightError(code:"LIVE_CAPTURE_UNAVAILABLE",message:"当前场景无法使用实时拍照。") }
+        let epoch=versions.processingEpoch
+        let photo=try await reconstruction.capturePhoto()
+        do { try ensureEpoch(epoch) } catch { try? FileManager.default.removeItem(at:photo.url);throw error }
+        return ["uri":photo.url.absoluteString,"effectApplied":photo.effectApplied]
+    }
+    func startRelitVideo(_ context:[String:Any]) throws -> [String:Any] {
+        _ = try validate(context);try requireRunning()
+        guard sceneMode == "ar",let reconstruction else { throw RelightError(code:"LIVE_CAPTURE_UNAVAILABLE",message:"当前场景无法使用实时录像。") }
+        try reconstruction.startVideo()
+        return ["recording":true]
+    }
+    func stopRelitVideo(_ context:[String:Any]) async throws -> [String:Any] {
+        _ = try validate(context);try requireRunning()
+        guard sceneMode == "ar",let reconstruction else { throw RelightError(code:"LIVE_CAPTURE_UNAVAILABLE",message:"当前场景无法停止录像。") }
+        let url=try await reconstruction.stopVideo()
+        return ["uri":url.absoluteString]
+    }
     func captureSnapshot(_ context: [String: Any], expectedDraftSeq: UInt64, expectedStateRevision: UInt64) async throws -> [String: Any] {
         let command = try validate(context)
         await acquireMutation(); defer { releaseMutation() }

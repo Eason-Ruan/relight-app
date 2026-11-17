@@ -178,6 +178,15 @@ public final class SpatialRelightModule: Module {
                 try await self.host().runtime(for: context).aimLight(context, lightId: lightId, point: point, viewportRevision: Self.sequence(revision))
             }
         }
+        AsyncFunction("captureRelitPhoto") { (context:[String:Any],promise:Promise) in
+            self.perform(promise,context:context) { try await self.host().runtime(for:context).captureRelitPhoto(context) }
+        }
+        AsyncFunction("startRelitVideo") { (context:[String:Any],promise:Promise) in
+            self.perform(promise,context:context) { try self.host().runtime(for:context).startRelitVideo(context) }
+        }
+        AsyncFunction("stopRelitVideo") { (context:[String:Any],promise:Promise) in
+            self.perform(promise,context:context) { try await self.host().runtime(for:context).stopRelitVideo(context) }
+        }
         AsyncFunction("captureSnapshot") { (context: [String: Any], sequence: Double, revision: Double, promise: Promise) in
             self.perform(promise, context: context) {
                 try await self.host().runtime(for: context).captureSnapshot(context, expectedDraftSeq: Self.sequence(sequence), expectedStateRevision: Self.sequence(revision))

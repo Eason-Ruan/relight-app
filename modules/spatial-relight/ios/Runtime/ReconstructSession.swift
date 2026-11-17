@@ -128,6 +128,7 @@ final class ReconstructSession {
     }
 
     func change(pipeline: String, model: DepthModelKind, timing: String, epoch: UInt64, running: Bool) async {
+        metal.cancelLiveCapture()
         active = false
         generation &+= 1
         let token = generation
@@ -183,8 +184,25 @@ final class ReconstructSession {
     }
 
     func redraw() { if active && pipeline == "typegpu" { bridge.requestDraw() } }
+    func capturePhoto() async throws -> CapturedLivePhoto {
+        guard active,pipeline == "coremlMetal",view != nil else {
+            throw RelightError(code:"LIVE_CAPTURE_UNAVAILABLE",message:"请等待实时相机画面就绪后拍照。")
+        }
+        return try await metal.captureLivePhoto()
+    }
+    func startVideo() throws {
+        guard active,pipeline == "coremlMetal",let view else {
+            throw RelightError(code:"LIVE_CAPTURE_UNAVAILABLE",message:"请等待实时相机画面就绪后录像。")
+        }
+        // H.264 requires even dimensions; a Retina drawable may have an odd pixel width.
+        let width = Int(view.drawableSize.width) & ~1
+        let height = Int(view.drawableSize.height) & ~1
+        try metal.startLiveVideo(width:width,height:height)
+    }
+    func stopVideo() async throws -> URL { try await metal.stopLiveVideo() }
     var diagnostics: [String: Any] { var d = bridge.interopCapability; d.merge(bridge.ownershipDiagnostics) { _, new in new }; d["presentationSource"] = pipeline == "typegpu" ? "WebGPU queue completion after present" : "Metal presented drawable (simulator uses command completion)"; d["cpuPixelTransferBytes"] = 0; d["telemetryReadbackBytes"] = telemetryBytes; d["capabilities"] = capabilityReport; d["renderTimestampStatusCounts"]=renderTimestampStatusCounts;d["timestampArrivalDebug"]=timestampDebugRecords;d["renderTimestampReliability"]=renderTimestampStatusCounts.isEmpty ? "unavailable" : renderTimestampStatusCounts.keys.allSatisfy{$0=="valid"} ? "observed-valid":"incomplete-or-unreliable"; d["metal"] = metal.diagnostics; if let v2 { d["coreml"] = v2.diagnostics }; return d }
     func close(abandon: Bool) async {
+        metal.cancelLiveCapture()
         active = false; generation &+= 1
         if abandon { bridge.abandonDestroyedJavaScriptRuntime() } else { bridge.close() }
         v2?.close(); await v2?.drain(); await bridge.drain(); await metal.drain(); v2 = nil

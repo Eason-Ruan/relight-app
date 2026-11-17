@@ -30,7 +30,7 @@ module.exports = {
     ['expo-location', { locationWhenInUsePermission: '仅在你点击“使用当前位置”时读取位置，用于填写个人资料中的地区。' }],
     ['expo-media-library', {
       photosPermission: '允许打光助手读取照片，用于预览和管理导出结果。',
-      savePhotosPermission: '允许打光助手将导出的效果照片保存到系统相册。',
+      savePhotosPermission: '允许打光助手将拍摄的补光照片、视频和导出效果保存到系统相册。',
     }],
     'expo-secure-store',
     'expo-sqlite',

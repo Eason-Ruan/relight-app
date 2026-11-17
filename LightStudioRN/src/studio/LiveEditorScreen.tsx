@@ -3,6 +3,8 @@ import {Ionicons} from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
 import {EditorViewModel, SpatialRelightView, lightAngles, lightQuaternion, type LightKind, type LightingRevisionDTO, type LocalStore} from '@relight/mobile';
 import {Image} from 'expo-image';
+import {File} from 'expo-file-system';
+import * as MediaLibrary from 'expo-media-library';
 import {Stack, router, usePreventRemove} from 'expo-router';
 import React, {useCallback, useEffect, useRef, useState, useSyncExternalStore} from 'react';
 import {ActivityIndicator, AppState, BackHandler, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View} from 'react-native';
@@ -31,6 +33,16 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
   const transitionInFlight = useRef(false);
   const requestTransitionRef = useRef<(intent:LiveEditorIntent, choice?:LiveEditorChoice) => Promise<void>>(async () => {});
   const [error, setError] = useState('');
+  const [captureMode,setCaptureMode]=useState<'photo'|'video'>('photo');
+  const [capturing,setCapturing]=useState(false);
+  const [recording,setRecording]=useState(false);
+  const [recordSeconds,setRecordSeconds]=useState(0);
+  const [captureNotice,setCaptureNotice]=useState('');
+  const [retryMedia,setRetryMedia]=useState<{uri:string;kind:'photo'|'video'}|null>(null);
+  const captureInFlight=useRef(false);
+  const recordingRef=useRef(false);
+  const recordingStarted=useRef(0);
+  const finishVideoRef=useRef<()=>Promise<void>>(async()=>{});
   const [rollHint, setRollHint] = useState<{id: string; value: number} | null>(null);
   const session = state.session;
   const light = state.drafts.find(item => item.lightId === state.selectedLightId);
@@ -46,8 +58,22 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
 
   useEffect(() => viewModel.connect(), [viewModel]);
   useEffect(() => {
+    if(!recording)return;
+    const timer=setInterval(()=>setRecordSeconds(Math.floor((Date.now()-recordingStarted.current)/1000)),250);
+    return()=>clearInterval(timer);
+  },[recording]);
+  useEffect(()=>{
+    if(!captureNotice||retryMedia)return;
+    const timer=setTimeout(()=>setCaptureNotice(''),2800);
+    return()=>clearTimeout(timer);
+  },[captureNotice,retryMedia]);
+  useEffect(() => {
     viewModel.setAppActive(active && AppState.currentState === 'active');
-    const subscription = AppState.addEventListener('change', status => {viewModel.setAppActive(active && status === 'active'); if (status !== 'active') setComparing(false);});
+    const subscription = AppState.addEventListener('change', status => {
+      if(status !== 'active'&&recordingRef.current){void finishVideoRef.current().finally(()=>viewModel.setAppActive(false));}
+      else viewModel.setAppActive(active && status === 'active');
+      if (status !== 'active') setComparing(false);
+    });
     return () => {subscription.remove(); viewModel.setAppActive(false);};
   }, [viewModel, active]);
 
@@ -69,6 +95,7 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
   }, [finishLeaving, fresh, id, localStore, viewModel]);
 
   async function requestTransition(intent:LiveEditorIntent, choice?:LiveEditorChoice) {
+    if(recordingRef.current){setCaptureNotice('请先停止录像，再离开工作台。');return;}
     if (transitionInFlight.current || state.busy || metadataBusy) return;
     transitionInFlight.current = true; setTransitionBusy(true); setError(''); setComparing(false);
     try {
@@ -112,6 +139,50 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
     setPanel(null);
     router.push({pathname:'/export/[id]', params:{id, revisionId, type:'lights'}});
   }
+  async function saveCapturedMedia(uri:string,kind:'photo'|'video') {
+    try {
+      const permission=await MediaLibrary.requestPermissionsAsync(true);
+      if(permission.status!=='granted')throw new Error('请允许打光助手添加到系统相册，然后点击“重新存入相册”。');
+      await MediaLibrary.Asset.create(uri);
+      setRetryMedia(null);
+      setCaptureNotice(kind==='photo'?'补光照片已保存到相册':'补光视频已保存到相册');
+      try {new File(uri).delete();}catch{/* The temporary file can be cleared by iOS. */}
+      return true;
+    }catch(cause){setRetryMedia({uri,kind});setCaptureNotice(cause instanceof Error?cause.message:'保存到相册失败，请重试。');return false;}
+  }
+  async function takePhoto() {
+    if(captureInFlight.current||recordingRef.current||!editable)return;
+    captureInFlight.current=true;setCapturing(true);setCaptureNotice('');setError('');
+    try {
+      await viewModel.flushDrafts();
+      const photo=await viewModel.captureRelitPhoto();
+      const saved=await saveCapturedMedia(photo.uri,'photo');
+      if(saved&&!photo.effectApplied)setCaptureNotice('照片已保存；当前画面尚未形成可见补光效果。');
+    }catch(cause){setCaptureNotice(cause instanceof Error?cause.message:'拍照失败，请重试。');}
+    finally{captureInFlight.current=false;setCapturing(false);}
+  }
+  async function beginVideo() {
+    if(captureInFlight.current||recordingRef.current||!editable)return;
+    captureInFlight.current=true;setCapturing(true);setCaptureNotice('');setError('');
+    try {
+      const permission=await MediaLibrary.requestPermissionsAsync(true);
+      if(permission.status!=='granted')throw new Error('请允许打光助手添加视频到系统相册。');
+      await viewModel.startRelitVideo();
+      recordingRef.current=true;recordingStarted.current=Date.now();setRecordSeconds(0);setRecording(true);
+    }catch(cause){setCaptureNotice(cause instanceof Error?cause.message:'无法开始录像。');}
+    finally{captureInFlight.current=false;setCapturing(false);}
+  }
+  async function finishVideo() {
+    if(captureInFlight.current||!recordingRef.current)return;
+    captureInFlight.current=true;setCapturing(true);
+    recordingRef.current=false;setRecording(false);
+    try {const video=await viewModel.stopRelitVideo();await saveCapturedMedia(video.uri,'video');}
+    catch(cause){setCaptureNotice(cause instanceof Error?cause.message:'视频保存失败，请重试。');}
+    finally{captureInFlight.current=false;setCapturing(false);}
+  }
+  useEffect(()=>{finishVideoRef.current=finishVideo;});
+  const captureReady=editable&&!panel&&active&&state.phase!=='error';
+  const recordingTime=`${Math.floor(recordSeconds/60).toString().padStart(2,'0')}:${(recordSeconds%60).toString().padStart(2,'0')}`;
   const displayedName = name.trim() || state.projectName || '未命名项目';
   const previewMode = comparing && active ? 'camera' : state.renderMode;
   function previewStatus() {
@@ -164,8 +235,16 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
           <Pressable hitSlop={3} accessibilityRole="button" accessibilityLabel="查看历史版本" onPress={() => setPanel('history')} style={styles.rail}><WorkbenchIcon name="folder" /></Pressable>
           <Pressable hitSlop={3} accessibilityRole="button" accessibilityLabel={state.showBulbs ? '隐藏灯体' : '显示灯体'} disabled={!editable} onPress={() => {void viewModel.toggleBulbs();}} style={styles.rail}><WorkbenchIcon name="eye" /></Pressable>
         </View>
-        {state.placement || state.interactionMode === 'aim' ? <Pressable onPress={() => {viewModel.cancelPlacement(); viewModel.setInteractionMode('light');}} style={{position:'absolute', bottom:18, alignSelf:'center', backgroundColor:paper, padding:12, borderRadius:24}}><Text style={styles.small}>取消{state.placement ? '放置' : '瞄准'}</Text></Pressable> : null}
-        {state.error || error ? <View style={{position:'absolute', bottom:12, left:12, right:12, backgroundColor:'#FBECE7', padding:12, borderRadius:13}}><Text accessibilityRole="alert" style={{color:'#A34534', fontSize:12}}>{state.error || error}</Text>{state.phase === 'error' ? <Pressable onPress={() => {void viewModel.restoreLatest();}}><Text style={{color:ink, fontSize:12, marginTop:8}}>重试打开相机</Text></Pressable> : null}</View> : null}
+        {state.placement || state.interactionMode === 'aim' ? <Pressable onPress={() => {viewModel.cancelPlacement(); viewModel.setInteractionMode('light');}} style={{position:'absolute', bottom:160, alignSelf:'center', backgroundColor:paper, padding:12, borderRadius:24}}><Text style={styles.small}>取消{state.placement ? '放置' : '瞄准'}</Text></Pressable> : null}
+        <View style={[styles.captureDock,{bottom:fullscreen?Math.max(insets.bottom,14):14}]}>
+          <View style={styles.captureModes}>
+            {(['photo','video'] as const).map(mode=><Pressable key={mode} accessibilityRole="button" accessibilityLabel={mode==='photo'?'切换拍照':'切换录像'} disabled={recording||capturing} onPress={()=>{setCaptureMode(mode);setCaptureNotice('');}} style={[styles.captureMode,mode===captureMode&&styles.captureModeActive]}><Text style={{color:mode===captureMode?ink:'#E5EBE6',fontSize:11,fontWeight:'700'}}>{mode==='photo'?'拍照':'录像'}</Text></Pressable>)}
+          </View>
+          <Pressable accessibilityRole="button" accessibilityLabel={recording?'停止录像':captureMode==='photo'?'拍摄补光照片':'开始录制补光视频'} disabled={capturing||(!recording&&!captureReady)} onPress={()=>{void(recording?finishVideo():captureMode==='photo'?takePhoto():beginVideo());}} style={[styles.shutter,{opacity:capturing||(!recording&&!captureReady)?.45:1}]}><View style={[styles.shutterInner,recording&&styles.shutterStop,captureMode==='video'&&!recording&&{backgroundColor:'#E64640'}]} /></Pressable>
+          {recording?<Text style={styles.recordTime}>● {recordingTime}</Text>:capturing?<Text style={styles.recordTime}>处理中…</Text>:captureMode==='video'?<Text style={styles.recordTime}>无声 MP4</Text>:null}
+        </View>
+        {captureNotice ? <View style={{position:'absolute',bottom:160,left:12,right:12,backgroundColor:'#202A24D9',padding:12,borderRadius:13}}><Text accessibilityRole="alert" style={{color:'#FFF',fontSize:12}}>{captureNotice}</Text>{retryMedia?<Pressable accessibilityRole="button" onPress={()=>{void saveCapturedMedia(retryMedia.uri,retryMedia.kind);}}><Text style={{color:lime,fontSize:12,marginTop:7,fontWeight:'700'}}>重新存入相册</Text></Pressable>:null}</View>:null}
+        {state.error || error ? <View style={{position:'absolute', bottom:160, left:12, right:12, backgroundColor:'#FBECE7', padding:12, borderRadius:13}}><Text accessibilityRole="alert" style={{color:'#A34534', fontSize:12}}>{state.error || error}</Text>{state.phase === 'error' ? <Pressable onPress={() => {void viewModel.restoreLatest();}}><Text style={{color:ink, fontSize:12, marginTop:8}}>重试打开相机</Text></Pressable> : null}</View> : null}
       </PreviewControls>
     </View>
     {!fullscreen ? <>
@@ -228,4 +307,5 @@ function WorkbenchIcon({name}: {name:keyof typeof icons}) {const icon = icons[na
 function LightIcon({kind}: {kind:LightKind}) {return <View style={{width:28,height:32,alignItems:'center',justifyContent:'center'}}>{kind === 'area' ? <><Image source={require('../../assets/photo-workbench/area-body.svg')} style={{position:'absolute',top:1,width:24,height:23}} /><Image source={require('../../assets/photo-workbench/area-stem.svg')} style={{position:'absolute',top:24,width:1.6,height:6.6}} /></> : kind === 'spot' ? <><Image source={require('../../assets/photo-workbench/spot-body.svg')} style={{position:'absolute',top:2,width:20,height:16}} /><Image source={require('../../assets/photo-workbench/spot-stem.svg')} style={{position:'absolute',top:18,width:13.6,height:12.6}} /></> : <Image source={require('../../assets/photo-workbench/point.svg')} style={{width:24,height:24}} />}</View>;}
 const styles = StyleSheet.create({
   header:{height:60,paddingHorizontal:20,flexDirection:'row',alignItems:'center',gap:9},title:{color:ink,fontSize:18,fontWeight:'800'},subtitle:{color:muted,fontSize:10,marginTop:3},small:{color:ink,fontSize:12},iconButton:{width:36,height:40,borderRadius:15,backgroundColor:'#FFF',alignItems:'center',justifyContent:'center'},pill:{backgroundColor:'#FFF',borderRadius:22,paddingHorizontal:15,paddingVertical:12},tabs:{marginHorizontal:20,marginBottom:12,marginTop:6,height:36,backgroundColor:'#E8EAE5',borderRadius:19,padding:3,flexDirection:'row'},tab:{flex:1,alignItems:'center',justifyContent:'center',borderRadius:16},rail:{width:38,height:38,borderRadius:19,backgroundColor:'#F4F5EFEB',alignItems:'center',justifyContent:'center'},previewStatus:{color:'#FFF',backgroundColor:'#202A2477',padding:9,borderRadius:12,fontSize:11,alignSelf:'flex-start',lineHeight:17},lightChip:{backgroundColor:'#FFF',borderRadius:16,paddingHorizontal:16,paddingVertical:8,alignItems:'center',justifyContent:'center',gap:5,minWidth:94},overlay:{position:'absolute',inset:0,backgroundColor:'#202A2455',justifyContent:'flex-end'},sheet:{maxHeight:'78%',backgroundColor:paper,borderTopLeftRadius:26,borderTopRightRadius:26,padding:22},sheetHeader:{flexDirection:'row',alignItems:'center',gap:10,marginBottom:10},help:{color:muted,fontSize:12,lineHeight:20,marginBottom:10},input:{flex:1,minHeight:44,backgroundColor:'#FFF',borderRadius:12,color:ink,paddingHorizontal:14,paddingVertical:12,fontSize:14},
+  captureDock:{position:'absolute',alignSelf:'center',alignItems:'center',gap:6,backgroundColor:'#17211BCC',borderRadius:24,paddingHorizontal:18,paddingVertical:8,minWidth:146},captureModes:{flexDirection:'row',backgroundColor:'#FFFFFF24',borderRadius:13,padding:2},captureMode:{paddingHorizontal:10,paddingVertical:4,borderRadius:11},captureModeActive:{backgroundColor:paper},shutter:{width:58,height:58,borderRadius:29,borderWidth:3,borderColor:'#FFF',alignItems:'center',justifyContent:'center'},shutterInner:{width:44,height:44,borderRadius:22,backgroundColor:'#FFF'},shutterStop:{width:23,height:23,borderRadius:5,backgroundColor:'#E64640'},recordTime:{color:'#FFF',fontSize:11,fontWeight:'700'},
 });

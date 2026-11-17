@@ -137,6 +137,21 @@ export const spatialRelight: SpatialRelightAdapter = {
     return method(ctx, id, point, revision);
   },
   captureSnapshot: async (ctx, seq, revision) => moduleOrThrow().captureSnapshot(ctx, seq, revision),
+  captureRelitPhoto: async ctx => {
+    const method=moduleOrThrow().captureRelitPhoto;
+    if(!method)throw new Error('请重新安装包含实时拍照功能的 iOS 构建。');
+    return method(ctx);
+  },
+  startRelitVideo: async ctx => {
+    const method=moduleOrThrow().startRelitVideo;
+    if(!method)throw new Error('请重新安装包含实时录像功能的 iOS 构建。');
+    return method(ctx);
+  },
+  stopRelitVideo: async ctx => {
+    const method=moduleOrThrow().stopRelitVideo;
+    if(!method)throw new Error('请重新安装包含实时录像功能的 iOS 构建。');
+    return method(ctx);
+  },
   suspendScene: async (ctx) => moduleOrThrow().suspendScene(ctx),
   resumeScene: async (ctx) => moduleOrThrow().resumeScene(ctx),
   closeScene: async (id) => { await moduleOrThrow().closeScene(id); if (depthARTRunner) void depthARTRunner.then(runner => runner.close(id)).catch(() => undefined); },

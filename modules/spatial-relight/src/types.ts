@@ -178,6 +178,9 @@ export interface SpatialRelightAdapter {
   placeOrMoveLight(context: SceneContext, lightId: string, point: ViewportPoint, viewportRevision: number): Promise<SessionState>;
   aimLight?(context: SceneContext, lightId: string, point: ViewportPoint, viewportRevision: number): Promise<SessionState>;
   captureSnapshot(context: SceneContext, expectedDraftSeq: number, expectedStateRevision: number): Promise<CapturedSnapshot>;
+  captureRelitPhoto?(context: SceneContext): Promise<{uri:string;effectApplied:boolean}>;
+  startRelitVideo?(context: SceneContext): Promise<{recording:boolean}>;
+  stopRelitVideo?(context: SceneContext): Promise<{uri:string}>;
   suspendScene(context: SceneContext): Promise<SessionState>;
   resumeScene(context: SceneContext): Promise<SessionState>;
   closeScene(sessionId: string): Promise<void>;

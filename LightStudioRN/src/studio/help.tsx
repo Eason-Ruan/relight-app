@@ -10,7 +10,7 @@ type IconName = React.ComponentProps<typeof Ionicons>['name'];
 const steps: { number: string; title: string; body: string }[] = [
   { number: '01', title: '选择素材', body: '从首页点“导入图片”选一张照片，或点“实时相机”直接预览现场画面。' },
   { number: '02', title: '设计灯光', body: '在工作台添加光源，拖动灯位并调整亮度、颜色等参数。实时布光时先缓慢移动手机建立空间追踪，再轻点画面放置灯光。' },
-  { number: '03', title: '保存或导出', body: '保存项目后可随时继续编辑；保存灯光方案后可在其他照片上复用。照片效果可以导出到系统相册。' },
+  { number: '03', title: '保存或导出', body: '保存项目后可随时继续编辑；保存灯光方案后可在其他照片上复用。照片效果可导出到相册；实时相机可拍照或录制无声视频并保存到相册。' },
 ];
 
 const savedItems: { icon: IconName; title: string; body: string }[] = [

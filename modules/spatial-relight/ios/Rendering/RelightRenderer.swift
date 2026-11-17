@@ -134,7 +134,8 @@ final class RelightRenderer: NSObject, MTKViewDelegate, CameraPreprocessing, @un
         view.device = device
         view.colorPixelFormat = .bgra8Unorm
         view.depthStencilPixelFormat = .invalid
-        view.framebufferOnly = true
+        // Live photo/video copies the final drawable into an offscreen Metal target.
+        view.framebufferOnly = false
         view.preferredFramesPerSecond = 60
         view.isPaused = shouldPause
         view.enableSetNeedsDisplay = false

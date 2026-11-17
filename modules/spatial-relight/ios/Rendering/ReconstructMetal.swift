@@ -75,6 +75,10 @@ final class ReconstructMetal: @unchecked Sendable {
     private var historyGeneration: UInt64?
     private var nextSurfaceSequence: UInt64 = 1
     private var lastSubmittedDraw: DrawKey?
+    @MainActor private var pendingLivePhoto: (id:UUID, continuation:CheckedContinuation<CapturedLivePhoto,Error>)?
+    @MainActor private var livePhotoRendering = false
+    @MainActor private var liveVideo: LiveVideoRecorder?
+    private let photoWriter = DispatchQueue(label:"lightstudio.live-photo-writer",qos:.userInitiated)
     var onPresented: ((FramePacket, Double) -> Void)?
     var onBenchmarkPresentation: ((FramePacket, FrameGeometry?, Double, TimeInterval) -> Void)?
     var onPostprocessGPU: ((FramePacket, Double) -> Void)?
@@ -131,6 +135,46 @@ final class ReconstructMetal: @unchecked Sendable {
 
     func invalidateDraw() {
         lock.lock(); lastSubmittedDraw = nil; lock.unlock()
+    }
+
+    @MainActor func captureLivePhoto() async throws -> CapturedLivePhoto {
+        guard pendingLivePhoto == nil, liveVideo == nil else { throw RelightError(code:"LIVE_CAPTURE_BUSY",message:"请先完成当前拍摄。") }
+        let id=UUID()
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingLivePhoto=(id,continuation)
+            invalidateDraw()
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for:.seconds(4))
+                self?.finishLivePhoto(id,.failure(RelightError(code:"LIVE_PHOTO_NOT_READY",message:"相机画面尚未就绪，请稳住手机后重试。")))
+            }
+        }
+    }
+
+    @MainActor private func finishLivePhoto(_ id:UUID,_ result:Result<CapturedLivePhoto,Error>) {
+        guard let pendingLivePhoto,pendingLivePhoto.id == id else {
+            if case .success(let photo)=result { try? FileManager.default.removeItem(at:photo.url) }
+            return
+        }
+        self.pendingLivePhoto=nil; livePhotoRendering=false
+        pendingLivePhoto.continuation.resume(with:result)
+    }
+
+    @MainActor func startLiveVideo(width:Int,height:Int) throws {
+        guard pendingLivePhoto == nil, liveVideo == nil else { throw RelightError(code:"LIVE_CAPTURE_BUSY",message:"请先完成当前拍摄。") }
+        liveVideo=try LiveVideoRecorder(width:width,height:height)
+        invalidateDraw()
+    }
+
+    @MainActor func stopLiveVideo() async throws -> URL {
+        guard let liveVideo else { throw RelightError(code:"LIVE_VIDEO_NOT_RECORDING",message:"当前没有正在录制的视频。") }
+        self.liveVideo=nil
+        await drain()
+        return try await liveVideo.finish()
+    }
+
+    @MainActor func cancelLiveCapture() {
+        if let pendingLivePhoto { finishLivePhoto(pendingLivePhoto.id,.failure(RelightError(code:"LIVE_PHOTO_INTERRUPTED",message:"相机会话已中断，请重新拍照。"))) }
+        liveVideo?.cancel(); liveVideo=nil
     }
 
     /// The owner stops submissions and draw scheduling before awaiting this
@@ -363,7 +407,7 @@ final class ReconstructMetal: @unchecked Sendable {
     /// Returns the packet scheduled for display; onPresented confirms drawable presentation.
     /// Before a surface exists this uses the real camera-only pass.
     @discardableResult
-    func draw(in view: MTKView, state: RenderState, timing: String, showBulbs: Bool,
+    @MainActor func draw(in view: MTKView, state: RenderState, timing: String, showBulbs: Bool,
               viewport: CGSize) -> FramePacket? {
         guard drawing.wait(timeout: .now()) == .success else { return nil }
         var submitted = false
@@ -376,7 +420,8 @@ final class ReconstructMetal: @unchecked Sendable {
             let projected = ReconstructProjection.lamps(frame: frame, state: state, viewport: viewport)
             let lamps = Array(projected.prefix(8))
             let productAR = state.productPreview && !frame.imageMode
-            let bodyHints = state.productPreview && showBulbs && state.mode == .relight
+            let capturing = pendingLivePhoto != nil || liveVideo != nil
+            let bodyHints = state.productPreview && showBulbs && !capturing && state.mode == .relight
             let gpuLamps = lamps.map { lamp in
                 GPULamp(lamp,
                         editorHint:bodyHints ? (lamp.lightId == state.activeLightId ? 2 : 1) : 0)
@@ -405,8 +450,8 @@ final class ReconstructMetal: @unchecked Sendable {
             var uniforms = DrawUniforms(displayToImage: displayToImage, surfaceFromDisplay: surfaceFromDisplay,
                                         color: try colorUniforms(frame.image),
                                         aspect: canonicalPhoto ? ReconstructProjection.aspect(CGSize(width:frame.geometry.imageWidth,height:frame.geometry.imageHeight)) : SIMD2(Float(viewport.width) / short, Float(viewport.height) / short),
-                                        mode: UInt32(state.mode.rawValue), lightCount: UInt32(state.lightingEnabled ? lamps.count : 0),
-                                        hasDepth: validSnapshot == nil ? 0 : 1, showBulbs: showBulbs ? 1 : 0,
+                                        mode: UInt32(capturing ? RenderMode.relight.rawValue : state.mode.rawValue), lightCount: UInt32(state.lightingEnabled ? lamps.count : 0),
+                                        hasDepth: validSnapshot == nil ? 0 : 1, showBulbs: showBulbs && !capturing ? 1 : 0,
                                         viewportSize: SIMD2(Float(drawable.texture.width), Float(drawable.texture.height)),
                                         look: SIMD4(state.ambientExposure, 0.85, 0.22, 0.7), effects: SIMD4(0.55, 1, 1, canonicalPhoto ? 1 : 0),
                                         contentRect: validSnapshot?.contentRect ?? SIMD4(0, 0, 1, 1),
@@ -430,6 +475,34 @@ final class ReconstructMetal: @unchecked Sendable {
             encoder.setFragmentTexture(validSnapshot?.slot.texture ?? camera.y, index: 2)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             encoder.endEncoding()
+            var photoSubmission:(id:UUID,texture:MTLTexture)?
+            var videoSubmission:(recorder:LiveVideoRecorder,target:LiveVideoTarget)?
+            var captureCommitted=false
+            defer {
+                if !captureCommitted {
+                    if let photoSubmission { finishLivePhoto(photoSubmission.id,.failure(Failure.commandFailed)) }
+                    if let videoSubmission { videoSubmission.recorder.discard(videoSubmission.target) }
+                }
+            }
+            if let pendingLivePhoto,!livePhotoRendering {
+                let descriptor=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,
+                    width:drawable.texture.width,height:drawable.texture.height,mipmapped:false)
+                descriptor.storageMode = .shared; descriptor.usage = .shaderRead
+                if let texture=device.makeTexture(descriptor:descriptor),let blit=command.makeBlitCommandEncoder() {
+                    blit.copy(from:drawable.texture,to:texture);blit.endEncoding()
+                    livePhotoRendering=true;photoSubmission=(pendingLivePhoto.id,texture)
+                }
+            } else if let liveVideo,
+                      let target=liveVideo.target(width:drawable.texture.width,height:drawable.texture.height,
+                                                  cache:cache,now:CACurrentMediaTime()) {
+                if let blit=command.makeBlitCommandEncoder() {
+                    blit.copy(from:drawable.texture,sourceSlice:0,sourceLevel:0,
+                        sourceOrigin:MTLOrigin(),sourceSize:MTLSize(width:target.texture.width,height:target.texture.height,depth:1),
+                        to:target.texture,destinationSlice:0,destinationLevel:0,destinationOrigin:MTLOrigin())
+                    blit.endEncoding()
+                    videoSubmission=(liveVideo,target)
+                } else { liveVideo.discard(target) }
+            }
             let presentation = PresentationRecord { [self, frame, validSnapshot] milliseconds, presentedAt in
                 lock.lock()
                 let accepted = generation == currentGeneration
@@ -456,9 +529,21 @@ final class ReconstructMetal: @unchecked Sendable {
             #endif
             command.present(drawable)
             command.label = "Dense reconstruct native display"
-            command.addCompletedHandler { [self, validSnapshot, camera, frame] completed in
+            command.addCompletedHandler { [self, validSnapshot, camera, frame, photoSubmission, videoSubmission] completed in
                 withExtendedLifetime((validSnapshot, camera, frame)) {
                     drawing.signal()
+                    if let photoSubmission {
+                        if completed.status == .completed {
+                            photoWriter.async { [self] in
+                                let result=Result { CapturedLivePhoto(url:try writeLiveJPEG(photoSubmission.texture),effectApplied:validSnapshot != nil && !gpuLamps.isEmpty) }
+                                Task { @MainActor in finishLivePhoto(photoSubmission.id,result) }
+                            }
+                        } else { Task { @MainActor in finishLivePhoto(photoSubmission.id,.failure(Failure.commandFailed)) } }
+                    }
+                    if let videoSubmission {
+                        if completed.status == .completed { videoSubmission.recorder.append(videoSubmission.target) }
+                        else { videoSubmission.recorder.discard(videoSubmission.target) }
+                    }
                     if completed.status == .completed {
                         #if targetEnvironment(simulator)
                         // Simulator CAMetalDrawable omits the presentation API.
@@ -480,7 +565,7 @@ final class ReconstructMetal: @unchecked Sendable {
             lastSubmittedDraw = key
             measured["displaySubmissionCount", default: 0] += 1
             lock.unlock()
-            submitted = true; command.commit(); return frame
+            submitted = true; captureCommitted=true; command.commit(); return frame
         } catch { return nil }
     }
 

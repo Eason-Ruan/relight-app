@@ -602,6 +602,30 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     }
   };
 
+  readonly captureRelitPhoto = async (): Promise<{uri:string;effectApplied:boolean}> => {
+    const capture=this.engine.captureRelitPhoto;
+    if(!capture)throw new Error('此构建暂不支持实时拍照。');
+    const context=this.context();
+    await this.flushDrafts();
+    if(!this.matches(context))throw new Error('相机场景已变化，请重新拍照。');
+    return capture(context);
+  };
+
+  readonly startRelitVideo = async (): Promise<void> => {
+    const start=this.engine.startRelitVideo;
+    if(!start)throw new Error('此构建暂不支持实时录像。');
+    const context=this.context();
+    await this.flushDrafts();
+    if(!this.matches(context))throw new Error('相机场景已变化，请重新录像。');
+    await start(context);
+  };
+
+  readonly stopRelitVideo = async (): Promise<{uri:string}> => {
+    const stop=this.engine.stopRelitVideo;
+    if(!stop)throw new Error('此构建暂不支持实时录像。');
+    return stop(this.context());
+  };
+
   readonly save = (): Promise<string | null> => {
     if (this.saveWork) return this.saveWork;
     const work = this.performSave();

@@ -11,7 +11,7 @@ Pod::Spec.new do |s|
   s.swift_version = '5.0'
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
-  s.frameworks = 'ARKit', 'CoreML', 'Metal', 'MetalKit', 'CoreVideo', 'CoreImage', 'UIKit', 'QuartzCore'
+  s.frameworks = 'ARKit', 'AVFoundation', 'CoreML', 'Metal', 'MetalKit', 'CoreVideo', 'CoreImage', 'UIKit', 'QuartzCore'
   s.source_files = '**/*.{h,m,mm,swift}'
   s.resource_bundles = {
     'SpatialRelightResources' => [
