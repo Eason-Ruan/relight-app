@@ -241,16 +241,21 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             return light
         }
     }
-    func aimLight(at point: CGPoint, epoch: UInt64, lightId: String, displayedFrame: FramePacket? = nil) async throws -> LightState {
+    func aimLight(at point: CGPoint, epoch: UInt64, lightId: String, displayedFrame: FramePacket? = nil,
+                  surfaceTarget: SIMD3<Float>? = nil) async throws -> LightState {
         try await perform {
             try self.requireActive(epoch)
             let target: SIMD3<Float>
             if self.freePlacement {
                 let frame = try self.placementFrame(epoch: epoch, displayed: displayedFrame)
-                let distance = self.exchange.read().lights.first(where: { $0.lightId == lightId }).map {
-                    simd_distance($0.worldPosition, ReconstructProjection.origin(frame))
-                } ?? 1
-                target = ReconstructProjection.worldPoint(point, distance: distance + 0.5, frame: frame)
+                if let surfaceTarget {
+                    target = surfaceTarget
+                } else {
+                    let distance = self.exchange.read().lights.first(where: { $0.lightId == lightId }).map {
+                        simd_distance($0.worldPosition, ReconstructProjection.origin(frame))
+                    } ?? 1
+                    target = ReconstructProjection.worldPoint(point, distance: distance + 0.5, frame: frame)
+                }
             } else {
                 guard self.restoreStart == nil, !self.restoreTimedOut, let frame = self.session.currentFrame,
                       case .normal = frame.camera.trackingState, let hit = self.raycast(point) else {

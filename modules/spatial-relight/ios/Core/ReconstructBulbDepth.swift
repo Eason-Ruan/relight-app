@@ -1,8 +1,8 @@
 import Foundation
 import simd
 
-/// Only bulb visibility uses this mapping. The artistic surface/light positions
-/// used by diffuse light, shadows and specular remain unchanged.
+/// Same-source normalized disparity calibration shared by AR geometry, visibility,
+/// direct lighting, shadows and explicit aiming. Photo/demo retain artistic depth.
 enum ReconstructBulbDepth {
     static let maximumSamples = 64
     struct Location: Sendable {
@@ -102,6 +102,17 @@ enum ReconstructBulbDepth {
     /// rank 0. The metre labels locate the tracked lamp, not measured scene depth.
     static func relativeDisparity(distanceM: Float) -> Float {
         0.5 - 0.25 * log2(max(0.05, distanceM))
+    }
+    /// Inverse of the normalized disparity mapping, yielding positive axial
+    /// camera metres. The fallback is a shared relative approximation, never
+    /// presented as measured metric scene depth. Clamp before unprojection to
+    /// keep rays finite outside the calibrated inverse-depth range.
+    static func distanceM(disparity: Float, fit: Fit?) -> Float {
+        let value = disparity.isFinite ? disparity : 0.5
+        if let fit {
+            return min(30, max(0.05, fit.slope / max(value-fit.intercept, fit.slope/30)))
+        }
+        return min(30, max(0.05, exp2(2-4*value)))
     }
     static func placement(distanceM: Float, fit: Fit?) -> Placement {
         let distance = distanceM.isFinite ? max(0.05, distanceM) : 1

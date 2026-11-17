@@ -1,18 +1,19 @@
 import Foundation
 import simd
 
-/// Projected light parameters are shared by the Metal renderer and the WebGPU work descriptor.
+/// Light parameters shared by Metal and the WebGPU work descriptor. Product AR
+/// uses camera metres; photo/demo keep their established artistic coordinates.
 struct ReconstructLamp {
     let kind: Int
     let position, direction, right, up, color: SIMD3<Float>
     let samples: [SIMD3<Float>]
     let intensity, softness, coneAngleDeg: Float
-    /// Axial camera distance for bulb visibility; independent of artistic light Z.
+    /// Axial camera distance; product AR position.z is the negative of this value.
     var bulbDistanceM: Float? = nil
     /// Stable editor identity survives projection culling; never sent to the shader.
     var lightId: String = ""
-    /// Full world-space emitter face, with each corner perspective-projected. Lighting keeps
-    /// its original nine inner samples; these corners serve body editing only.
+    /// Full emitter face for body editing. Product AR keeps camera-space corners;
+    /// demo uses its established projected coordinates.
     var editorCorners: [SIMD3<Float>] = []
 
     var dictionary: [String: Any] {
@@ -44,6 +45,27 @@ enum ReconstructProjection {
         return origin(frame) + simd_normalize(SIMD3(direction.x, direction.y, direction.z)) * distance
     }
 
+    /// Axial depth uses the same sensor ray as the dense AR shader. Unlike
+    /// radial free placement, off-axis points retain the requested camera Z.
+    static func worldPointAxial(_ point: CGPoint, depthM: Float, frame: FramePacket) -> SIMD3<Float> {
+        let uv = point.applying(frame.displayTransform.inverted()), g = frame.geometry
+        let pixel = SIMD3(Float(uv.x)*Float(g.imageWidth), Float(uv.y)*Float(g.imageHeight), 1)
+        let ray = simd_inverse(g.intrinsics)*pixel
+        let depth = depthM.isFinite ? min(30,max(0.05,depthM)) : 1
+        let world = g.cameraToWorld * SIMD4(ray.x*depth,-ray.y*depth,-depth,1)
+        return SIMD3(world.x,world.y,world.z)
+    }
+
+    /// Display UV to a camera ray with x right, y down and z toward the viewer.
+    /// Its z is -1 so multiplying by axial metres reconstructs one camera point.
+    static func cameraRayFromDisplay(frame: FramePacket) -> simd_float3x3 {
+        let t = frame.displayTransform.inverted()
+        let imageFromDisplay = simd_float3x3(columns:(SIMD3(Float(t.a),Float(t.b),0),
+            SIMD3(Float(t.c),Float(t.d),0),SIMD3(Float(t.tx),Float(t.ty),1)))
+        let pixels = simd_float3x3(diagonal:SIMD3(Float(frame.geometry.imageWidth),Float(frame.geometry.imageHeight),1))
+        return simd_float3x3(diagonal:SIMD3(1,1,-1)) * simd_inverse(frame.geometry.intrinsics) * pixels * imageFromDisplay
+    }
+
     static func aspect(_ viewport: CGSize) -> SIMD2<Float> {
         let side = max(1, min(viewport.width, viewport.height))
         return SIMD2(Float(viewport.width / side), Float(viewport.height / side))
@@ -52,6 +74,7 @@ enum ReconstructProjection {
     static func lamps(frame: FramePacket, state: RenderState, viewport: CGSize) -> [ReconstructLamp] {
         guard state.lightingEnabled, viewport.width > 0, viewport.height > 0 else { return [] }
         if frame.imageMode { return imageLamps(frame: frame, state: state, viewport: viewport) }
+        if state.productPreview { return cameraLamps(frame: frame, state: state) }
         let camera = origin(frame), scale = aspect(viewport)
         let cameraFromWorld = simd_inverse(frame.geometry.cameraToWorld)
         let projection = frame.projection * simd_inverse(frame.geometry.cameraToWorld)
@@ -93,6 +116,40 @@ enum ReconstructProjection {
                     world-x*light.areaWidth/2+y*light.areaHeight/2].compactMap(projected)
             }
             return projectedLamp
+        }
+    }
+
+    /// Every emitter sample and orientation is transformed by the same rigid
+    /// world-to-source-camera transform. Perspective belongs only to display.
+    private static func cameraLamps(frame: FramePacket, state: RenderState) -> [ReconstructLamp] {
+        let cameraFromWorld = simd_inverse(frame.geometry.cameraToWorld)
+        func transform(_ value: SIMD3<Float>, w: Float) -> SIMD3<Float> {
+            let p = cameraFromWorld * SIMD4(value,w)
+            return SIMD3(p.x,-p.y,p.z)
+        }
+        return state.lights.compactMap { stored in
+            let light = state.gestureLight?.lightId == stored.lightId ? state.gestureLight! : stored
+            let center = transform(light.worldPosition,w:1)
+            guard light.enabled, light.intensity > 0, center.x.isFinite, center.y.isFinite, center.z.isFinite else { return nil }
+            let q = light.orientationQuat
+            let rotation = q.count == 4 ? simd_quatf(vector:SIMD4(q[0],q[1],q[2],q[3])).normalized : simd_quatf(angle:0,axis:SIMD3(0,1,0))
+            let right = transform(rotation.act(SIMD3(1,0,0)),w:0)
+            let up = transform(rotation.act(SIMD3(0,1,0)),w:0)
+            let forward = transform(rotation.act(SIMD3(0,0,-1)),w:0)
+            let kind = light.kind == "spot" ? 1 : light.kind == "area" ? 2 : 0
+            let samples = kind == 2 ? (-1...1).flatMap { j in (-1...1).map { i in
+                center + right*(Float(i)*light.areaWidth/3) + up*(Float(j)*light.areaHeight/3)
+            } } : [center]
+            var lamp = ReconstructLamp(kind:kind,position:center,direction:forward,right:right,up:up,
+                color:light.color,samples:samples,intensity:light.intensity,softness:light.softness,coneAngleDeg:light.coneAngleDeg)
+            lamp.bulbDistanceM = -center.z; lamp.lightId = light.lightId
+            if kind == 2 {
+                lamp.editorCorners = [center-right*light.areaWidth/2-up*light.areaHeight/2,
+                    center+right*light.areaWidth/2-up*light.areaHeight/2,
+                    center+right*light.areaWidth/2+up*light.areaHeight/2,
+                    center-right*light.areaWidth/2+up*light.areaHeight/2]
+            }
+            return lamp
         }
     }
 
