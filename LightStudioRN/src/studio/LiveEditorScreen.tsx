@@ -36,7 +36,9 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
   const enabledCount = state.drafts.filter(item => item.enabled !== false).length;
   const limit = Math.min(8, state.capabilities?.maxLights ?? 8);
   const editable = session?.lifecycle === 'running' && !state.busy && !state.restorationPending && !metadataBusy && !transitionBusy;
-  const readyToSave = !!session?.canSave && !state.restorationPending && !state.busy && !metadataBusy && !transitionBusy;
+  // An unchanged saved version can be reused without taking a new ARWorldMap.
+  const reuseSavedVersion = !!state.savedRevisionId && !state.dirty;
+  const readyToSave = !!session && (session.canSave || reuseSavedVersion) && !state.restorationPending && !state.busy && !metadataBusy && !transitionBusy;
   const angles = light ? lightAngles(light.pose.orientationQuat, rollHint?.id === light.lightId ? rollHint.value : 0) : null;
   const base = session?.lights.find(item => item.lightId === light?.lightId)?.basePositionM;
   const height = light?.space === 'arWorld' && base ? Math.max(0, Math.min(3, light.pose.positionM.y - base.y)) : .6;
@@ -125,6 +127,16 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
     return null;
   }
   const status = previewStatus();
+  function saveStatus() {
+    if (state.phase === 'unsupported') return '此设备无法建立 AR 空间地图。';
+    if (state.phase === 'error') return state.error || '相机会话中断，请重新打开相机。';
+    if (state.restorationPending || session?.tracking === 'relocalizing') return '正在恢复原场景的灯位，请回到上次保存时的取景位置。';
+    if (reuseSavedVersion) return '当前布光已保存，可使用已有版本。';
+    if (!session || session.lifecycle !== 'running') return '等待相机会话启动。';
+    if (session.canSave) return session.mapping === 'extending' ? '已扫描的区域可以保存。' : '空间地图可以保存。';
+    if (session.tracking !== 'normal') return '正在建立空间追踪，请对准有纹理的固定物体，缓慢移动手机。';
+    return '正在收集空间特征。请对准桌沿或书架缓慢横移，再转回刚才看过的位置。';
+  }
   const sheetTitle: Record<Exclude<Panel, null>, string> = {add:'添加灯光', manage:'灯光管理', adjust:light ? labels[light.kind ?? 'point'] : '灯光参数', environment:'环境亮度', draft:'保存草稿', history:'历史版本', exit:pendingIntent?.kind === 'history' ? '切换历史版本？' : '离开实时布光？', complete:'完成当前布光'};
 
   return <View style={{flex:1, backgroundColor:paper, paddingTop:fullscreen ? 0 : insets.top}}>
@@ -170,6 +182,7 @@ export function LiveEditorScreen({id, viewModel, localStore, history, active, fr
     {panel ? <View style={styles.overlay}><Pressable accessibilityLabel="关闭面板" style={StyleSheet.absoluteFill} onPress={closePanel} /><View style={[styles.sheet, {paddingBottom:Math.max(insets.bottom,20)}]}>
       <View style={styles.sheetHeader}><Text style={{color:ink, fontWeight:'800', fontSize:20, flex:1}}>{sheetTitle[panel]}</Text><Pressable accessibilityLabel="关闭面板" onPress={closePanel} style={styles.iconButton}><Ionicons name="close" size={20} color={ink} /></Pressable></View>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom:10}}>
+        {panel === 'draft' || panel === 'complete' || panel === 'exit' ? <Text style={styles.help}>{saveStatus()}</Text> : null}
         {panel === 'add' ? <><Text style={styles.help}>选好灯型后，轻点画面放在前方 1 米处。</Text>{(['point','area','spot'] as const).map(kind => <Action key={kind} title={`＋ ${labels[kind]}`} disabled={!editable || enabledCount >= limit} onPress={() => place(kind)} />)}{enabledCount >= limit ? <><Text style={styles.help}>最多同时启用 {limit} 盏灯，请先关闭其他灯光。</Text><Action title="管理灯光" secondary onPress={() => setPanel('manage')} /></> : null}</> : null}
         {panel === 'manage' ? <>{state.drafts.length ? state.drafts.map((item,index) => <View key={item.lightId} style={{flexDirection:'row', alignItems:'center', gap:8, paddingVertical:9}}><LightIcon kind={item.kind ?? 'point'} /><Pressable style={{flex:1}} onPress={() => {viewModel.selectLight(item.lightId); setPanel('adjust');}}><Text style={styles.small}>{labels[item.kind ?? 'point']} {index + 1}{item.lightId === state.selectedLightId ? ' · 已选中' : ''}</Text></Pressable><Switch accessibilityLabel={`启用灯光 ${index + 1}`} disabled={!editable || (item.enabled === false && enabledCount >= limit)} value={item.enabled !== false} onValueChange={() => viewModel.toggleLight(item.lightId)} trackColor={{true:lime}} /><Pressable accessibilityLabel={`删除灯光 ${index + 1}`} disabled={!editable} onPress={() => viewModel.deleteLight(item.lightId)} style={{padding:10}}><Ionicons name="trash-outline" color="#A35338" size={19} /></Pressable></View>) : <Text style={styles.help}>还没有灯光，轻点画面即可放置第一盏灯。</Text>}<Action title="添加灯光" disabled={!editable || enabledCount >= limit} onPress={() => setPanel('add')} /></> : null}
         {panel === 'environment' ? <><Text style={styles.help}>控制画面原有光线的亮度，不添加灯光也可以调整。</Text><Control label="环境亮度" value={state.ambientExposure} min={0} max={1.2} unit="" disabled={!editable} onChange={viewModel.setAmbientExposure} onComplete={viewModel.completeAmbientExposure} /><Action title="恢复默认" secondary onPress={viewModel.resetAmbientExposure} disabled={!editable} /></> : null}

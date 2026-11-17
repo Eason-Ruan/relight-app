@@ -624,7 +624,9 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
         return this.snapshot.savedRevisionId;
       }
       const session = this.snapshot.session;
-      if (this.snapshot.restorationPending || this.restorationLights || !session?.canSave || session.appliedDraftSeq !== this.snapshot.draftSeq) throw new Error('请等待空间追踪、几何和最新灯光参数就绪后保存。');
+      if (this.snapshot.restorationPending || this.restorationLights) throw new Error('正在恢复原场景的灯位，请回到保存时的取景位置。');
+      if (!session?.canSave) throw new Error('空间地图暂时无法保存。请对准有纹理的固定物体，缓慢横移手机，再试一次。');
+      if (session.appliedDraftSeq !== this.snapshot.draftSeq) throw new Error('正在应用最新灯光参数，请稍后再试。');
       const draftSeq=this.snapshot.draftSeq;
       const capturedLighting = lightingFingerprint(this.snapshot.drafts, this.snapshot.ambientExposure);
       const capturedPresetRevisionId = this.snapshot.appliedPresetRevisionId;

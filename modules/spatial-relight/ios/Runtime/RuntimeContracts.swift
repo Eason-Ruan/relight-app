@@ -9,6 +9,16 @@ struct RelightError: LocalizedError, Sendable {
     var dictionary: [String: Any] { ["code": code, "message": message, "recoverable": recoverable] }
 }
 
+/// Shared by the published save state and the capture command. ARKit's
+/// extending state already contains a usable map of recently visited areas.
+enum WorldMapSavePolicy {
+    static func canSave(mapping: String, trackingNormal: Bool,
+                        restoring: Bool, restoreTimedOut: Bool) -> Bool {
+        trackingNormal && (mapping == "extending" || mapping == "mapped") &&
+            !restoring && !restoreTimedOut
+    }
+}
+
 /// Native validation shared by preview commands and atomic document drafts.
 enum SceneAppearance {
     static let defaultAmbientExposure: Double = 0.5

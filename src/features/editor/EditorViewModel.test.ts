@@ -290,6 +290,20 @@ describe('EditorViewModel business project handoff',()=>{
     expect(vm.getSnapshot().savedRevisionId).toBe('revision-saved');
     expect(vm.getSnapshot().notice).toBe('项目已保存到本机。');
   });
+  it('saves an extending map before relighting is ready and can reuse that version after tracking drops', async () => {
+    const {h, vm, port} = await projectHarness();
+    h.emit(state({eventSeq:10, mapping:'limited', canSave:false}));
+    expect(await vm.save()).toBeNull();
+    expect(h.engine.captureSnapshot).not.toHaveBeenCalled();
+    expect(vm.getSnapshot().error).toContain('空间地图');
+
+    h.emit(state({eventSeq:11, mapping:'extending', canSave:true, geometryStatus:'stale', depthStatus:'preparing', calibrationSelected:false}));
+    expect(await vm.save()).toBe('revision-new');
+    h.emit(state({eventSeq:12, mapping:'limited', canSave:false}));
+    expect(await vm.save()).toBe('revision-new');
+    expect(h.engine.captureSnapshot).toHaveBeenCalledTimes(1);
+    expect(port.save).toHaveBeenCalledTimes(1);
+  });
   it('preserves the applied draft and displays an error after database conflict',async()=>{
     const {port,vm}=await projectHarness();
     vm.setIntensity(2);await vm.flushDrafts();

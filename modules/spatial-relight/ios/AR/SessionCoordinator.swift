@@ -347,10 +347,8 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             queue.async {
                 do {
                     try self.requireActive(epoch)
-                    guard let frame = self.session.currentFrame, frame.worldMappingStatus == .mapped,
-                          case .normal = frame.camera.trackingState, self.restoreStart == nil,
-                          !self.restoreTimedOut else {
-                        throw RelightError(code: "MAP_NOT_READY", message: "Continue scanning until normal tracking and a mapped scene are available.")
+                    guard let frame = self.session.currentFrame, self.canSaveMap(frame) else {
+                        throw RelightError(code: "MAP_NOT_READY", message: "请对准有纹理的物体缓慢横移手机，等待空间追踪和地图准备就绪后保存。")
                     }
                     self.session.getCurrentWorldMap { map, error in
                         self.queue.async {
@@ -364,6 +362,22 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
                 } catch { continuation.resume(throwing: error) }
             }
         }
+    }
+
+    private func mappingStatus(_ frame: ARFrame) -> String {
+        switch frame.worldMappingStatus {
+        case .mapped: return "mapped"
+        case .extending: return "extending"
+        case .limited: return "limited"
+        default: return "notAvailable"
+        }
+    }
+
+    private func canSaveMap(_ frame: ARFrame) -> Bool {
+        let normal: Bool
+        if case .normal = frame.camera.trackingState { normal = true } else { normal = false }
+        return WorldMapSavePolicy.canSave(mapping: mappingStatus(frame), trackingNormal: normal,
+            restoring: restoreStart != nil, restoreTimedOut: restoreTimedOut)
     }
 
     private func raycast(_ point: CGPoint) -> ARRaycastResult? {
@@ -520,15 +534,8 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
         onFrame(packet)
         if frame.timestamp-lastStatusTime >= 0.25 {
             lastStatusTime = frame.timestamp
-            let mapping: String
-            switch frame.worldMappingStatus {
-            case .mapped: mapping = "mapped"
-            case .extending: mapping = "extending"
-            case .limited: mapping = "limited"
-            default: mapping = "notAvailable"
-            }
-            onStatus(SessionStatus(epoch: epoch, tracking: restoreStart == nil ? tracking : "relocalizing", mapping: mapping,
-                canSave: normal && frame.worldMappingStatus == .mapped && restoreStart == nil && !restoreTimedOut,
+            onStatus(SessionStatus(epoch: epoch, tracking: restoreStart == nil ? tracking : "relocalizing", mapping: mappingStatus(frame),
+                canSave: canSaveMap(frame),
                 restoring: restoreStart != nil, restoreTimedOut: restoreTimedOut, calibrationSelected: calibrationLocked ? patch != nil : exchange.read().selectedCalibration != nil,
                 calibrationLocked: calibrationLocked, candidateCount: packet.calibrationCandidates.count, depthRevision: exchange.read().depthRevision))
         }
