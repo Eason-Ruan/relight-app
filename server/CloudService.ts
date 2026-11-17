@@ -1,4 +1,4 @@
-import {validateLibrarySnapshot} from '../src/features/cloud/library';
+import {validateLibrarySnapshot,type LibrarySnapshot} from '../src/features/cloud/library';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {createWriteStream,existsSync,renameSync,mkdirSync,unlinkSync,openSync,readSync,closeSync} from 'node:fs';
 import {join} from 'node:path';
@@ -6,6 +6,8 @@ import {once} from 'node:events';
 import type {IncomingMessage} from 'node:http';
 import type {AppleVerifier} from './AppleIdentity';
 import {CloudDatabase} from './CloudDatabase';
+import {EmailAuth} from './EmailAuth';
+import {createSession} from './Sessions';
 import type {AssetDTO} from '../src/features/assets/models/contracts';
 import type {CloudCredential,CloudIdentity,CloudMutation,CloudReceipt,CloudDocument,CloudRecord} from '../src/features/cloud/models/contracts';
 import type {PresetRevisionDTO} from '../src/features/preset/models/contracts';
@@ -17,11 +19,13 @@ interface AssetRow{metadata_json:string;object_key:string;ready:number}
 interface ProjectRow{remote_version:string;document_json:string}
 export class CloudService{
   readonly db:CloudDatabase;
-  constructor(readonly options:{databasePath:string;objectsPath:string;verifyApple:AppleVerifier;appleEnabled?:boolean;now?:()=>number;maxAssetBytes?:number}){
+  readonly email?:EmailAuth;
+  constructor(readonly options:{databasePath:string;objectsPath:string;verifyApple:AppleVerifier;appleEnabled?:boolean;email?:{secret:string;sendCode:(email:string,code:string,purpose:'register'|'login'|'reset'|'delete'|'change')=>Promise<void>};now?:()=>number;maxAssetBytes?:number}){
     this.db=new CloudDatabase(options.databasePath);mkdirSync(options.objectsPath,{recursive:true});
+    if(options.email)this.email=new EmailAuth(this.db,options.email.secret,options.email.sendCode,()=>this.now());
   }
   private now(){return this.options.now?.()??Date.now();}
-  configuration(){return {apiVersion:'1',auth:{apple:this.options.appleEnabled!==false},limits:{assetBytes:this.options.maxAssetBytes??64*1024*1024}};}
+  configuration(){return {apiVersion:'1',auth:{apple:this.options.appleEnabled!==false,email:!!this.email},features:{accountDeletion:!!this.email},limits:{assetBytes:this.options.maxAssetBytes??64*1024*1024}};}
   private requireApple(){if(this.options.appleEnabled===false)throw new BusinessError('UNSUPPORTED_CAPABILITY','Apple 登录尚未配置，请先使用本机模式。');}
   challenge(){
     this.requireApple();
@@ -33,7 +37,7 @@ export class CloudService{
   }
   async signIn(input:unknown):Promise<CloudCredential>{
     this.requireApple();
-    const p=object(input,['challengeId','identityToken'],'apple.login');validateId(p.challengeId);
+    const p=object(input,['challengeId','identityToken','deviceId'],'apple.login');validateId(p.challengeId);
     requireInput(typeof p.identityToken==='string','identityToken');
     const c=this.db.raw.prepare('SELECT * FROM challenges WHERE challenge_id=?').get(p.challengeId) as {nonce:string;expires_at:number;used:number}|undefined;
     if(!c||c.used||c.expires_at<this.now())throw new BusinessError('UNAUTHENTICATED','登录请求已过期，请重试。');
@@ -43,9 +47,9 @@ export class CloudService{
       if(consumed.changes!==1)throw new BusinessError('UNAUTHENTICATED','登录请求已使用。');
       let user=this.db.raw.prepare('SELECT user_id FROM users WHERE apple_subject=?').get(apple.sub) as {user_id:string}|undefined;
       if(!user){user={user_id:randomUUID()};this.db.raw.prepare('INSERT INTO users VALUES(?,?,?)').run(user.user_id,apple.sub,new Date(this.now()).toISOString());}
-      const token=randomBytes(32).toString('base64url'),expires=this.now()+30*86400000;
-      this.db.raw.prepare('INSERT INTO sessions VALUES(?,?,?)').run(digest(token),user.user_id,expires);
-      return {user:{userId:user.user_id},workspaceId:'account-'+user.user_id,token,expiresAt:new Date(expires).toISOString()};
+      const deviceId=typeof p.deviceId==='string'&&/^[-_A-Za-z0-9]{8,64}$/.test(p.deviceId)?p.deviceId:undefined;
+      const session=createSession(this.db,user.user_id,deviceId,this.now());
+      return {user:{userId:user.user_id},workspaceId:'account-'+user.user_id,...session};
     });
   }
   authenticate(header:string|undefined):CloudIdentity{
@@ -54,7 +58,107 @@ export class CloudService{
     if(!r)throw new BusinessError('UNAUTHENTICATED','登录已失效，请重新登录。');
     return {user:{userId:r.user_id},workspaceId:'account-'+r.user_id};
   }
+  emailChange(identity:CloudIdentity){
+    if(!this.email)throw new BusinessError('UNSUPPORTED_CAPABILITY','服务器尚未启用邮箱登录。');
+    return this.email.emailChangeStatus(identity.user.userId);
+  }
+  async startEmailChange(identity:CloudIdentity,input:unknown){
+    if(!this.email)throw new BusinessError('UNSUPPORTED_CAPABILITY','服务器尚未启用邮箱登录。');
+    return this.email.startEmailChange(identity.user.userId,input);
+  }
+  confirmEmailChange(identity:CloudIdentity,input:unknown){
+    if(!this.email)throw new BusinessError('UNSUPPORTED_CAPABILITY','服务器尚未启用邮箱登录。');
+    return this.email.confirmEmailChange(identity.user.userId,input);
+  }
   logout(header:string){this.db.raw.prepare('DELETE FROM sessions WHERE token_hash=?').run(digest(header.slice(7)));}
+  account(identity:CloudIdentity):CloudIdentity{
+    const account=this.db.raw.prepare('SELECT email,display_name FROM email_accounts WHERE user_id=?').get(identity.user.userId) as {email:string;display_name:string}|undefined;
+    const profile=this.db.raw.prepare('SELECT display_name FROM account_profiles WHERE user_id=?').get(identity.user.userId) as {display_name:string}|undefined;
+    const pending=this.db.raw.prepare('SELECT delete_after FROM account_deletions WHERE user_id=?').get(identity.user.userId) as {delete_after:number}|undefined;
+    return account?{...identity,user:{...identity.user,displayName:profile?.display_name??account.display_name},email:account.email,provider:'email',...(pending?{deleteAfter:new Date(pending.delete_after).toISOString()}:{})}
+      :{...identity,user:{...identity.user,...(profile?{displayName:profile.display_name}:{})},provider:'apple',...(pending?{deleteAfter:new Date(pending.delete_after).toISOString()}:{})};
+  }
+  profile(identity:CloudIdentity){
+    const row=this.db.raw.prepare('SELECT display_name,region,age,school,bio,avatar_data_uri FROM account_profiles WHERE user_id=?').get(identity.user.userId) as {display_name:string;region:string;age:number|null;school:string;bio:string;avatar_data_uri:string|null}|undefined;
+    const account=this.account(identity);
+    return {displayName:row?.display_name??account.user.displayName??'',region:row?.region??'',age:row?.age??null,school:row?.school??'',bio:row?.bio??'',avatarDataUri:row?.avatar_data_uri??null,email:account.email??null};
+  }
+  updateProfile(identity:CloudIdentity,input:unknown){
+    const p=object(input,['displayName','region','age','school','bio','avatarDataUri'],'profile');
+    const field=(value:unknown,key:string,max:number,required=false)=>{
+      requireInput(typeof value==='string'&&value.trim().length<=(max)&&(!required||value.trim().length>=1),`profile.${key}`);
+      return (value as string).trim();
+    };
+    const displayName=field(p.displayName,'displayName',40,true),region=field(p.region,'region',80),school=field(p.school,'school',100),bio=field(p.bio,'bio',280);
+    requireInput(p.age===null||(typeof p.age==='number'&&Number.isInteger(p.age)&&p.age>=1&&p.age<=120),'profile.age');
+    let avatarDataUri:string|null=null;
+    if(p.avatarDataUri!==null){
+      requireInput(typeof p.avatarDataUri==='string'&&p.avatarDataUri.length<=450000&&/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(p.avatarDataUri),'profile.avatar');
+      const bytes=Buffer.from((p.avatarDataUri as string).slice('data:image/jpeg;base64,'.length),'base64');
+      requireInput(bytes.length<=320000&&bytes.length>=4&&bytes[0]===0xff&&bytes[1]===0xd8&&bytes[2]===0xff,'profile.avatar');
+      avatarDataUri=p.avatarDataUri as string;
+    }
+    this.db.raw.prepare(`INSERT INTO account_profiles(user_id,display_name,region,age,school,bio,avatar_data_uri) VALUES(?,?,?,?,?,?,?)
+      ON CONFLICT(user_id) DO UPDATE SET display_name=excluded.display_name,region=excluded.region,age=excluded.age,school=excluded.school,bio=excluded.bio,avatar_data_uri=excluded.avatar_data_uri`)
+      .run(identity.user.userId,displayName,region,p.age as number|null,school,bio,avatarDataUri);
+    return this.profile(identity);
+  }
+  async requestAccountDeletion(identity:CloudIdentity){
+    if(!this.email)throw new BusinessError('UNSUPPORTED_CAPABILITY','当前账号暂不支持邮箱验证注销。');
+    return this.email.requestDeletion(identity.user.userId);
+  }
+  deleteAccount(identity:CloudIdentity,code:unknown){
+    if(!this.email)throw new BusinessError('UNSUPPORTED_CAPABILITY','当前账号暂不支持邮箱验证注销。');
+    const userId=identity.user.userId;
+    this.email.confirmDeletion(userId,code);
+    return this.db.transaction(()=>{
+      const account=this.db.raw.prepare('SELECT email FROM email_accounts WHERE user_id=?').get(userId) as {email:string}|undefined;
+      if(account)this.db.raw.prepare('DELETE FROM email_codes WHERE email=?').run(account.email);
+      const deleteAfter=this.now()+7*24*60*60*1000;
+      this.db.raw.prepare('INSERT INTO account_deletions(user_id,requested_at,delete_after) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET requested_at=excluded.requested_at,delete_after=excluded.delete_after').run(userId,this.now(),deleteAfter);
+      this.db.raw.prepare('DELETE FROM sessions WHERE user_id=?').run(userId);
+      return {deletionScheduled:true,deleteAfter:new Date(deleteAfter).toISOString()};
+    });
+  }
+  cancelAccountDeletion(identity:CloudIdentity){
+    const pending=this.db.raw.prepare('SELECT delete_after FROM account_deletions WHERE user_id=?').get(identity.user.userId) as {delete_after:number}|undefined;
+    if(pending&&pending.delete_after<=this.now())throw new BusinessError('UNAUTHENTICATED','注销冷静期已结束。');
+    this.db.raw.prepare('DELETE FROM account_deletions WHERE user_id=?').run(identity.user.userId);
+    return {cancelled:true};
+  }
+  purgeExpiredAccounts(){
+    const due=this.db.raw.prepare('SELECT user_id FROM account_deletions WHERE delete_after<=?').all(this.now()) as {user_id:string}[];
+    let deleted=0;
+    for(const {user_id:userId} of due){
+      this.db.transaction(()=>{
+        const pending=this.db.raw.prepare('SELECT delete_after FROM account_deletions WHERE user_id=?').get(userId) as {delete_after:number}|undefined;
+        if(!pending||pending.delete_after>this.now())return;
+        const files=this.db.raw.prepare('SELECT object_key FROM assets WHERE user_id=?').all(userId) as {object_key:string}[];
+        const account=this.db.raw.prepare('SELECT email FROM email_accounts WHERE user_id=?').get(userId) as {email:string}|undefined;
+        this.db.raw.prepare('DELETE FROM publications WHERE author_id=?').run(userId);
+        this.db.raw.prepare('DELETE FROM project_versions WHERE user_id=?').run(userId);
+        this.db.raw.prepare('DELETE FROM operations WHERE user_id=?').run(userId);
+        this.db.raw.prepare('DELETE FROM projects WHERE user_id=?').run(userId);
+        this.db.raw.prepare('DELETE FROM library_backups WHERE user_id=?').run(userId);
+        this.db.raw.prepare('DELETE FROM assets WHERE user_id=?').run(userId);
+        this.db.raw.prepare('DELETE FROM sessions WHERE user_id=?').run(userId);
+        if(account)this.db.raw.prepare('DELETE FROM email_codes WHERE email=?').run(account.email);
+        this.db.raw.prepare('DELETE FROM email_accounts WHERE user_id=?').run(userId);
+        this.db.raw.prepare('DELETE FROM account_deletions WHERE user_id=?').run(userId);
+        this.db.raw.prepare('DELETE FROM users WHERE user_id=?').run(userId);
+        for(const file of files)this.db.raw.prepare('INSERT OR IGNORE INTO deleted_objects(object_key) VALUES(?)').run(file.object_key);
+        deleted++;
+      });
+    }
+    let filesPending=0;
+    const keys=this.db.raw.prepare('SELECT object_key FROM deleted_objects').all() as {object_key:string}[];
+    for(const {object_key:key} of keys){
+      try{unlinkSync(join(this.options.objectsPath,key));}
+      catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT'){filesPending++;continue;}}
+      this.db.raw.prepare('DELETE FROM deleted_objects WHERE object_key=?').run(key);
+    }
+    return {deleted,filesPending};
+  }
   registerAsset(identity:CloudIdentity,input:unknown){
     validateAsset(input);requireInput(input.workspaceId===identity.workspaceId&&input.kind!=='modelWeights','asset.workspace');
     requireInput(input.byteSize<=(this.options.maxAssetBytes??64*1024*1024),'asset.maxBytes');
@@ -148,15 +252,14 @@ export class CloudService{
   }
   backupLibrary(identity:CloudIdentity,input:unknown){
     validateLibrarySnapshot(input);requireInput(input.workspaceId===identity.workspaceId,'library.workspace');
-    const document=canonical(input);requireInput(Buffer.byteLength(document)<=1024*1024,'library.maxBytes');
+    const document=canonical(this.withoutDeletedLibraryItems(identity,input));requireInput(Buffer.byteLength(document)<=1024*1024,'library.maxBytes');
     const fingerprint=digest(document);
     return this.db.transaction(()=>{
       const old=this.db.raw.prepare('SELECT backup_id,created_at FROM library_backups WHERE user_id=? AND fingerprint=?').get(identity.user.userId,fingerprint) as {backup_id:string;created_at:string}|undefined;
       if(old)return {backupId:old.backup_id,createdAt:old.created_at};
-      const count=this.db.raw.prepare('SELECT count(*) n FROM library_backups WHERE user_id=?').get(identity.user.userId) as {n:number};
-      if(count.n>=100)throw new BusinessError('RATE_LIMITED','Library backup quota reached.');
       const backupId=randomUUID(),createdAt=new Date(this.now()).toISOString();
       this.db.raw.prepare('INSERT INTO library_backups VALUES(?,?,?,?,?)').run(backupId,identity.user.userId,fingerprint,document,createdAt);
+      this.db.raw.prepare('DELETE FROM library_backups WHERE user_id=? AND backup_id NOT IN (SELECT backup_id FROM library_backups WHERE user_id=? ORDER BY created_at DESC,backup_id DESC LIMIT 20)').run(identity.user.userId,identity.user.userId);
       return {backupId,createdAt};
     });
   }
@@ -166,7 +269,32 @@ export class CloudService{
   readLibrary(identity:CloudIdentity,id:string){
     validateId(id);const r=this.db.raw.prepare('SELECT document_json FROM library_backups WHERE user_id=? AND backup_id=?').get(identity.user.userId,id) as {document_json:string}|undefined;
     if(!r)throw new BusinessError('NOT_FOUND','Library backup not found.');
-    return JSON.parse(r.document_json);
+    return this.withoutDeletedLibraryItems(identity,JSON.parse(r.document_json) as LibrarySnapshot);
+  }
+  private withoutDeletedLibraryItems(identity:CloudIdentity,snapshot:LibrarySnapshot):LibrarySnapshot{
+    const deleted=new Set((this.db.raw.prepare('SELECT item_id FROM library_deletions WHERE user_id=?').all(identity.user.userId) as {item_id:string}[]).map(row=>row.item_id));
+    return {...snapshot,photoGroups:snapshot.photoGroups.filter(item=>!deleted.has(item.id)),presets:snapshot.presets.filter(item=>!deleted.has(item.presetId)),favorites:snapshot.favorites.filter(id=>!deleted.has(id))};
+  }
+  listLibraryDeletions(identity:CloudIdentity){
+    return (this.db.raw.prepare('SELECT item_id FROM library_deletions WHERE user_id=?').all(identity.user.userId) as {item_id:string}[]).map(row=>row.item_id);
+  }
+  deleteLibraryItem(identity:CloudIdentity,id:string){
+    validateId(id);
+    return this.db.transaction(()=>{
+      this.db.raw.prepare('INSERT OR IGNORE INTO library_deletions VALUES(?,?,?)').run(identity.user.userId,id,new Date(this.now()).toISOString());
+      const backups=this.db.raw.prepare('SELECT backup_id,document_json FROM library_backups WHERE user_id=? ORDER BY created_at DESC,backup_id DESC').all(identity.user.userId) as {backup_id:string;document_json:string}[];
+      for(const backup of backups){
+        const snapshot=JSON.parse(backup.document_json) as LibrarySnapshot;
+        const filtered=this.withoutDeletedLibraryItems(identity,snapshot);
+        if(filtered.photoGroups.length!==snapshot.photoGroups.length||filtered.presets.length!==snapshot.presets.length||filtered.favorites.length!==snapshot.favorites.length){
+          const document=canonical(filtered),fingerprint=digest(document);
+          const duplicate=this.db.raw.prepare('SELECT backup_id FROM library_backups WHERE user_id=? AND fingerprint=? AND backup_id<>?').get(identity.user.userId,fingerprint,backup.backup_id) as {backup_id:string}|undefined;
+          if(duplicate)this.db.raw.prepare('DELETE FROM library_backups WHERE backup_id=? AND user_id=?').run(backup.backup_id,identity.user.userId);
+          else this.db.raw.prepare('UPDATE library_backups SET document_json=?,fingerprint=? WHERE backup_id=? AND user_id=?').run(document,fingerprint,backup.backup_id,identity.user.userId);
+        }
+      }
+      return {deleted:true,itemId:id};
+    });
   }
   publish(identity:CloudIdentity,input:unknown){
     const p=object(input,['name','revision'],'publication');validateName(p.name);validatePresetRevision(p.revision);

@@ -224,14 +224,14 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
   async function saveNamedDraft() {
     if (!draftName.trim()) {setError('请输入项目名称'); return;}
     if (!(await save())) return;
-    try {await localStore.projects.updateMetadata(id, {name: draftName.trim()}); setNotice('草稿已保存到本机项目'); setPanel(null);}
+    try {await localStore.projects.updateMetadata(id, {name: draftName.trim()}); setPanel(null); router.push({pathname:'/result/[id]', params:{id, action:'project'}});}
     catch (cause) {setError(cause instanceof Error ? cause.message : '项目命名失败');}
   }
 
   async function saveGroup() {
     if (!groupName.trim()) {setError('请输入灯光组名称'); return;}
     if (!lights.length) {setError('请先添加灯光'); return;}
-    try {const group = await savePhotoLightGroup(localStore, groupName, lights); setGroups(current => [group, ...current]); setPanel(null); setNotice('灯光组已保存到本机'); setError('');}
+    try {const group = await savePhotoLightGroup(localStore, groupName, lights); setGroups(current => [group, ...current]); setPanel(null); setError(''); router.push({pathname:'/result/[id]', params:{id, action:'plan'}});}
     catch (cause) {setError(cause instanceof Error ? cause.message : '保存灯光组失败');}
   }
 

@@ -87,6 +87,20 @@ describe('real cloud API integration; scripted Apple exchange only',()=>{
     expect((await a.auth.store.projects.get(p.projectId)).headRevisionId).toBe(revision);
     expect(await a.auth.store.syncQueue.listPending(a.auth.store.workspace.workspaceId)).toHaveLength(0);
   });
+  it('keeps offline edits on disk and uploads only after an explicit synchronize call',async()=>{
+    let offline=false;
+    const network:typeof fetch=(...args)=>offline?Promise.reject(new Error('offline')):fixtureFetch(...args);
+    const h=await setup(),a=await h.device('manual-upload',network),{p,revision}=await a.project();
+    await expect(a.auth.client().getProject(p.projectId)).rejects.toMatchObject({code:'NOT_FOUND'});
+    offline=true;
+    await a.reopen();
+    expect(a.auth.getSnapshot().state).toBe('signedIn');
+    expect((await a.auth.store.projects.get(p.projectId)).headRevisionId).toBe(revision);
+    expect((await a.auth.store.syncQueue.listPending(a.auth.store.workspace.workspaceId)).length).toBeGreaterThan(0);
+    offline=false;
+    await a.services().synchronize(a.auth.store.workspace.workspaceId,true);
+    expect((await a.auth.client().getProject(p.projectId)).document.project.headRevisionId).toBe(revision);
+  });
   it('retries the same opId/body after a server commit whose receipt was lost, including process restart',async()=>{
     const h=await setup(),a=await h.device('alice'),{p}=await a.project(),client=a.auth.client();
     let lost=true;const seen:string[]=[];
@@ -211,6 +225,32 @@ describe('cloud credential and recovery boundaries',()=>{
     offline=true;await a.reopen();
     expect(a.auth.getSnapshot().state).toBe('signedIn');expect(a.auth.store.workspace.workspaceId).toBe(id);
   });
+  it('opens the cached account workspace without waiting for a stalled identity request',async()=>{
+    let stalled=false;
+    const gate=deferred();
+    const network:typeof fetch=async(...args)=>{
+      if(stalled&&String(args[0]).endsWith('/v1/me')){await gate.promise;throw new Error('offline');}
+      return fixtureFetch(...args);
+    };
+    const h=await setup(),a=await h.device('slow-network',network),{p}=await a.project();
+    stalled=true;
+    await Promise.race([a.reopen(),new Promise<never>((_,reject)=>setTimeout(()=>reject(new Error('restore waited for network')),1500))]);
+    expect(a.auth.getSnapshot().state).toBe('signedIn');
+    expect((await a.auth.store.projects.get(p.projectId)).projectId).toBe(p.projectId);
+    gate.resolve();
+  });
+  it('keeps an expired cached identity usable offline, then revokes it when the server rejects the session',async()=>{
+    let offline=false;
+    const network:typeof fetch=(...args)=>offline?Promise.reject(new Error('offline')):fixtureFetch(...args);
+    const h=await setup(),a=await h.device('expired-offline',network),{p}=await a.project();
+    a.saved.value=JSON.stringify({...JSON.parse(a.saved.value!),expiresAt:new Date(Date.now()-1000).toISOString()});
+    h.server.db.raw.prepare('UPDATE sessions SET expires_at=?').run(Date.now()-1000);
+    offline=true;await a.reopen();
+    expect(a.auth.getSnapshot().state).toBe('signedIn');
+    expect((await a.auth.store.projects.get(p.projectId)).projectId).toBe(p.projectId);
+    offline=false;await expect(a.auth.client().identity()).rejects.toMatchObject({code:'SESSION_CHANGED'});
+    await vi.waitFor(()=>expect(a.auth.getSnapshot().state).toBe('signedOut'));
+  });
   it('rejects replayed login challenges',async()=>{
     const h=await setup(),publicClient=new CloudHttpClient(h.url,undefined,fetch,true);
     const c=await publicClient.challenge();await publicClient.signIn(c.challengeId,'alice|'+c.nonce);
@@ -304,6 +344,27 @@ it('backs up the complete personal library, dedupes uploads, isolates users and 
  await third.auth.store.library.setFavorites([]);
  expect((await third.auth.store.library.restore(receipt.backupId,imported)).imported).toBe(2);
 });
+it('pulls cloud library by original IDs without duplicating plans or overwriting local favorites',async()=>{
+ const h=await setup(),source=await h.device('library-pull'),other=await h.device('library-pull');
+ const lights=[{id:'area-one',kind:'area' as const,u:.2,v:.3,zPreview:1,intensity:.7,rgb:[1,.5,.2] as [number,number,number],areaSize:.8,softness:.6}];
+ const first=await source.auth.store.photoGroups.save('第一套',lights);
+ const preset=await source.auth.store.presets.importRevision(presetFixture(),{name:'空间方案'});
+ await source.auth.store.library.setFavorites(['soft',first.id]);
+ const firstBackup=await source.auth.client().backupLibrary(await source.auth.store.library.snapshot());
+ const firstSnapshot=await other.auth.client().readLibrary(firstBackup.backupId);
+ expect(await other.auth.store.library.mergeCloudBackup(firstBackup.backupId,firstSnapshot,true)).toEqual({imported:2,alreadyImported:false});
+ expect(await other.auth.store.library.mergeCloudBackup(firstBackup.backupId,firstSnapshot,true)).toEqual({imported:0,alreadyImported:true});
+ expect((await other.auth.store.photoGroups.list()).map(group=>group.id)).toEqual([first.id]);
+ expect((await other.auth.store.library.snapshot()).presets[0].presetId).toBe(preset.presetId);
+ expect(await other.auth.store.library.favorites()).toEqual(['soft',first.id]);
+ const second=await source.auth.store.photoGroups.save('第二套',[{...lights[0],id:'area-two'}]);
+ await source.auth.store.library.setFavorites(['cool',second.id]);
+ const secondBackup=await source.auth.client().backupLibrary(await source.auth.store.library.snapshot());
+ await other.auth.store.library.setFavorites(['warm']);
+ expect(await other.auth.store.library.mergeCloudBackup(secondBackup.backupId,await other.auth.client().readLibrary(secondBackup.backupId),false)).toEqual({imported:1,alreadyImported:false});
+ expect((await other.auth.store.photoGroups.list()).map(group=>group.id).sort()).toEqual([first.id,second.id].sort());
+ expect(await other.auth.store.library.favorites()).toEqual(['warm']);
+});
 it('rejects private/invalid fields in library backups and keeps earlier snapshots',async()=>{
  const h=await setup(),a=await h.device('privacy');
  const snapshot=await a.auth.store.library.snapshot();
@@ -338,4 +399,15 @@ it('round trips v2 multi-shape lights and zero-light revisions through durable c
   await a.services().synchronize(a.auth.store.workspace.workspaceId);
   const next=await a.auth.client().getProject(p.projectId);
   expect(next.document.revisions.find(r=>r.revisionId===empty)).toMatchObject({schemaVersion:2,lights:[]});
+});
+
+it('keeps the newest library snapshots bounded for automatic cloud saves',async()=>{
+ const h=await setup(),a=await h.device('automatic-library'),base=await a.auth.store.library.snapshot();
+ let oldest='';
+ for(let i=0;i<22;i++){
+   const receipt=await a.auth.client().backupLibrary({...base,favorites:Array.from({length:i+1},(_,j)=>'template-'+j)});
+   if(i===0)oldest=receipt.backupId;
+ }
+ expect(await a.auth.client().listLibrary()).toHaveLength(20);
+ await expect(a.auth.client().readLibrary(oldest)).rejects.toMatchObject({code:'NOT_FOUND'});
 });

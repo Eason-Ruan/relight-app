@@ -418,11 +418,11 @@ final class ReconstructBenchmarkViewHost {
         }
         window = UIWindow(windowScene: scene)
         let controller = UIViewController(); controller.view.backgroundColor = .black
-        view = MTKView(frame: scene.effectiveGeometry.coordinateSpace.bounds, device: device)
+        view = MTKView(frame: scene.coordinateSpace.bounds, device: device)
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]; view.colorPixelFormat = .bgra8Unorm
         view.depthStencilPixelFormat = .invalid; view.framebufferOnly = true; view.preferredFramesPerSecond = 60
         controller.view.addSubview(view); window.rootViewController = controller
-        window.frame = scene.effectiveGeometry.coordinateSpace.bounds; window.windowLevel = .normal + 1; window.isHidden = false
+        window.frame = scene.coordinateSpace.bounds; window.windowLevel = .normal + 1; window.isHidden = false
         controller.view.frame = window.bounds; view.frame = controller.view.bounds
         controller.view.layoutIfNeeded(); view.layoutIfNeeded()
     }

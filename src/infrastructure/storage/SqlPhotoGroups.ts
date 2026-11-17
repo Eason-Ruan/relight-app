@@ -20,4 +20,12 @@ export class SqlPhotoGroups {
     });
     this.changed();return result;
   }
+  async remove(id:string):Promise<void>{
+    validateId(id);
+    await this.db.transaction(async c=>{
+      const result=await c.run('DELETE FROM photo_light_groups WHERE group_id=? AND workspace_id=?',[id,this.workspaceId]);
+      requireInput(result.changes===1,'group.notFound');
+    });
+    this.changed();
+  }
 }

@@ -46,4 +46,33 @@ export class SqlLibrary{
      return {imported:s.photoGroups.length+s.presets.length,alreadyImported:false};
    });this.changed();return result;
  }
+ /** Pull a cloud backup by its original IDs. Existing local edits keep precedence. */
+ async mergeCloudBackup(backupId:string,input:LibrarySnapshot,replaceFavorites:boolean){
+   validateId(backupId);validateLibrarySnapshot(input);requireInput(input.workspaceId===this.workspaceId,'library.workspace');
+   const s=JSON.parse(JSON.stringify(input)) as LibrarySnapshot;
+   const result=await this.db.transaction(async c=>{
+     if(await c.get('SELECT 1 FROM library_restores WHERE workspace_id=? AND backup_id=?',[this.workspaceId,backupId]))return {imported:0,alreadyImported:true};
+     let imported=0;
+     for(const g of s.photoGroups){
+       const prior=await c.get<{workspace_id:string}>('SELECT workspace_id FROM photo_light_groups WHERE group_id=?',[g.id]);
+       if(prior){requireInput(prior.workspace_id===this.workspaceId,'group.workspace');continue;}
+       await c.run('INSERT INTO photo_light_groups VALUES(?,?,?,?,?)',[g.id,this.workspaceId,g.name,JSON.stringify(g.lights),g.createdAt]);imported++;
+     }
+     for(const p of s.presets){
+       const prior=await c.get<{workspace_id:string}>('SELECT workspace_id FROM presets WHERE preset_id=?',[p.presetId]);
+       if(prior){requireInput(prior.workspace_id===this.workspaceId,'preset.workspace');continue;}
+       const createdAt=p.revisions[0].createdAt;
+       await c.run('INSERT INTO presets(preset_id,workspace_id,name,head_preset_revision_id,created_at,updated_at) VALUES(?,?,?,?,?,?)',[p.presetId,this.workspaceId,p.name,p.headPresetRevisionId,createdAt,createdAt]);
+       for(const r of p.revisions)await c.run('INSERT INTO preset_revisions(preset_revision_id,workspace_id,preset_id,schema_version,light_intents_json,created_at) VALUES(?,?,?,?,?,?)',[r.presetRevisionId,this.workspaceId,p.presetId,r.schemaVersion,JSON.stringify(r.lightIntents),r.createdAt]);
+       imported++;
+     }
+     if(replaceFavorites){
+       await c.run('INSERT INTO workspace_preferences VALUES(?,?) ON CONFLICT(workspace_id) DO UPDATE SET favorites_json=excluded.favorites_json',[this.workspaceId,JSON.stringify(s.favorites)]);
+     }
+     await c.run('INSERT INTO library_restores VALUES(?,?,?)',[this.workspaceId,backupId,this.now()]);
+     return {imported,alreadyImported:false};
+   });
+   if(!result.alreadyImported)this.changed();
+   return result;
+ }
 }

@@ -42,4 +42,15 @@ describe('migration 1 to 2 and durable outbox',()=>{
     expect(retried?.request).toEqual(first!.request);
     expect(retried?.operation.opId).toBe(first!.operation.opId);
   });
+  it('claims only a selected project while leaving other uploads queued',async()=>{
+    const root=mkdtempSync(join(process.env.TEMP??tmpdir(),'relight-select-')),c=nodeDatabase(join(root,'db.sqlite'));
+    cleanup.push(async()=>{await c.db.close();rmSync(root,{recursive:true,force:true});});
+    const s=await LocalStore.open({db:c.db,files:new NodeFiles(join(root,'files')),id:nodeId});
+    const first=await s.projects.create({workspaceId:s.workspace.workspaceId,name:'First',syncMode:'cloud'});
+    const second=await s.projects.create({workspaceId:s.workspace.workspaceId,name:'Second',syncMode:'cloud'});
+    const selected=await s.syncQueue.claim(false,new Set([second.projectId]));
+    expect(selected?.operation.projectId).toBe(second.projectId);
+    const other=await s.syncQueue.claim(false,new Set([first.projectId]));
+    expect(other?.operation.projectId).toBe(first.projectId);
+  });
 });

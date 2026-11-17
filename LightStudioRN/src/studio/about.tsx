@@ -35,7 +35,7 @@ export function AboutScreen() {
 
     <View style={{ backgroundColor: '#F9EBD3', borderRadius: 18, padding: 19 }}>
       <Text style={{ color: colors.ink, fontSize: 15, fontWeight: '700' }}>适合这些场景</Text>
-      <Text style={{ color: '#755B34', fontSize: 12, lineHeight: 20, marginTop: 7 }}>人像摄影、直播与短视频、产品与静物拍摄，以及拍摄前的光影方案沟通。</Text>
+      <Text style={{ color: '#755B34', fontSize: 12, lineHeight: 20, marginTop: 7 }}>人像摄影、直播与口播、产品与静物拍摄，以及拍摄前的光影方案沟通。</Text>
     </View>
   </Page>;
 }

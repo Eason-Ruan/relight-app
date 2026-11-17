@@ -26,11 +26,13 @@ export class SqlSyncQueue implements SyncQueueRepository{
     requireInput(workspaceId===this.workspaceId,'workspaceId');
     return this.db.read(async c=>(await c.all<Row>("SELECT * FROM sync_operations WHERE workspace_id=? AND state!='synced' AND superseded_by IS NULL ORDER BY outbox_seq",[workspaceId])).map(dto));
   }
-  async claim(forceRetry=false):Promise<ClaimedOperation|null>{
+  async claim(forceRetry=false,projectIds?:ReadonlySet<string>,kind?:'delete'):Promise<ClaimedOperation|null>{
     return this.db.transaction(async c=>{
       const rows=await c.all<Row>("SELECT * FROM sync_operations WHERE workspace_id=? AND state!='synced' AND superseded_by IS NULL ORDER BY outbox_seq",[this.workspaceId]);
       const blocked=new Set<string>();const now=this.time();
       for(const row of rows){
+        if(projectIds&&!projectIds.has(row.project_id))continue;
+        if(kind&&row.kind!==kind)continue;
         if(blocked.has(row.project_id))continue;blocked.add(row.project_id);
         if(row.state==='conflict'||(row.state==='syncing'&&row.lease_until>now)||(!forceRetry&&row.next_attempt_at>now))continue;
         const p=await c.get<ProjectRow&{remote_version:string|null;sync_mode:string}>('SELECT * FROM projects WHERE project_id=? AND workspace_id=?',[row.project_id,this.workspaceId]);

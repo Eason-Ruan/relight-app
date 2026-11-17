@@ -34,6 +34,7 @@ export interface LocalStoreOptions { db: SqlDatabase; files: FileStore; id: () =
 export interface PreparedCommit {
   projectId: string; expectedHead: string | null; snapshot: LightingSnapshotDTO;
   assets: readonly PreparedAssetDTO[]; map?: ARMapDTO; sourcePresetRevisionId?: string;
+  newProjectName?: string;
 }
 /** Production repositories, one workspace scope per instance. No native or UI imports. */
 export class LocalStore {
@@ -258,14 +259,14 @@ export class LocalStore {
       const revision=current.head_revision_id?await this.revision(c,current.head_revision_id):null;
       requireInput(!revision?.map_id,'project.image');
       await c.run('INSERT INTO projects(project_id,workspace_id,name,source_asset_id,sync_mode,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
-        [projectId,this.workspace.workspaceId,current.name.slice(0,115)+' 副本',current.source_asset_id,'localOnly',time,time]);
+        [projectId,this.workspace.workspaceId,current.name.slice(0,115)+' 副本',current.source_asset_id,this.workspace.accountUserId?'cloud':'localOnly',time,time]);
       if(revision){
         const revisionId=this.options.id();
         await c.run('INSERT INTO lighting_revisions(revision_id,workspace_id,project_id,source_preset_revision_id,space,schema_version,lights_json,ambient_exposure,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
           [revisionId,this.workspace.workspaceId,projectId,revision.source_preset_revision_id,JSON.parse(revision.lights_json).length?'imageUV':null,revision.schema_version,revision.lights_json,revision.ambient_exposure,time]);
         await c.run('UPDATE projects SET head_revision_id=? WHERE project_id=?',[revisionId,projectId]);
       }
-      return projectId;
+      const created=await this.project(c,projectId);await this.queue(c,created,'upsert');return projectId;
     });this.events.emit();return result;
   }
   async uploadMaterial(id:string){
@@ -365,15 +366,25 @@ export class LocalStore {
       if(input.expectedHead!==null)validateId(input.expectedHead,'expectedHead');
       const staged=new Map(input.assets.map(a=>[a.metadata.assetId,a]));
       requireInput(staged.size===input.assets.length,'assets.duplicate');
-      const p=await this.projects.get(input.projectId);
+      if(input.newProjectName!==undefined) {
+        validateId(input.projectId,'projectId');
+        validateName(input.newProjectName);
+        requireInput(input.expectedHead===null && input.map,'newProject');
+      }
+      const p=input.newProjectName===undefined?await this.projects.get(input.projectId):undefined;
       const ids=new Set(input.assets.map(a=>a.metadata.assetId));
-      if(p.sourceAssetId)ids.add(p.sourceAssetId);
+      if(p?.sourceAssetId)ids.add(p.sourceAssetId);
       if(input.snapshot.mapAssetRefs) {
         ids.add(input.snapshot.mapAssetRefs.worldMapAssetId);
         if(input.snapshot.mapAssetRefs.mapPreviewAssetId)ids.add(input.snapshot.mapAssetRefs.mapPreviewAssetId);
       }
       for(const id of ids)await this.verify(staged.get(id)??await this.options.db.read(c=>this.asset(c,id)));
       const revisionId=await this.options.db.transaction(async c=>{
+        if(input.newProjectName!==undefined) {
+          const time=this.now();
+          await c.run('INSERT INTO projects(project_id,workspace_id,name,sync_mode,created_at,updated_at) VALUES(?,?,?,?,?,?)',
+            [input.projectId,this.workspace.workspaceId,input.newProjectName,this.workspace.accountUserId?'cloud':'localOnly',time,time]);
+        }
         const row=await this.project(c,input.projectId);
         if(row.head_revision_id!==input.expectedHead)throw new BusinessError('HEAD_CONFLICT','Project head changed.',{expectedHead:input.expectedHead,actualHead:row.head_revision_id});
         for(const asset of input.assets)await this.putAsset(c,asset);

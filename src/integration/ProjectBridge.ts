@@ -6,6 +6,7 @@ export interface LightingProject {
 /** Converts persisted business records to display summaries; never creates lighting snapshots. */
 export class ProjectBridge {
   constructor(readonly store:LocalStore) {}
+  private syncMode(){return this.store.workspace.accountUserId?'cloud' as const:'localOnly' as const;}
   async list():Promise<LightingProject[]> {
     const result:LightingProject[]=[];let cursor:string|undefined;
     do {
@@ -23,12 +24,12 @@ export class ProjectBridge {
     return result;
   }
   async createCamera() {
-    return (await this.store.projects.create({workspaceId:this.store.workspace.workspaceId,name:'实时相机布光',syncMode:'localOnly'})).projectId;
+    return (await this.store.projects.create({workspaceId:this.store.workspace.workspaceId,name:'实时相机布光',syncMode:this.syncMode()})).projectId;
   }
   async importImage(uri:string,contentType:string) {
     const asset=await this.store.assets.importToPersistentStorage(uri,{workspaceId:this.store.workspace.workspaceId,kind:'image',contentType});
     const {localRelativePath:_,...metadata}=asset;
-    return (await this.store.projects.create({workspaceId:this.store.workspace.workspaceId,name:'新图片布光',sourceAsset:metadata,syncMode:'localOnly'})).projectId;
+    return (await this.store.projects.create({workspaceId:this.store.workspace.workspaceId,name:'新图片布光',sourceAsset:metadata,syncMode:this.syncMode()})).projectId;
   }
   async duplicate(id:string){return this.store.duplicateImageProject(id);}
   async rename(id:string,name:string){await this.store.projects.updateMetadata(id,{name});}

@@ -3,7 +3,7 @@ export interface UserDTO { userId: string; displayName?: string }
 export type AuthSessionDTO =
   | { state: 'restoring'; workspaceId?: string }
   | { state: 'signedOut'; workspaceId: string }
-  | { state: 'signedIn'; workspaceId: string; user: UserDTO };
+  | { state: 'signedIn'; workspaceId: string; user: UserDTO; email?: string; deleteAfter?: string };
 export interface AuthService {
   restoreSession(): Promise<AuthSessionDTO>;
   signIn(input: { provider: 'apple' }): Promise<AuthSessionDTO>;

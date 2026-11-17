@@ -12,14 +12,14 @@ pnpm.cmd server:start
 直接执行命令且未设置 RELIGHT_SERVER_DATA 时，数据默认写入仓库 artifacts/cloud-data（Git 忽略）；课程电脑建议使用启动器以便与编译产物分开。
 
 - GET /health 不需登录。
-- Apple 登录需要 APPLE_AUDIENCE；没有配置时不会提供测试账号后门。
+- Apple 登录需要 APPLE_AUDIENCE；邮箱登录需要 SMTP 和 EMAIL_CODE_SECRET。配置方式见 [邮箱登录接入](../docs/ops/email-auth.md)。
 - 复制根目录 .env.example 为 .env 后填开发配置；.env 不提交。服务器启动命令可读取该文件。
 - 已以 systemd + Nginx 部署 ECS HTTPS API，见 [最新部署记录](../docs/handoff/2026-11-10-integration-deployment.md)。Docker 为备选模板，未运行；真实 Apple 登录配置尚未完成，线上显式关闭该入口。
 - API 与错误：[HTTP API v1](../docs/api/cloud-v1.md)；详细行为：[第四批交接](../docs/business/milestone-iv.md)。
 
 ## 环境
 
-使用仓库 .node-version / packageManager 固定的 Node 和 pnpm。运行时仅依赖 Node 内置 HTTP、crypto、fs、SQLite；服务器编译产物不加载 Expo 或 React Native。
+使用仓库 .node-version / packageManager 固定的 Node 和 pnpm。服务器编译产物会打包 Nodemailer 运行时，不加载 Expo 或 React Native。
 
 生产应运行单个 API 实例，使用持久磁盘。数据库包含登录会话哈希；对象目录包含用户私人照片/地图，不能映射成公开静态目录。所有读取经 Bearer 权限接口。
 

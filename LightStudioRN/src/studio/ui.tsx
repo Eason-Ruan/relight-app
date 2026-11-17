@@ -1,11 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import React, { useEffect, useRef, useState } from 'react';
+import React from 'react';
 import { Animated, Pressable, ScrollView, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
-import Reanimated, { cancelAnimation, useAnimatedStyle, useSharedValue, withDelay, withSequence, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LightingProject, LightingTemplate, relativeDate, sourceNames } from './data';
+import { useLocale } from './i18n';
 import { useStudio } from './store';
 import { colors, scenePalettes } from './theme';
 
@@ -46,61 +46,55 @@ export function SceneArtwork({ styleId = 'soft', height = 150, radius = 18, chil
 }
 
 export function ProjectCard({ project, onOpen, onMenu }: { project: LightingProject; onOpen: () => void; onMenu?: () => void }) {
+  const { t } = useLocale();
   return <Pressable onPress={onOpen} style={({ pressed }) => [styles.projectCard, pressed && { opacity: 0.78 }]} accessibilityRole="button" accessibilityLabel={`继续编辑 ${project.name}`}>
     <View style={{ width: 65 }}><SceneArtwork styleId={project.style} height={65} radius={11} /></View>
-    <View style={{ flex: 1, gap: 5 }}><Text numberOfLines={1} style={styles.projectName}>{project.name}</Text><Text style={styles.meta}>{sourceNames[project.source]} · {relativeDate(project.updatedAt)}</Text></View>
-    {onMenu ? <Pressable onPress={onMenu} hitSlop={12} accessibilityRole="button" accessibilityLabel={`${project.name} 的更多操作`}><Ionicons name="ellipsis-horizontal" size={20} color={colors.muted} /></Pressable> : <View style={styles.statusPill}><Text style={styles.statusText}>{project.status === 'draft' ? '草稿' : '已预览'}</Text></View>}
+    <View style={{ flex: 1, gap: 5 }}><Text numberOfLines={1} style={styles.projectName}>{project.name}</Text><Text style={styles.meta}>{t(sourceNames[project.source])} · {t(relativeDate(project.updatedAt))}</Text></View>
+    {onMenu ? <Pressable onPress={onMenu} hitSlop={12} accessibilityRole="button" accessibilityLabel={`${project.name} 的更多操作`}><Ionicons name="ellipsis-horizontal" size={20} color={colors.muted} /></Pressable> : <View style={styles.statusPill}><Text style={styles.statusText}>{project.status === 'draft' ? t('草稿') : t('已预览')}</Text></View>}
   </Pressable>;
 }
 
 export function FavoriteButton({ templateId, size = 20, card = false, style }: { templateId: string; size?: number; card?: boolean; style?: StyleProp<ViewStyle> }) {
   const store = useStudio();
+  const { t } = useLocale();
   const favorite = store.favorites.includes(templateId);
-  const [shake] = useState(() => new Animated.Value(0));
-  const hintOpacity = useSharedValue(0);
-  const hintOffset = useSharedValue(4);
-  const shakeAnimation = useRef<Animated.CompositeAnimation | null>(null);
-
-  useEffect(() => () => {
-    shakeAnimation.current?.stop();
-  }, []);
-
-  function onPress() {
-    if (!store.guestSession) { store.toggleFavorite(templateId); return; }
-    shakeAnimation.current?.stop();
-    cancelAnimation(hintOpacity);
-    cancelAnimation(hintOffset);
-    shake.setValue(0);
-    hintOpacity.value = 0;
-    hintOffset.value = 4;
-    const swing = (toValue: number, duration: number) => Animated.timing(shake, { toValue, duration, useNativeDriver: true });
-    shakeAnimation.current = Animated.sequence([swing(-1, 55), swing(1, 80), swing(-0.8, 75), swing(0.8, 75), swing(-0.5, 70), swing(0.5, 70), swing(0, 65)]);
-    shakeAnimation.current.start();
-    hintOpacity.value = withSequence(withTiming(1, { duration: 150 }), withDelay(750, withTiming(0, { duration: 220 })));
-    hintOffset.value = withTiming(0, { duration: 150 });
-  }
-
-  const rotate = shake.interpolate({ inputRange: [-1, 0, 1], outputRange: ['-14deg', '0deg', '14deg'] });
-  const hintStyle = useAnimatedStyle(() => ({ opacity: hintOpacity.value, transform: [{ translateY: hintOffset.value }] }));
-  return <View pointerEvents="box-none" style={[{ width: 102, height: size + 12, alignItems: 'flex-end', zIndex: 10 }, style]}>
-    <Pressable onPress={onPress} hitSlop={8} accessibilityRole="button" accessibilityLabel={favorite ? '取消收藏' : '收藏模板'} accessibilityHint={store.guestSession ? '登录后才能收藏' : undefined} style={{ width: size + 12, height: size + 12, borderRadius: (size + 12) / 2, backgroundColor: card ? 'rgba(255,255,255,0.90)' : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
-      <Animated.View style={{ transform: [{ rotate }] }}><Ionicons name={favorite ? 'heart' : 'heart-outline'} size={size} color={favorite ? colors.danger : colors.ink} /></Animated.View>
-    </Pressable>
-    <Reanimated.View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[{ position: 'absolute', top: (size + 12 - 28) / 2, right: size + 16, width: 102, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 9, backgroundColor: 'rgba(26, 42, 33, 0.78)', alignItems: 'center' }, hintStyle]}>
-      <Text style={{ color: colors.white, fontSize: 11, fontWeight: '600' }}>登录后可收藏</Text>
-    </Reanimated.View>
+  const [shake] = React.useState(() => new Animated.Value(0));
+  const [offlineHint, setOfflineHint] = React.useState(false);
+  const hintTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  React.useEffect(() => () => { if (hintTimer.current) clearTimeout(hintTimer.current); }, []);
+  const toggle = () => {
+    if (store.toggleFavorite(templateId)) return;
+    Animated.sequence([
+      Animated.timing(shake, { toValue: -5, duration: 55, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: 5, duration: 70, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: -4, duration: 70, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: 4, duration: 70, useNativeDriver: true }),
+      Animated.spring(shake, { toValue: 0, damping: 10, stiffness: 250, useNativeDriver: true }),
+    ]).start();
+    setOfflineHint(true);
+    if (hintTimer.current) clearTimeout(hintTimer.current);
+    hintTimer.current = setTimeout(() => setOfflineHint(false), 1600);
+  };
+  return <View pointerEvents="box-none" style={[{ width: size + 12, height: size + 12, alignItems: 'flex-end', zIndex: 10 }, style]}>
+    {offlineHint ? <View pointerEvents="none" style={{ position: 'absolute', right: 0, top: size + 15, width: 112, borderRadius: 9, paddingHorizontal: 9, paddingVertical: 6, backgroundColor: 'rgba(26,36,30,0.82)', zIndex: 20 }}><Text numberOfLines={1} style={{ color: colors.white, fontSize: 10, textAlign: 'center' }}>{t('离线时无法收藏')}</Text></View> : null}
+    <Animated.View style={{ transform: [{ translateX: shake }] }}>
+      <Pressable onPress={toggle} hitSlop={8} accessibilityRole="button" accessibilityLabel={favorite ? t('取消收藏') : t('收藏模板')} style={{ width: size + 12, height: size + 12, borderRadius: (size + 12) / 2, backgroundColor: card ? 'rgba(255,255,255,0.90)' : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
+        <Ionicons name={favorite ? 'heart' : 'heart-outline'} size={size} color={favorite ? colors.danger : colors.ink} />
+      </Pressable>
+    </Animated.View>
   </View>;
 }
 
 export function TemplateCard({ template, compact = false }: { template: LightingTemplate; compact?: boolean }) {
+  const { t } = useLocale();
   return <View style={[styles.templateCard, compact && { width: 164 }]}>
     <Pressable accessibilityRole="button" onPress={() => router.push({ pathname: '/template/[id]', params: { id: template.id } })}>
       <SceneArtwork styleId={template.style} height={compact ? 116 : 142} radius={13} />
     </Pressable>
     <FavoriteButton templateId={template.id} card style={styles.favoriteButton} />
     <Pressable onPress={() => router.push({ pathname: '/template/[id]', params: { id: template.id } })} style={{ paddingTop: 9 }}>
-      <Text style={styles.templateName} numberOfLines={1}>{template.name}</Text>
-      <Text style={styles.meta}>{template.category} · {template.lightCount} 盏光源</Text>
+      <Text style={styles.templateName} numberOfLines={1}>{t(template.name)}</Text>
+      <Text style={styles.meta}>{t(template.category)} · {t('{n} 盏光源', { n: template.lightCount })}</Text>
     </Pressable>
   </View>;
 }
@@ -113,6 +107,21 @@ export function RowButton({ title, detail, icon, onPress }: { title: string; det
   return <Pressable onPress={onPress} accessibilityRole="button" style={({ pressed }) => [styles.row, pressed && { opacity: 0.7 }]}>
     <View style={styles.rowIcon}><Ionicons name={icon} size={20} color={colors.ink} /></View>
     <View style={{ flex: 1 }}><Text style={styles.rowTitle}>{title}</Text>{detail ? <Text style={styles.meta}>{detail}</Text> : null}</View>
+    <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+  </Pressable>;
+}
+
+export function HeaderBack({ fallback = '/(tabs)/profile' }: { fallback?: '/(tabs)/profile' | '/(tabs)' | '/(tabs)/library' }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel="返回" hitSlop={10} onPress={() => (router.canGoBack() ? router.back() : router.replace(fallback))} style={({ pressed }) => [{ paddingRight: 8, paddingVertical: 4 }, pressed && { opacity: 0.6 }]}>
+    <Ionicons name="chevron-back" size={24} color={colors.ink} />
+  </Pressable>;
+}
+
+export function SettingRow({ title, detail, icon, onPress, danger = false }: { title: string; detail?: string; icon: IconName; onPress: () => void; danger?: boolean }) {
+  return <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={detail ? `${title}，${detail}` : title} style={({ pressed }) => [styles.row, pressed && { opacity: 0.7 }]}>
+    <View style={styles.rowIcon}><Ionicons name={icon} size={19} color={danger ? colors.danger : colors.ink} /></View>
+    <View style={{ flex: 1 }}><Text style={[styles.rowTitle, danger && { color: colors.danger }]}>{title}</Text></View>
+    {detail ? <Text numberOfLines={1} style={styles.rowDetail}>{detail}</Text> : null}
     <Ionicons name="chevron-forward" size={16} color={colors.muted} />
   </Pressable>;
 }
@@ -139,4 +148,5 @@ export const styles = StyleSheet.create({
   row: { paddingHorizontal: 16, paddingVertical: 14, flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: colors.white },
   rowIcon: { width: 36, height: 36, borderRadius: 11, backgroundColor: '#F2F3EE', alignItems: 'center', justifyContent: 'center' },
   rowTitle: { color: colors.ink, fontSize: 14, fontWeight: '600' },
+  rowDetail: { color: colors.muted, fontSize: 12, maxWidth: 150, textAlign: 'right' },
 });

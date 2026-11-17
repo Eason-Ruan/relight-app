@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "RelightCore",
-    platforms: [.macOS(.v14), .iOS("26.0")],
+    platforms: [.macOS(.v14), .iOS("18.0")],
     products: [.library(name: "RelightCore", targets: ["RelightCore"])],
     targets: [
         .target(name: "RelightCore", path: "ios",

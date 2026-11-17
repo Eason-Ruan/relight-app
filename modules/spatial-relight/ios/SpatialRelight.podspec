@@ -7,7 +7,7 @@ Pod::Spec.new do |s|
   s.homepage = 'https://github.com/Eason-Ruan/relight-app'
   s.license = { :type => 'MIT', :file => '../../../LICENSE' }
   s.source = { :git => 'https://github.com/Eason-Ruan/relight-app.git', :tag => s.version.to_s }
-  s.platform = :ios, '26.0'
+  s.platform = :ios, '18.0'
   s.swift_version = '5.0'
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
@@ -38,8 +38,8 @@ set -eu
 bundle_dir="${PODS_CONFIGURATION_BUILD_DIR}/SpatialRelight/SpatialRelightResources.bundle"
 mkdir -p "$bundle_dir" "$DERIVED_FILE_DIR"
 case "$PLATFORM_NAME" in
-  iphonesimulator) deployment_flag="-mios-simulator-version-min=26.0" ;;
-  iphoneos) deployment_flag="-mios-version-min=26.0" ;;
+  iphonesimulator) deployment_flag="-mios-simulator-version-min=18.0" ;;
+  iphoneos) deployment_flag="-mios-version-min=18.0" ;;
   *) echo "Unsupported Relight Metal platform: $PLATFORM_NAME" >&2; exit 1 ;;
 esac
 # Xcode ships Metal as a separately installed toolchain. Selecting its stable name
