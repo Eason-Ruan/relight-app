@@ -1,4 +1,5 @@
 import Foundation
+import ARKit
 import Metal
 
 /// One registry per Expo module host. Nothing here is process-global or bridges native handles.
@@ -22,7 +23,7 @@ final class RelightRegistry {
         self.resourceBundle = resourceBundle; self.eventSink = eventSink; self.store = SceneStore()
     }
     var capabilities: [String: Any] {
-        ["apiVersion":2,"supportedModes":["ar","image"],"arSupported": RelightRuntime.arSupported, "supportsSceneDepth": RelightRuntime.supportsSceneDepth, "imageSupported": true, "maxLights": 8,
+        ["apiVersion":2,"supportedModes":["ar","image"],"arSupported": RelightRuntime.arSupported, "supportsSceneDepth": RelightRuntime.supportsSceneDepth, "supportsFrontCamera": ARFaceTrackingConfiguration.isSupported && ARFaceTrackingConfiguration.supportsWorldTracking, "imageSupported": true, "maxLights": 8,
          "supportedSpaces": ["arWorld","imageUV"], "supportedColorModes": ["rgb","temperature"], "orientationSupported": true, "supportedLightKinds": ["point","area","spot"], "temperatureRangeK":[2700,8000],
          "parameterRanges":["intensityScale":[0,4],"areaSizeM":[0.05,2],"areaSizeImage":[0.02,1],"softness":[0,1],"coneAngleDeg":[5,120],"heightM":[0,10]],
          "reconstructCombinations": reconstructAvailability.combinations, "reconstructSupport":reconstructAvailability.dictionary,

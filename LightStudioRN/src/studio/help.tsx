@@ -9,8 +9,8 @@ type IconName = React.ComponentProps<typeof Ionicons>['name'];
 
 const steps: { number: string; title: string; body: string }[] = [
   { number: '01', title: '选择素材', body: '从首页点“导入图片”选一张照片，或点“实时相机”直接预览现场画面。' },
-  { number: '02', title: '设计灯光', body: '在工作台添加光源，拖动灯位并调整亮度、颜色等参数。实时布光时先缓慢移动手机建立空间追踪，再轻点画面放置灯光。' },
-  { number: '03', title: '保存或导出', body: '保存项目后可随时继续编辑；保存灯光方案后可在其他照片上复用。照片效果可导出到相册；实时相机可拍照或录制无声视频并保存到相册。' },
+  { number: '02', title: '设计灯光', body: '在工作台添加光源，拖动灯位并调整亮度、颜色等参数。实时布光时先缓慢移动手机建立空间追踪，再轻点画面放置灯光。支持前置空间追踪的 iPhone 可翻转摄像头；切换后需要重新放灯。' },
+  { number: '03', title: '保存或导出', body: '照片布光会自动保存为项目，可继续编辑；也能单独保存灯光方案或导出照片。实时相机可保存可跨场景套用的方案，拍照和无声录像直接存入相册。' },
 ];
 
 const savedItems: { icon: IconName; title: string; body: string }[] = [
@@ -34,7 +34,7 @@ export function HelpScreen() {
         <Ionicons name="sunny-outline" size={24} color={colors.ink} />
       </View>
       <Text style={{ color: colors.white, fontSize: 24, lineHeight: 32, fontWeight: '800', marginTop: 18 }}>从一张照片，开始设计光。</Text>
-      <Text style={{ color: '#D8E2D8', fontSize: 12, lineHeight: 20, marginTop: 8 }}>按下面的步骤完成布光，再决定保存项目、复用灯光或导出照片。</Text>
+      <Text style={{ color: '#D8E2D8', fontSize: 12, lineHeight: 20, marginTop: 8 }}>照片项目自动保存；完成布光后可以保存方案或导出照片。</Text>
     </View>
 
     <SectionTitle title="三步开始布光" />

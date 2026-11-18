@@ -205,6 +205,11 @@ public final class SpatialRelightView: ExpoView {
         }
         if runtime?.isReconstruct == true {
             guard bounds.width > 0, bounds.height > 0 else { return }
+            if gesture.state == .began, runtime?.isProductAR == true, renderMode == "lightReference",
+               let hit = runtime?.referenceLight(at: gesture.location(in: metalView)) {
+                setActiveLight(hit)
+                onSelectLight(["lightId": hit])
+            }
             let delta = gesture.translation(in:metalView)
             handleFreeGesture(gesture,translation:CGPoint(x:delta.x/bounds.width,y:delta.y/bounds.height))
             return

@@ -232,10 +232,24 @@ export class LocalStore {
         const updated=await this.project(c,id); await this.queue(c,updated,'upsert'); return projectDTO(updated);
       }); this.events.emit(); return result;
     },
+    detachFromCloud: async(id)=>{
+      const result=await this.options.db.transaction(async c=>{
+        const p=await this.project(c,id);
+        if(p.sync_mode==='localOnly')return projectDTO(p);
+        await this.queue(c,p,'delete');
+        await c.run("UPDATE projects SET sync_mode='localOnly', remote_head_revision_id=NULL, remote_version=NULL, updated_at=? WHERE project_id=? AND workspace_id=?",[this.now(),id,this.workspace.workspaceId]);
+        return projectDTO(await this.project(c,id));
+      }); this.events.emit(); return result;
+    },
     commitRevision:(projectId,expectedHead,snapshot,sourcePresetRevisionId)=>this.commitPrepared({projectId,expectedHead,snapshot,assets:[],sourcePresetRevisionId}),
     remove:async id=>{
       await this.options.db.transaction(async c=>{
-        const p=await this.project(c,id); await this.queue(c,p,'delete');
+        const p=await this.project(c,id);
+        await this.queue(c,p,'delete');
+        if(p.sync_mode==='cloud'){
+          const deletion=await c.get<{op_id:string}>("SELECT op_id FROM sync_operations WHERE project_id=? AND workspace_id=? AND kind='delete' AND superseded_by IS NULL ORDER BY outbox_seq DESC LIMIT 1",[id,this.workspace.workspaceId]);
+          if(deletion)await c.run("UPDATE sync_operations SET superseded_by=?,lease_until=0 WHERE project_id=? AND workspace_id=? AND state!='synced' AND op_id!=? AND superseded_by IS NULL",[deletion.op_id,id,this.workspace.workspaceId,deletion.op_id]);
+        }
         const time=this.now(); await c.run('UPDATE projects SET deleted_at=?,updated_at=? WHERE project_id=? AND workspace_id=?',[time,time,id,this.workspace.workspaceId]);
       }); this.events.emit();
     },
@@ -259,7 +273,7 @@ export class LocalStore {
       const revision=current.head_revision_id?await this.revision(c,current.head_revision_id):null;
       requireInput(!revision?.map_id,'project.image');
       await c.run('INSERT INTO projects(project_id,workspace_id,name,source_asset_id,sync_mode,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
-        [projectId,this.workspace.workspaceId,current.name.slice(0,115)+' 副本',current.source_asset_id,this.workspace.accountUserId?'cloud':'localOnly',time,time]);
+        [projectId,this.workspace.workspaceId,current.name.slice(0,115)+' 副本',current.source_asset_id,'localOnly',time,time]);
       if(revision){
         const revisionId=this.options.id();
         await c.run('INSERT INTO lighting_revisions(revision_id,workspace_id,project_id,source_preset_revision_id,space,schema_version,lights_json,ambient_exposure,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
@@ -289,6 +303,22 @@ export class LocalStore {
       prepared.push(asset);
     }
     return prepared;
+  }
+  async applyCloudDeletion(record:CloudRecord){
+    validateCloudDocument(record.document);validateId(record.remoteVersion);
+    const deletedAt=record.document.deletedAt;
+    requireInput(deletedAt,'project.deletedAt');validateUTC(deletedAt);
+    this.scope(record.document.project.workspaceId);
+    const changed=await this.options.db.transaction(async c=>{
+      const id=record.document.project.projectId;
+      const project=await c.get<ProjectRow>('SELECT * FROM projects WHERE project_id=? AND workspace_id=?',[id,this.workspace.workspaceId]);
+      if(!project||project.sync_mode==='localOnly')return false;
+      const pending=await c.get<{n:number}>("SELECT count(*) AS n FROM sync_operations WHERE project_id=? AND workspace_id=? AND state!='synced' AND superseded_by IS NULL",[id,this.workspace.workspaceId]);
+      if(pending?.n)throw new BusinessError('HEAD_CONFLICT','本机存在未确认修改，请先处理同步冲突。');
+      await c.run('UPDATE projects SET deleted_at=?,remote_version=?,remote_head_revision_id=? WHERE project_id=? AND workspace_id=?',[deletedAt,record.remoteVersion,record.document.project.headRevisionId??null,id,this.workspace.workspaceId]);
+      return true;
+    });
+    if(changed)this.events.emit();
   }
   async integrateCloud(record:CloudRecord,prepared:readonly PreparedAssetDTO[],expectedHead:string|null,mode:'pull'|'local'|'remote',conflictOpId?:string){
     validateCloudDocument(record.document);validateId(record.remoteVersion);this.scope(record.document.project.workspaceId);

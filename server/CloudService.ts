@@ -221,7 +221,7 @@ export class CloudService{
         receipt={status:'conflict',opId:m.opId,projectId:m.projectId,targetRevisionId:m.targetRevisionId,remoteVersion:p?.remote_version??'absent'};
       }else{
         if(p)this.preserveHistory(JSON.parse(p.document_json) as CloudDocument,m.document);
-        for(const asset of m.document.assets){
+        if(m.kind!=='delete')for(const asset of m.document.assets){
           const row=this.asset(identity,asset.assetId);
           requireInput(row.ready===1&&canonical(asset)===row.metadata_json,'asset.notUploaded');this.inspectAsset(identity,asset.assetId);
         }

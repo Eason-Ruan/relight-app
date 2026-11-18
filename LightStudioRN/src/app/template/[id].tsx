@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import React, { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
@@ -21,8 +22,27 @@ export default function TemplateDetailScreen() {
     <InfoRow label="适用场景" value={template.category} />
     <InfoRow label="光源配置" value={`${template.lightCount} 盏光源`} />
     <InfoRow label="方案来源" value={template.isPersonal ? '我的方案' : '精选预设'} />
+    {template.lights?.length ? <View style={{ marginTop: 14 }}>
+      <Text style={{ color: colors.ink, fontSize: 13, fontWeight: '800', marginBottom: 8 }}>光源参数</Text>
+      <View style={{ backgroundColor: colors.white, borderRadius: 14, padding: 14, gap: 8 }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+          <Text style={{ color: colors.muted, fontSize: 12 }}>环境曝光</Text>
+          <Text style={{ color: colors.ink, fontSize: 12, fontWeight: '700' }}>{Math.round((template.ambientExposure ?? 0.5) * 100)}%</Text>
+        </View>
+        {template.lights.map((light, index) => <View key={index} style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 12 }}>
+          <Text style={{ color: colors.muted, fontSize: 12 }}>{index === 0 ? '主光' : `辅光 ${index}`} · {light.kind === 'area' ? '面光源' : light.kind === 'spot' ? '聚光灯' : '点光源'}</Text>
+          <Text style={{ color: colors.ink, fontSize: 12, fontWeight: '700' }}>{Math.round(light.intensity * 100)}%{light.colorTemperatureK ? ` · ${light.colorTemperatureK}K` : ''}{light.softness !== undefined ? ` · 柔边 ${Math.round(light.softness * 100)}%` : ''}</Text>
+        </View>)}
+      </View>
+    </View> : null}
     {template.isPersonal ? <Pressable onPress={() => setShowDelete(true)} style={{ paddingVertical: 18 }} accessibilityRole="button"><Text style={{ color: colors.danger, fontWeight: '700' }}>删除方案</Text></Pressable> : null}
-    <View style={{ marginTop: 31 }}><PrimaryButton title="使用此模板新建项目" icon="arrow-forward" onPress={() => router.push({ pathname: '/source', params: { templateId: id } })} /></View>
+    <View style={{ marginTop: 31, gap: 10 }}>
+      <PrimaryButton title="在照片项目中使用" icon="image-outline" onPress={() => router.push({ pathname: '/source', params: { templateId: id } })} />
+      <Pressable accessibilityRole="button" onPress={() => router.push({ pathname: '/camera-permission', params: { templateId: id } })} style={({ pressed }) => ({ height: 52, borderRadius: 16, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.white, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, opacity: pressed ? 0.8 : 1 })}>
+        <Text style={{ color: colors.ink, fontSize: 14, fontWeight: '800' }}>在实时相机套用</Text>
+        <Ionicons name="arrow-forward" size={16} color={colors.ink} />
+      </Pressable>
+    </View>
   </Page><ConfirmDialog visible={showDelete} title="删除这个方案？" description={`“${template.name}”将从本机和云端删除，无法恢复。`} confirmLabel="删除方案" onCancel={() => setShowDelete(false)} onConfirm={() => { setShowDelete(false); void store.deletePlan(template.id).then(() => router.replace('/(tabs)/library')).catch(error => setDeleteError(error instanceof Error ? error.message : '请稍后重试。')); }} />
   <ConfirmDialog visible={!!deleteError} title="删除失败" description={deleteError} confirmLabel="知道了" danger={false} onCancel={() => setDeleteError('')} onConfirm={() => setDeleteError('')} /></>;
 }

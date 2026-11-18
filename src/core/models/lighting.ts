@@ -43,6 +43,16 @@ export interface LightIntentDTO {
   orientationQuat: Quaternion;
   color: ColorInputDTO;
   intensityScale: number;
+  /** V2 live plan: full light geometry in the saving camera's coordinate frame. */
+  cameraPositionM?: Vector3DTO;
+  cameraOrientationQuat?: Quaternion;
+  kind?: LightKind;
+  enabled?: boolean;
+  areaWidth?: number;
+  areaHeight?: number;
+  softness?: number;
+  coneAngleDeg?: number;
+  ambientExposure?: number;
 }
 export type ReferenceKind = 'subject' | 'scale' | 'imageReference' | 'worldMap';
 export type TranslationResultDTO<T> =

@@ -64,9 +64,27 @@ export function createCloudServer(service:CloudService,log:(entry:{requestId:str
         if(parts.length===4&&parts[3]==='content'){
           if(method==='PUT'){send(await service.upload(identity,parts[2],request));return;}
           if(method==='GET'){
-            const asset=service.inspectAsset(identity,parts[2]);status=200;
-            response.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':asset.metadata.byteSize,'X-Content-SHA256':asset.metadata.sha256});
-            const file=createReadStream(asset.path);file.on('error',()=>response.destroy());file.pipe(response);return;
+            const asset=service.inspectAsset(identity,parts[2]);
+            const size=asset.metadata.byteSize;
+            const requested=request.headers.range;
+            const match=requested?.match(/^bytes=(\d+)-(\d+)$/);
+            const start=match?Number(match[1]):0;
+            const end=match?Math.min(Number(match[2]),size-1):size-1;
+            if(requested&&(!match||!Number.isSafeInteger(start)||!Number.isSafeInteger(Number(match[2]))||start>end)){
+              status=416;
+              response.writeHead(status,{'Content-Range':`bytes */${size}`});
+              response.end();return;
+            }
+            status=match?206:200;
+            response.writeHead(status,{
+              'Content-Type':'application/octet-stream','Content-Length':end-start+1,
+              'X-Content-SHA256':asset.metadata.sha256,'Accept-Ranges':'bytes',
+              ...(match?{'Content-Range':`bytes ${start}-${end}/${size}`}:{}),
+            });
+            const file=createReadStream(asset.path,match?{start,end}:undefined);
+            file.on('error',()=>response.destroy());
+            response.on('close',()=>file.destroy());
+            file.pipe(response);return;
           }
         }
       }

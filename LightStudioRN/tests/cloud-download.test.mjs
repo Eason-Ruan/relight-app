@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { pullCloudProjects } from '../src/studio/cloud-download.ts';
 
-const record = (id, version) => ({ remoteVersion: version, document: { project: { projectId: id } } });
+const record = (id, version) => ({ remoteVersion: version, document: { project: { projectId: id }, assets: [] } });
 const notFound = Object.assign(new Error('missing'), { code: 'NOT_FOUND' });
 
 test('automatic download preserves pending and local-only projects, and skips unchanged versions', async () => {

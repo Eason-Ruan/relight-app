@@ -22,7 +22,7 @@ export class CloudSyncService implements SyncService{
       for(let count=0;count<100;count++){
         this.assertCurrent();const claimed=await this.store.syncQueue.claim(forceRetry,projectIds,kind);if(!claimed)break;
         try{
-          for(const id of claimed.operation.dependsOnAssetIds){await this.upload(id);}
+          if(claimed.operation.kind!=='delete')for(const id of claimed.operation.dependsOnAssetIds){await this.upload(id);}
           this.assertCurrent();const receipt=await this.api.mutate(claimed.request);this.assertCurrent();
           await this.store.syncQueue.verifyReceipt(claimed.request,receipt);
           if(receipt.status==='acknowledged')acknowledgedOpIds.push(receipt.opId);
@@ -42,6 +42,7 @@ export class CloudSyncService implements SyncService{
       this.assertCurrent();let head:string|null=null;
       try{head=(await this.store.syncQueue.status(projectId)).localRevisionId;}catch(e){if(!(e instanceof BusinessError&&e.code==='NOT_FOUND'))throw e;}
       const remote=await this.api.getProject(projectId);this.assertCurrent();
+      if(remote.document.deletedAt){await this.store.applyCloudDeletion(remote);return;}
       const assets=await this.store.receiveCloudAssets(remote,id=>this.api.download(id));this.assertCurrent();
       await this.store.integrateCloud(remote,assets,head,'pull');this.assertCurrent();
     });

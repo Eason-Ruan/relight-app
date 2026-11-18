@@ -64,6 +64,7 @@ export interface SceneMetrics {
 }
 export interface SessionState {
   mode?: 'ar' | 'image';
+  cameraFacing?: 'front' | 'back';
   sourceAssetId?: string;
   sessionId: string;
   sceneEpoch: number;
@@ -112,6 +113,7 @@ export interface Capabilities {
   temperatureRangeK?: readonly [number, number];
   arSupported: boolean;
   supportsSceneDepth?: boolean;
+  supportsFrontCamera?: boolean;
   imageSupported: boolean;
   maxLights: number;
   supportedSpaces: LightDraft['space'][];
@@ -179,6 +181,9 @@ export interface SpatialRelightAdapter {
   aimLight?(context: SceneContext, lightId: string, point: ViewportPoint, viewportRevision: number): Promise<SessionState>;
   captureSnapshot(context: SceneContext, expectedDraftSeq: number, expectedStateRevision: number): Promise<CapturedSnapshot>;
   captureRelitPhoto?(context: SceneContext): Promise<{uri:string;effectApplied:boolean}>;
+  getLiveCameraPose?(context:SceneContext):Promise<{positionM:Vec3;orientationQuat:Quaternion}>;
+  switchCamera?(context:SceneContext,front:boolean,draftSeq:number):Promise<SessionState>;
+  applyPortablePlan?(context:SceneContext,draftSeq:number,lights:readonly LightDraft[],ambientExposure:number):Promise<{status:'applied'|'superseded';state:SessionState}>;
   startRelitVideo?(context: SceneContext): Promise<{recording:boolean}>;
   stopRelitVideo?(context: SceneContext): Promise<{uri:string}>;
   suspendScene(context: SceneContext): Promise<SessionState>;

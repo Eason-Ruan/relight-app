@@ -51,7 +51,14 @@ export class SqlLibrary{
    validateId(backupId);validateLibrarySnapshot(input);requireInput(input.workspaceId===this.workspaceId,'library.workspace');
    const s=JSON.parse(JSON.stringify(input)) as LibrarySnapshot;
    const result=await this.db.transaction(async c=>{
-     if(await c.get('SELECT 1 FROM library_restores WHERE workspace_id=? AND backup_id=?',[this.workspaceId,backupId]))return {imported:0,alreadyImported:true};
+     const alreadyImported=!!await c.get('SELECT 1 FROM library_restores WHERE workspace_id=? AND backup_id=?',[this.workspaceId,backupId]);
+     const mayReplace=replaceFavorites&&!alreadyImported;
+     const favoritesWrite=await c.run(
+       'INSERT INTO workspace_preferences VALUES(?,?) ON CONFLICT(workspace_id) DO '+
+         (mayReplace?'UPDATE SET favorites_json=excluded.favorites_json':'NOTHING'),
+       [this.workspaceId,JSON.stringify(s.favorites)],
+     );
+     if(alreadyImported)return {imported:0,alreadyImported:true,favoritesRestored:favoritesWrite.changes>0};
      let imported=0;
      for(const g of s.photoGroups){
        const prior=await c.get<{workspace_id:string}>('SELECT workspace_id FROM photo_light_groups WHERE group_id=?',[g.id]);
@@ -66,13 +73,10 @@ export class SqlLibrary{
        for(const r of p.revisions)await c.run('INSERT INTO preset_revisions(preset_revision_id,workspace_id,preset_id,schema_version,light_intents_json,created_at) VALUES(?,?,?,?,?,?)',[r.presetRevisionId,this.workspaceId,p.presetId,r.schemaVersion,JSON.stringify(r.lightIntents),r.createdAt]);
        imported++;
      }
-     if(replaceFavorites){
-       await c.run('INSERT INTO workspace_preferences VALUES(?,?) ON CONFLICT(workspace_id) DO UPDATE SET favorites_json=excluded.favorites_json',[this.workspaceId,JSON.stringify(s.favorites)]);
-     }
      await c.run('INSERT INTO library_restores VALUES(?,?,?)',[this.workspaceId,backupId,this.now()]);
-     return {imported,alreadyImported:false};
+     return {imported,alreadyImported:false,favoritesRestored:favoritesWrite.changes>0};
    });
-   if(!result.alreadyImported)this.changed();
-   return result;
+   if(!result.alreadyImported||result.favoritesRestored)this.changed();
+   return {imported:result.imported,alreadyImported:result.alreadyImported};
  }
 }

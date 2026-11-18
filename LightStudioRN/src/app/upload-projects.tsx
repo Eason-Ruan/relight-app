@@ -18,11 +18,10 @@ export default function UploadProjectsScreen() {
     let active = true;
     const load = async () => {
       if (!store.localStore) return;
-      const pending = await store.localStore.syncQueue.listPending(store.localStore.workspace.workspaceId);
-      const ids = new Set(pending.filter(op => op.kind === 'upsert').map(op => op.projectId));
+      const ids = new Set<string>();
       for (const project of store.projects) {
         try {
-          if ((await store.localStore.syncQueue.status(project.id)).state === 'localOnly') ids.add(project.id);
+          if ((await store.localStore.projects.get(project.id)).syncMode === 'localOnly') ids.add(project.id);
         } catch { /* Project changed while reading the list. */ }
       }
       if (active) { setEligible(ids); setSelected(current => new Set([...current].filter(id => ids.has(id)))); }
@@ -50,14 +49,14 @@ export default function UploadProjectsScreen() {
     <Stack.Screen options={{ title: '上传项目', headerLeft: () => <HeaderBack fallback="/(tabs)" /> }} />
     <Page>
       <Text style={{ color: colors.ink, fontSize: 25, fontWeight: '800', marginBottom: 8 }}>选择要上传的项目</Text>
-      <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 20, marginBottom: 20 }}>仅显示尚未上传或有本机新修改的项目。删除项目会同时删除云端副本；离线时会在恢复联网后继续删除。</Text>
+      <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 20, marginBottom: 20 }}>仅显示保存在本机、尚未上传的项目。已上传项目的更改会在联网后自动同步。</Text>
       {projects.length ? <View style={{ gap: 10, marginBottom: 22 }}>{projects.map(project => <View key={project.id} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: colors.white, borderRadius: 16, padding: 14, gap: 12 }}>
         <Pressable onPress={() => toggle(project.id)} accessibilityRole="checkbox" accessibilityState={{ checked: selected.has(project.id) }} style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
           <Ionicons name={selected.has(project.id) ? 'checkbox' : 'square-outline'} size={25} color={colors.ink} />
           <View style={{ flex: 1 }}><Text numberOfLines={1} style={{ color: colors.ink, fontWeight: '700' }}>{project.name}</Text><Text style={{ color: colors.muted, fontSize: 11, marginTop: 3 }}>待上传</Text></View>
         </Pressable>
         <Pressable onPress={() => setDeleteTarget({ id: project.id, name: project.name })} accessibilityRole="button" accessibilityLabel={`删除${project.name}`} hitSlop={10}><Ionicons name="trash-outline" size={20} color={colors.danger} /></Pressable>
-      </View>)}</View> : <EmptyState icon="cloud-done-outline" title="没有待上传项目" description="本机项目已经上传，或还没有新修改。" />}
+      </View>)}</View> : <EmptyState icon="cloud-done-outline" title="没有待上传项目" description="还没有仅保存在本机的项目。" />}
       {message ? <Text accessibilityRole="alert" style={{ color: colors.muted, marginVertical: 16 }}>{message}</Text> : null}
       <View style={{ marginTop: 20 }}><PrimaryButton title={busy ? '正在上传…' : `上传所选项目（${selected.size}）`} disabled={!selected.size || busy || store.syncBusy || !store.isOnline} onPress={() => void upload()} /></View>
       <Pressable onPress={() => router.back()} style={{ alignSelf: 'center', padding: 16 }}><Text style={{ color: colors.muted }}>返回设置</Text></Pressable>

@@ -15,10 +15,14 @@ export async function pullCloudProjects(
   const pending = new Set((await scope.syncQueue.listPending(scope.workspace.workspaceId)).map((operation) => operation.projectId));
   let cursor: string | undefined;
   let downloaded = 0;
+  let firstError: unknown;
   do {
     assertCurrent();
     const page = await services.client.listProjects(cursor);
-    for (const record of page.projects) {
+    const assetBytes = (record: (typeof page.projects)[number]) =>
+      record.document.assets.reduce((total, asset) => total + asset.byteSize, 0);
+    const ordered = [...page.projects].sort((a, b) => assetBytes(a) - assetBytes(b));
+    for (const record of ordered) {
       assertCurrent();
       const id = record.document.project.projectId;
       if (pending.has(id)) continue;
@@ -32,10 +36,14 @@ export async function pullCloudProjects(
         await services.sync.pull(id);
         downloaded++;
       } catch (error) {
-        if (errorCode(error) !== 'HEAD_CONFLICT') throw error;
+        const code = errorCode(error);
+        if (code === 'HEAD_CONFLICT') continue;
+        if (code === 'UNAUTHENTICATED' || code === 'SESSION_CHANGED' || code === 'NETWORK_FAILURE') throw error;
+        firstError ??= error;
       }
     }
     cursor = page.nextCursor;
   } while (cursor);
+  if (firstError !== undefined) throw firstError;
   return downloaded;
 }

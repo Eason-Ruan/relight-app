@@ -1,20 +1,22 @@
 import { Ionicons } from '@expo/vector-icons';
 import { SplashScreen, Stack, router } from 'expo-router';
+import * as NativeSplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import { Animated, Pressable, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LocaleProvider, useLocale } from '@/studio/i18n';
+import { LaunchReveal } from '@/studio/motion';
 import { StudioProvider, useStudio } from '@/studio/store';
 import { colors } from '@/studio/theme';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
+NativeSplashScreen.setOptions({ duration: 420, fade: true });
 
 
 export default function RootLayout() {
   return <LocaleProvider>
     <StudioProvider>
-      <StatusBar style="dark" />
       <AppNavigator />
     </StudioProvider>
   </LocaleProvider>;
@@ -22,17 +24,19 @@ export default function RootLayout() {
 
 function AppNavigator() {
   const store = useStudio();
-  const { t } = useLocale();
+  const { t, ready: localeReady, languageConfirmedThisLaunch } = useLocale();
   const entered = store.accessMode !== 'signedOut';
+  const needsLanguage = !entered && !languageConfirmedThisLaunch;
 
   useEffect(() => {
-    if (store.ready && store.authReady) SplashScreen.hideAsync().catch(() => {});
-  }, [store.ready, store.authReady]);
+    if (store.ready && store.authReady && localeReady) SplashScreen.hideAsync().catch(() => {});
+  }, [store.ready, store.authReady, localeReady]);
 
-  if (!store.ready || !store.authReady) return null;
+  if (!store.ready || !store.authReady || !localeReady) return null;
 
   return (
     <View style={{ flex: 1 }}>
+      <StatusBar style={needsLanguage ? 'light' : 'dark'} />
       <Stack screenOptions={{
         headerStyle: { backgroundColor: colors.paper },
         headerTintColor: colors.ink,
@@ -51,6 +55,7 @@ function AppNavigator() {
           <Stack.Screen name="template/[id]" options={{ title: t('模板详情') }} />
           <Stack.Screen name="editor/[id]" options={{ headerShown: false }} />
           <Stack.Screen name="result/[id]" options={{ headerShown: false }} />
+          <Stack.Screen name="saved" options={{ headerShown: false }} />
           <Stack.Screen name="guide/[id]" options={{ title: t('灯位参考') }} />
           <Stack.Screen name="export/[id]" options={{ title: t('导出效果') }} />
           <Stack.Screen name="info" />
@@ -60,9 +65,15 @@ function AppNavigator() {
           <Stack.Screen name="permissions" />
           <Stack.Screen name="about" options={{ title: t('关于打光助手') }} />
         </Stack.Protected>
-        <Stack.Screen name="auth" options={{ headerShown: false }} />
+        <Stack.Protected guard={needsLanguage}>
+          <Stack.Screen name="welcome" options={{ headerShown: false }} />
+        </Stack.Protected>
+        <Stack.Protected guard={!needsLanguage}>
+          <Stack.Screen name="auth" options={{ headerShown: false }} />
+        </Stack.Protected>
       </Stack>
       <NetworkStatusBanner />
+      <LaunchReveal />
     </View>
   );
 }

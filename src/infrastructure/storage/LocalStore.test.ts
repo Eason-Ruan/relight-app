@@ -97,6 +97,20 @@ describe('real SQLite and disk-file persistence',()=>{
     const foreign=await store.projects.create({workspaceId:store.workspace.workspaceId,name:'Other',syncMode:'localOnly'});
     await expect(store.projects.registerMap({...f.prepared.map,projectId:foreign.projectId})).rejects.toMatchObject({code:'INVALID_INPUT'});
   });
+  it('detachFromCloud keeps local data, clears remote pointers and queues a delete',async()=>{
+    const h=await setup();
+    const p=await h.store.projects.create({workspaceId:h.store.workspace.workspaceId,name:'Cloud',syncMode:'cloud'});
+    await h.store.projects.commitRevision(p.projectId,null,{schemaVersion:1,lights:[]});
+    const detached=await h.store.projects.detachFromCloud(p.projectId);
+    expect(detached.syncMode).toBe('localOnly');
+    expect(h.raw.prepare('SELECT sync_mode FROM projects WHERE project_id=?').get(p.projectId)!.sync_mode).toBe('localOnly');
+    expect(h.raw.prepare("SELECT kind FROM sync_operations WHERE project_id=? ORDER BY rowid DESC LIMIT 1").get(p.projectId)!.kind).toBe('delete');
+    // 本地版本仍然在，可以继续编辑
+    expect((await h.store.projects.listRevisions(p.projectId)).items).toHaveLength(1);
+    expect((await h.store.projects.get(p.projectId)).syncMode).toBe('localOnly');
+    // 已经是 localOnly 时是幂等的
+    expect((await h.store.projects.detachFromCloud(p.projectId)).syncMode).toBe('localOnly');
+  });
   it('persists cloud outbox with version/metadata/delete and rolls back on queue failure',async()=>{
     const h=await setup();
     const p=await h.store.projects.create({workspaceId:h.store.workspace.workspaceId,name:'Cloud',syncMode:'cloud'});

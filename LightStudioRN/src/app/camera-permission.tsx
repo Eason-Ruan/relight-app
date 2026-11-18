@@ -36,7 +36,7 @@ export default function CameraPermissionScreen() {
       });
       if (id && entry.isActive()) {
         entry.cancel();
-        router.replace({ pathname: '/editor/[id]', params: { id, fresh: '1' } });
+        router.replace({ pathname: '/editor/[id]', params: { id, fresh: '1', ...(templateId?{templateId}:{}) } });
       }
     } catch (cause) {
       if (entry.isActive()) setMessage(cause instanceof Error ? cause.message : '无法读取相机权限，请重试。');

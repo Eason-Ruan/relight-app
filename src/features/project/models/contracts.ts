@@ -54,6 +54,8 @@ export interface ProjectRepository {
   registerMap(map: ARMapDTO): Promise<ARMapDTO>;
   getMap(mapId: BusinessId): Promise<ARMapDTO>;
   updateMetadata(projectId: ProjectId, patch: { name?: string; syncMode?: ProjectDTO['syncMode'] }): Promise<ProjectDTO>;
+  /** 停止云同步：通知云端删除副本，项目保留在本机并转为 localOnly。 */
+  detachFromCloud(projectId: ProjectId): Promise<ProjectDTO>;
   /** Atomic head comparison/revision/head/optional outbox. Rejects with BusinessError. */
   commitRevision(projectId: ProjectId, expectedHead: BusinessId | null, snapshot: LightingSnapshotDTO, sourcePresetRevisionId?: BusinessId): Promise<BusinessId>;
   /** Logical delete; cloud tombstone/outbox survives until acknowledgement. */

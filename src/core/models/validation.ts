@@ -180,12 +180,12 @@ export function validatePresetRevision(input: unknown): asserts input is PresetR
   validateId(p.presetId, 'presetId'); validateId(p.presetRevisionId, 'presetRevisionId');
   validateUTC(p.createdAt);
   requireInput(Number.isSafeInteger(p.schemaVersion) && Number(p.schemaVersion)>0,'schemaVersion');
-  if(p.schemaVersion!==1)throw new BusinessError('UNSUPPORTED_SCHEMA_VERSION','Unsupported preset schema.',{schemaVersion:p.schemaVersion});
+  if(p.schemaVersion!==1&&p.schemaVersion!==2)throw new BusinessError('UNSUPPORTED_SCHEMA_VERSION','Unsupported preset schema.',{schemaVersion:p.schemaVersion});
   requireInput(Array.isArray(p.lightIntents), 'lightIntents');
   const ids = new Set<string>();
   for (const item of p.lightIntents) {
     const intent = record(item, 'lightIntent');
-    keys(intent, ['lightId', 'role', 'directionRelative', 'distanceScale', 'orientationQuat', 'color', 'intensityScale'], 'lightIntent');
+    keys(intent, p.schemaVersion===2 ? ['lightId','role','directionRelative','distanceScale','orientationQuat','color','intensityScale','cameraPositionM','cameraOrientationQuat','kind','enabled','areaWidth','areaHeight','softness','coneAngleDeg','ambientExposure'] : ['lightId', 'role', 'directionRelative', 'distanceScale', 'orientationQuat', 'color', 'intensityScale'], 'lightIntent');
     validateId(intent.lightId, 'lightId'); requireInput(!ids.has(intent.lightId), 'lightId'); ids.add(intent.lightId);
     if (intent.role !== undefined) requireInput(typeof intent.role === 'string', 'role');
     vector(intent.directionRelative, 'directionRelative');
@@ -194,6 +194,12 @@ export function validatePresetRevision(input: unknown): asserts input is PresetR
     positive(intent.distanceScale, 'distanceScale'); quaternion(intent.orientationQuat);
     const c = record(intent.color, 'color'); keys(c, ['colorMode', 'colorInputRGB', 'colorTemperatureK'], 'color'); color(c);
     nonnegative(intent.intensityScale, 'intensityScale');
+    if(p.schemaVersion===2){
+      vector(intent.cameraPositionM,'cameraPositionM');quaternion(intent.cameraOrientationQuat);
+      requireInput(typeof intent.enabled==='boolean','enabled');
+      range(intent.ambientExposure,0,1.2,'ambientExposure');
+      validateLightParameters(intent,'arWorld');
+    }
   }
 }
 

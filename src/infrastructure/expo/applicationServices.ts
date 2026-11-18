@@ -1,5 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
+import {fetch as expoFetch} from 'expo/fetch';
 import {localServices} from './localServices';
 import {AccountService,type AppleLogin} from '../cloud/AccountService';
 import {CloudSyncService} from '../cloud/CloudSyncService';
@@ -22,7 +23,7 @@ async function initialize(apple?:AppleLogin,developmentSimulator=false){
     deviceId=storedDeviceId;
   }
   let temporarySession:string|null=null;
-  const auth=new AccountService({guest,url,allowLocalHttp:__DEV__,deviceId,vault:{
+  const auth=new AccountService({guest,url,http:expoFetch as typeof fetch,allowLocalHttp:__DEV__,deviceId,vault:{
     read:()=>developmentSimulator?Promise.resolve(temporarySession):SecureStore.getItemAsync(key,options),
     write:value=>{if(developmentSimulator){temporarySession=value;return Promise.resolve();}return SecureStore.setItemAsync(key,value,options);},
     clear:()=>{if(developmentSimulator){temporarySession=null;return Promise.resolve();}return SecureStore.deleteItemAsync(key,options);},

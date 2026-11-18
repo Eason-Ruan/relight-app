@@ -79,6 +79,22 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             throw RelightError(code: "STALE_OPERATION", message: "The AR scene changed before this operation could run.")
         }
     }
+    func cameraPose(epoch expectedEpoch:UInt64) async throws -> [String:Any] {
+        try await perform {
+            try self.requireActive(expectedEpoch)
+            guard let frame=self.session.currentFrame,case .normal=frame.camera.trackingState else {
+                throw RelightError(code:"TRACKING_NOT_READY",message:"请等待相机追踪稳定后再保存或套用方案。")
+            }
+            let transform=frame.camera.transform
+            let rotation=simd_float3x3(columns:(
+                SIMD3(transform.columns.0.x,transform.columns.0.y,transform.columns.0.z),
+                SIMD3(transform.columns.1.x,transform.columns.1.y,transform.columns.1.z),
+                SIMD3(transform.columns.2.x,transform.columns.2.y,transform.columns.2.z)))
+            let q=simd_quatf(rotation).vector
+            return ["positionM":["x":Double(transform.columns.3.x),"y":Double(transform.columns.3.y),"z":Double(transform.columns.3.z)],
+                    "orientationQuat":[Double(q.x),Double(q.y),Double(q.z),Double(q.w)]]
+        }
+    }
     func setViewport(_ size: CGSize, orientation: UIInterfaceOrientation) async throws {
         try await perform {
             guard !self.isClosed else { throw RelightError(code: "SESSION_CLOSED", message: "This scene is closed.") }
@@ -88,11 +104,11 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
     func run(epoch: UInt64, map: ARWorldMap? = nil, light: LightState? = nil) async throws {
         try await run(epoch: epoch, map: map, lights: light.map { [$0] } ?? [])
     }
-    func run(epoch: UInt64, map: ARWorldMap? = nil, lights: [LightState], sceneDepth: Bool = false, model: DepthModelKind = .defaultModel, freePlacement: Bool = false) async throws {
+    func run(epoch: UInt64, map: ARWorldMap? = nil, lights: [LightState], sceneDepth: Bool = false, model: DepthModelKind = .defaultModel, freePlacement: Bool = false, frontFacing: Bool = false) async throws {
         try await perform {
             guard !self.isClosed else { throw RelightError(code: "SESSION_CLOSED", message: "This scene is closed.") }
             self.epoch = epoch; self.isPaused = false; self.patch = nil; self.selectedPlane = nil
-            self.calibrationLocked = false; self.usesSceneDepth = sceneDepth; self.requiresDepthVariation = model.usesAffineDisparity
+            self.calibrationLocked = false; self.usesSceneDepth = sceneDepth && !frontFacing; self.requiresDepthVariation = model.usesAffineDisparity
             self.automaticCenters.removeAll()
             self.footprintCache.removeAll()
             self.calibrationAnchorID = nil; self.lampAnchors.removeAll(); self.stableSince = nil; self.lastStatusTime = 0
@@ -100,18 +116,30 @@ final class SessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendable
             self.restoreStart = map == nil ? nil : self.minimumFrameTime
             self.expectedLampNames = map == nil ? [] : Set(lights.map(\.anchorName))
             self.restoredLampNames.removeAll(); self.restoreTimedOut = false
-            let configuration = ARWorldTrackingConfiguration()
             self.freePlacement = freePlacement
-            configuration.planeDetection = freePlacement ? [] : [.horizontal, .vertical]
-            if sceneDepth && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { configuration.frameSemantics.insert(.sceneDepth) }
-            configuration.worldAlignment = .gravity; configuration.isLightEstimationEnabled = false
-            configuration.videoHDRAllowed = false
-            if let format = ARWorldTrackingConfiguration.supportedVideoFormats
-                .filter({ $0.framesPerSecond >= 60 && $0.imageResolution.width >= 960 })
-                .min(by: { $0.imageResolution.width * $0.imageResolution.height < $1.imageResolution.width * $1.imageResolution.height }) {
-                configuration.videoFormat = format
+            let configuration: ARConfiguration
+            if frontFacing {
+                guard map == nil, ARFaceTrackingConfiguration.isSupported, ARFaceTrackingConfiguration.supportsWorldTracking else {
+                    throw RelightError(code:"FRONT_CAMERA_UNAVAILABLE",message:"这台设备不支持前置相机的空间追踪。")
+                }
+                let face=ARFaceTrackingConfiguration()
+                face.isWorldTrackingEnabled=true
+                face.isLightEstimationEnabled=false
+                configuration=face
+            } else {
+                let world=ARWorldTrackingConfiguration()
+                world.planeDetection = freePlacement ? [] : [.horizontal, .vertical]
+                if sceneDepth && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { world.frameSemantics.insert(.sceneDepth) }
+                world.worldAlignment = .gravity; world.isLightEstimationEnabled = false
+                world.videoHDRAllowed = false
+                if let format = ARWorldTrackingConfiguration.supportedVideoFormats
+                    .filter({ $0.framesPerSecond >= 60 && $0.imageResolution.width >= 960 })
+                    .min(by: { $0.imageResolution.width * $0.imageResolution.height < $1.imageResolution.width * $1.imageResolution.height }) {
+                    world.videoFormat = format
+                }
+                world.initialWorldMap = map
+                configuration=world
             }
-            configuration.initialWorldMap = map
             self.exchange.update {
                 $0.beginARSession(epoch: epoch, lights: lights, awaitingRelocalization: map != nil)
             }

@@ -4,7 +4,7 @@ import {afterEach,describe,expect,it,vi} from 'vitest';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {CloudService} from '../../../server/CloudService';
 import {createCloudServer} from '../../../server/http';
 import {AccountService,type CredentialVault} from '../../infrastructure/cloud/AccountService';
@@ -44,8 +44,8 @@ async function setup(){
       apple:{identity:async(nonce,state)=>({identityToken:selected+'|'+nonce,state})}});
     let auth=makeAuth();await auth.restoreSession();await auth.signIn({provider:'apple'});
     const services=()=>{const lease=auth.lease();return new CloudSyncService(auth.store,auth.client(),()=>lease.assertCurrent());};
-    async function project(){
-      const image=join(root,nodeId()+'.jpg');writeFileSync(image,'synthetic source bytes');
+    async function project(source:Uint8Array|string='synthetic source bytes'){
+      const image=join(root,nodeId()+'.jpg');writeFileSync(image,source);
       const {localRelativePath:_,...asset}=await auth.store.assets.importToPersistentStorage(pathToFileURL(image).href,{workspaceId:auth.store.workspace.workspaceId,kind:'image',contentType:'image/jpeg'});
       const p=await auth.store.projects.create({workspaceId:auth.store.workspace.workspaceId,name:'Portrait',sourceAsset:asset,syncMode:'cloud'});
       const revision=await auth.store.projects.commitRevision(p.projectId,null,imageSnapshotFixture());
@@ -86,6 +86,20 @@ describe('real cloud API integration; scripted Apple exchange only',()=>{
     expect(a.auth.getSnapshot().state).toBe('signedIn');
     expect((await a.auth.store.projects.get(p.projectId)).headRevisionId).toBe(revision);
     expect(await a.auth.store.syncQueue.listPending(a.auth.store.workspace.workspaceId)).toHaveLength(0);
+  });
+  it('downloads large assets in verified HTTP ranges',async()=>{
+    const h=await setup(),source=Uint8Array.from({length:300_000},(_,index)=>index%251);
+    const a=await h.device('range-user'),{asset}=await a.project(source);
+    const material=await a.auth.store.uploadMaterial(asset.assetId);
+    await a.auth.client().upload(material.metadata,material.bytes);
+    const credential=JSON.parse(a.saved.value!);
+    const response=await fetch(h.url+'/v1/assets/'+asset.assetId+'/content',{
+      headers:{Authorization:'Bearer '+credential.token,Range:'bytes=131072-262143'},
+    });
+    expect(response.status).toBe(206);
+    expect(response.headers.get('content-range')).toBe('bytes 131072-262143/300000');
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(source.slice(131072,262144));
+    expect(await a.auth.client().download(asset.assetId)).toEqual(source);
   });
   it('keeps offline edits on disk and uploads only after an explicit synchronize call',async()=>{
     let offline=false;
@@ -204,6 +218,32 @@ describe('real cloud API integration; scripted Apple exchange only',()=>{
     await sync.synchronize(store.workspace.workspaceId);
     expect((await a.auth.client().getProject(p.projectId)).document.deletedAt).toBeDefined();
     await expect(store.projects.get(p.projectId)).rejects.toMatchObject({code:'NOT_FOUND'});
+  });
+  it('deletes a cloud project despite an unsent edit and a missing local source file',async()=>{
+    const h=await setup(),a=await h.device('alice'),store=a.auth.store;
+    const {p,asset}=await a.project();
+    await a.services().synchronize(store.workspace.workspaceId);
+    await store.projects.updateMetadata(p.projectId,{name:'Unsent rename'});
+    rmSync(fileURLToPath(await store.assets.resolveLocalUri(asset.assetId)));
+    await store.projects.remove(p.projectId);
+    const pending=await store.syncQueue.listPending(store.workspace.workspaceId);
+    expect(pending.filter(op=>op.projectId===p.projectId).map(op=>op.kind)).toEqual(['delete']);
+    const result=await a.services().synchronize(store.workspace.workspaceId,true);
+    expect(result.acknowledgedOpIds).toHaveLength(1);
+    expect((await a.auth.client().getProject(p.projectId)).document.deletedAt).toBeDefined();
+  });
+  it('applies a remote project deletion on another device without downloading its assets',async()=>{
+    const h=await setup(),a=await h.device('alice'),b=await h.device('alice');
+    const {p}=await a.project();
+    await a.services().synchronize(a.auth.store.workspace.workspaceId);
+    await b.services().pull(p.projectId);
+    await a.auth.store.projects.remove(p.projectId);
+    await a.services().synchronize(a.auth.store.workspace.workspaceId);
+    await b.services().pull(p.projectId);
+    await expect(b.auth.store.projects.get(p.projectId)).rejects.toMatchObject({code:'NOT_FOUND'});
+    const fresh=await h.device('alice');
+    await fresh.services().pull(p.projectId);
+    await expect(fresh.auth.store.projects.get(p.projectId)).rejects.toMatchObject({code:'NOT_FOUND'});
   });
 });
 
@@ -356,6 +396,10 @@ it('pulls cloud library by original IDs without duplicating plans or overwriting
  expect(await other.auth.store.library.mergeCloudBackup(firstBackup.backupId,firstSnapshot,true)).toEqual({imported:0,alreadyImported:true});
  expect((await other.auth.store.photoGroups.list()).map(group=>group.id)).toEqual([first.id]);
  expect((await other.auth.store.library.snapshot()).presets[0].presetId).toBe(preset.presetId);
+ expect(await other.auth.store.library.favorites()).toEqual(['soft',first.id]);
+ // Older builds could mark a backup restored while skipping favorites on a device with local plans.
+ other.raw.prepare('DELETE FROM workspace_preferences WHERE workspace_id=?').run(other.auth.store.workspace.workspaceId);
+ expect(await other.auth.store.library.mergeCloudBackup(firstBackup.backupId,firstSnapshot,false)).toEqual({imported:0,alreadyImported:true});
  expect(await other.auth.store.library.favorites()).toEqual(['soft',first.id]);
  const second=await source.auth.store.photoGroups.save('第二套',[{...lights[0],id:'area-two'}]);
  await source.auth.store.library.setFavorites(['cool',second.id]);

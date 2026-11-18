@@ -6,12 +6,12 @@ import * as Crypto from 'expo-crypto';
 import * as Device from 'expo-device';
 import {ImageManipulator,SaveFormat} from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
-import {ProjectBridge,PhotoPlanService,type LocalStore} from '@relight/mobile';
+import {ProjectBridge,PhotoPlanService,photoLightsToSnapshot,type LocalStore} from '@relight/mobile';
 import {createApplicationServices,accountCloudServices,type AuthSessionDTO,type AccountService,type AccountProfile} from '@relight/cloud';
 import {templates,type LightingProject,type LightingTemplate,type MediaSource} from './data';
 import {pullCloudProjects} from './cloud-download';
 type AccountUser={user:{userId:string;displayName?:string};workspaceId:string};
-const localRoot=createApplicationServices(undefined,__DEV__&&Platform.OS==='ios'&&!Device.isDevice);
+const localRoot=createApplicationServices(undefined,Platform.OS==='ios'&&!Device.isDevice);
 export type AccessMode='signedOut'|'email';
 export type ConnectionState='checking'|'online'|'offline';
 export type NetworkNotice='offline'|'syncing'|'synced'|'restored'|null;
@@ -27,6 +27,8 @@ type Context={
   cloudDownloadState:CloudDownloadState;
   conflicts:{opId:string;projectId:string}[];
   refreshUploadStatus():Promise<void>;uploadNow(projectIds:string[]):Promise<{projects:number;plans:boolean;remaining:number}>;
+  /** 手动拉取云端项目，返回新下载的项目数。 */
+  refreshCloudProjects():Promise<number>;
   resolveConflict(opId:string,resolution:'local'|'remote'):Promise<void>;
   cloudAuth:AccountService|null;cloudSession:AuthSessionDTO|null;cloud:ReturnType<typeof accountCloudServices>|null;
   accountProfile:AccountProfile|null;refreshAccountProfile():Promise<void>;
@@ -35,12 +37,29 @@ type Context={
   createProject(source:MediaSource,templateId?:string):Promise<string|null>;
   importPhoto(uri:string,mimeType?:string,templateId?:string):Promise<string|null>;
   updateProject(id:string,patch:Partial<LightingProject>):Promise<void>;
-  duplicateProject(id:string):void;deleteProject(id:string):Promise<void>;deletePlan(id:string):Promise<void>;
+  duplicateProject(id:string):void;deleteProject(id:string):Promise<void>;deletePlan(id:string):Promise<void>;makeProjectLocal(id:string):Promise<void>;
   toggleFavorite(id:string):boolean;applyTemplate(id:string,templateId:string):Promise<void>;savePlan(id:string,name:string):Promise<void>;
   signOut():Promise<void>;
 };
 const StudioContext=createContext<Context|null>(null);
 const showError=(error:unknown)=>Alert.alert('操作未完成',error instanceof Error?error.message:'请重试。');
+/** 把内置模板的文字描述变成真实灯光参数；没有参数时返回 null。 */
+function templateSnapshot(templateId:string){
+  const template=templates.find(item=>item.id===templateId);
+  if(!template?.lights?.length)return null;
+  const lights=template.lights.map((light,index)=>({
+    id:`template-${template.id}-${index}`,
+    u:light.u,v:light.v,zPreview:light.depth,intensity:light.intensity,
+    rgb:(light.rgb??[1,1,1]) as [number,number,number],
+    kind:light.kind,enabled:true,
+    ...(light.areaWidth===undefined?{}:{areaWidth:light.areaWidth}),
+    ...(light.areaHeight===undefined?{}:{areaHeight:light.areaHeight}),
+    ...(light.softness===undefined?{}:{softness:light.softness}),
+    ...(light.coneAngleDeg===undefined?{}:{coneAngleDeg:light.coneAngleDeg}),
+    ...(light.colorTemperatureK===undefined?{}:{colorTemperatureK:light.colorTemperatureK}),
+  }));
+  return {...photoLightsToSnapshot(lights),ambientExposure:template.ambientExposure??0.5};
+}
 const uploadScopeKey=(scope:LocalStore)=>scope.workspace.workspaceId+'.'+encodeURIComponent(process.env.EXPO_PUBLIC_API_URL?.trim()??'');
 const uploadHashKey=(scope:LocalStore)=>'relight.manual-upload.library.'+uploadScopeKey(scope);
 const uploadedAtKey=(scope:LocalStore)=>'relight.manual-upload.at.'+uploadScopeKey(scope);
@@ -197,12 +216,15 @@ export function StudioProvider({children}:{children:React.ReactNode}){
           const savedFavorites=await scope.library.favorites();
           const spatialPlans:LightingTemplate[]=await Promise.all(page.presets.map(async p=>{
             const revision=await scope.presets.getRevision(p.headPresetRevisionId);
-            return {id:p.presetId,name:p.name,category:'个人',tags:['空间模板'],summary:'已保存的空间模板',guide:'应用需要场景参考和转换算法',lightCount:0,style:'soft',isPersonal:true,updatedAt:revision.createdAt};
+            const portable=revision.schemaVersion===2;
+            return {id:p.presetId,name:p.name,category:portable?'实时布光':'个人',tags:[portable?'实时灯光方案':'空间模板'],summary:portable?'在新的相机画面复用灯位和参数':'已保存的空间模板',guide:portable?'以当前相机位置还原灯位，可在新场景继续调整':'应用需要场景参考和转换算法',lightCount:revision.lightIntents.length,style:'soft',isPersonal:true,updatedAt:revision.createdAt};
           }));
           const photoPlans:LightingTemplate[]=groups.map(g=>({id:g.id,name:g.name,category:'图片布局',tags:['个人图片灯光组'],summary:'按图片相对坐标复用灯位和参数',guide:'选择图片后可继续调整；当前不生成重打光成片',lightCount:g.lights.length,style:'soft',isPersonal:true,updatedAt:g.createdAt}));
           const recentPlans=[...spatialPlans,...photoPlans].sort((a,b)=>(b.updatedAt??'').localeCompare(a.updatedAt??''));
           if(!active||request!==sequence)return;
-          setProjects(items);setPersonalTemplates(recentPlans);
+          const visible=await Promise.all(items.map(async item=>item.source!=='camera'||!!(await scope.projects.get(item.id)).headRevisionId));
+          if(!active||request!==sequence)return;
+          setProjects(items.filter((_,index)=>visible[index]));setPersonalTemplates(recentPlans);
           setFavorites(savedFavorites);setDataError(null);
         }catch(e){if(active)setDataError(e instanceof Error?e.message:'资料库读取失败。');}
         finally{if(active)setReady(true);}
@@ -233,15 +255,25 @@ export function StudioProvider({children}:{children:React.ReactNode}){
       if(AppState.currentState==='background'){schedule(60000);return;}
       if(syncBusyRef.current){schedule(3000);return;}
       syncBusyRef.current=true;setSyncBusy(true);setCloudDownloadState('loading');
-      try{
-        await pullCloudProjects(scope,services,()=>{
-          if(!active||current.current!==scope||cloudAuth.getSnapshot().state!=='signedIn')throw new Error('账号已切换。');
-        });
+      const assertCurrent=()=>{
+        if(!active||current.current!==scope||cloudAuth.getSnapshot().state!=='signedIn')throw new Error('账号已切换。');
+      };
+      const restoreLibrary=async()=>{
         await libraryWrites.current;
         await planDeletionWrites.current;
+        assertCurrent();
+        // Finish durable deletions before reading a cloud snapshot. Otherwise an old
+        // backup can bring a plan back while the delete request is still pending.
+        const pendingRaw=await AsyncStorage.getItem(planDeletionKey(scope));
+        const pendingIds:string[]=pendingRaw?JSON.parse(pendingRaw):[];
+        for(const id of pendingIds){
+          assertCurrent();
+          await services.client.deleteLibraryItem(id);
+          await updatePlanDeletionQueue(scope,items=>items.filter(item=>item!==id));
+        }
         const backups=await services.client.listLibrary();
         if(backups.length){
-          if(!active||current.current!==scope||cloudAuth.getSnapshot().state!=='signedIn')throw new Error('账号已切换。');
+          assertCurrent();
           const backup=await services.client.readLibrary(backups[0].backupId);
           const raw=await AsyncStorage.getItem(planDeletionKey(scope));
           const deleting=new Set<string>(raw?JSON.parse(raw):[]);
@@ -254,16 +286,41 @@ export function StudioProvider({children}:{children:React.ReactNode}){
           const uploadedHash=await AsyncStorage.getItem(uploadHashKey(scope));
           const empty=!before.photoGroups.length&&!before.presets.length&&!before.favorites.length;
           const clean=uploadedHash===beforeHash||(uploadedHash===null&&empty);
-          if(!active||current.current!==scope||cloudAuth.getSnapshot().state!=='signedIn')throw new Error('账号已切换。');
+          assertCurrent();
           await scope.library.mergeCloudBackup(backups[0].backupId,safeBackup,clean);
           if(clean){
             const afterHash=await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256,JSON.stringify(await scope.library.snapshot()));
             if(active&&current.current===scope)await AsyncStorage.setItem(uploadHashKey(scope),afterHash);
           }
         }
-        if(active&&current.current===scope)setCloudDownloadState('idle');
-      }catch{
-        if(active&&current.current===scope)setCloudDownloadState('error');
+      };
+      // 方案、收藏和照片灯光组保存成整库快照；必须在本机恢复完成后再上传，
+      // 否则新设备会用空资料库覆盖云端备份。项目走逐条同步，不在这里处理。
+      const uploadLibrary=async()=>{
+        await libraryWrites.current;
+        assertCurrent();
+        const snapshot=await scope.library.snapshot();
+        if(!snapshot.presets.length&&!snapshot.photoGroups.length&&!snapshot.favorites.length)return;
+        const hash=await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256,JSON.stringify(snapshot));
+        if(await AsyncStorage.getItem(uploadHashKey(scope))===hash)return;
+        await services.client.backupLibrary(snapshot);
+        assertCurrent();
+        const afterHash=await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256,JSON.stringify(await scope.library.snapshot()));
+        if(afterHash===hash)await AsyncStorage.setItem(uploadHashKey(scope),hash);
+      };
+      try{
+        const results=await Promise.allSettled([
+          restoreLibrary(),
+          pullCloudProjects(scope,services,assertCurrent),
+        ]);
+        let failed=results.some(result=>result.status==='rejected');
+        if(!failed){
+          try{await uploadLibrary();}
+          catch{failed=true;}
+        }
+        if(active&&current.current===scope){
+          setCloudDownloadState(failed?'error':'idle');
+        }
       }finally{
         syncBusyRef.current=false;setSyncBusy(false);
         if(active){void refreshUploadStatus(scope).catch(()=>{});schedule(60000);}
@@ -275,6 +332,11 @@ export function StudioProvider({children}:{children:React.ReactNode}){
     });
     return()=>{active=false;if(timer)clearTimeout(timer);subscription.remove();};
   },[cloud,localStore,cloudAuth,connectionState,refreshUploadStatus]);
+  const supportedProjects=async(b:ProjectBridge)=>{
+    const items=await b.list();
+    const visible=await Promise.all(items.map(async item=>item.source!=='camera'||!!(await b.store.projects.get(item.id)).headRevisionId));
+    return items.filter((_,index)=>visible[index]);
+  };
   useEffect(()=>{
     if(!cloud||!localStore||connectionState!=='online')return;
     const scope=localStore,services=cloud;
@@ -282,11 +344,20 @@ export function StudioProvider({children}:{children:React.ReactNode}){
     const flush=async()=>{
       if(!active||current.current!==scope||syncBusyRef.current)return;
       const pending=await scope.syncQueue.listPending(scope.workspace.workspaceId);
-      const deletions=new Set(pending.filter(op=>op.kind==='delete').map(op=>op.projectId));
-      if(!deletions.size)return;
+      const targets=new Set(pending.filter(op=>op.kind==='delete').map(op=>op.projectId));
+      // 已经上传过云端的项目：本地改动自动补传，不需要用户手动点上传。
+      for(const op of pending){
+        if(op.kind!=='upsert')continue;
+        const project=await scope.projects.get(op.projectId).catch(()=>null);
+        if(project?.syncMode==='cloud')targets.add(op.projectId);
+      }
+      if(!targets.size)return;
       syncBusyRef.current=true;setSyncBusy(true);
-      try{await services.sync.synchronize(scope.workspace.workspaceId,true,deletions);}
-      catch{/* Keep the durable deletion queue for the next online attempt. */}
+      try{
+        await services.sync.synchronize(scope.workspace.workspaceId,true,targets);
+        if(current.current===scope&&active)setProjects(await supportedProjects(new ProjectBridge(scope)));
+      }
+      catch{/* Keep the durable queue for the next online attempt. */}
       finally{syncBusyRef.current=false;setSyncBusy(false);void refreshUploadStatus(scope).catch(()=>{});}
     };
     void flush();
@@ -335,13 +406,29 @@ export function StudioProvider({children}:{children:React.ReactNode}){
   },[cloud,localStore,connectionState,refreshUploadStatus]);
   const allTemplates=useMemo(()=>[...templates,...personalTemplates],[personalTemplates]);
   const bridge=()=>{if(!current.current)throw new Error('本机资料库尚未就绪。');return new ProjectBridge(current.current);};
-  const supportedProjects=async(b:ProjectBridge)=>b.list();
+  const refreshCloudProjects=async():Promise<number>=>{
+    const scope=current.current,services=cloud;
+    if(!scope||!services)throw new Error('请先登录云端账号。');
+    if(connectionRef.current!=='online')throw new Error('当前无网络，无法刷新云端项目。');
+    if(syncBusyRef.current)throw new Error('正在同步，请稍候。');
+    syncBusyRef.current=true;setSyncBusy(true);
+    try{
+      const downloaded=await pullCloudProjects(scope,services,()=>undefined);
+      setProjects(await supportedProjects(new ProjectBridge(scope)));
+      return downloaded;
+    }finally{syncBusyRef.current=false;setSyncBusy(false);void refreshUploadStatus(scope).catch(()=>{});}
+  };
   const createProject=async(source:MediaSource,templateId?:string):Promise<string|null>=>{
     if(source!=='camera')return null;
     try{
       const b=bridge();
       const id=await b.createCamera();
-      if(templateId)try{await new PhotoPlanService(b.store).apply(id,templateId);}catch(error){await b.store.projects.remove(id);throw error;}
+      if(templateId&&!templates.some(item=>item.id===templateId)){
+        const plan=await b.store.presets.get(templateId).catch(()=>null);
+        if(!plan){await b.store.projects.remove(id);throw new Error('实时方案不存在，请重新选择。');}
+        const revision=await b.store.presets.getRevision(plan.headPresetRevisionId);
+        if(revision.schemaVersion!==2){await b.store.projects.remove(id);throw new Error('请选择实时灯光方案。');}
+      }
       if(current.current!==b.store)return null;
       setProjects(await supportedProjects(b));
       return id;
@@ -353,9 +440,12 @@ export function StudioProvider({children}:{children:React.ReactNode}){
       const file=new File(uri);
       if(!file.exists)throw new Error('所选图片暂时无法读取，请确认照片已下载到本机后重试。');
       if(file.size>64*1024*1024)throw new Error('图片超过 64 MB，请选择较小的图片。');
-      if(templateId&&!(await b.store.photoGroups.list()).some(g=>g.id===templateId))throw new Error('该模板尚未提供可直接复用的图片参数，请选择个人图片灯光组。');
+      const builtin=templateId?templateSnapshot(templateId):null;
+      if(templateId&&!builtin&&!(await b.store.photoGroups.list()).some(g=>g.id===templateId))throw new Error('该模板尚未提供可直接复用的图片参数，请选择个人图片灯光组。');
       const id=await b.importImage(uri,mimeType||file.type||'image/jpeg');
-      if(templateId)try{await new PhotoPlanService(b.store).apply(id,templateId);}catch(error){await b.store.projects.remove(id);throw error;}
+      if(builtin)try{await b.store.projects.commitRevision(id,null,builtin);}
+      catch(error){await b.store.projects.remove(id);throw error;}
+      else if(templateId)try{await new PhotoPlanService(b.store).apply(id,templateId);}catch(error){await b.store.projects.remove(id);throw error;}
       if(current.current!==b.store)return null;
       setProjects(await supportedProjects(b));
       return id;
@@ -392,6 +482,17 @@ export function StudioProvider({children}:{children:React.ReactNode}){
   const updateProject=async(id:string,patch:Partial<LightingProject>)=>{
     try{if(typeof patch.name!=='string'||Object.keys(patch).some(k=>k!=='name'))throw new Error('灯光需要由原生编辑器捕获并保存，不能直接修改项目摘要。');
       await bridge().rename(id,patch.name);}catch(e){showError(e);}
+  };
+  const makeProjectLocal=async(id:string)=>{
+    const scope=current.current; if(!scope)return;
+    try{
+      await scope.projects.detachFromCloud(id);
+      if(cloud&&connectionRef.current!=='offline'){
+        try{await cloud.sync.synchronize(scope.workspace.workspaceId,true,new Set([id]));}catch{/* 删除操作留在队列里，下次联网继续 */}
+      }
+      if(current.current===scope)setProjects(await supportedProjects(new ProjectBridge(scope)));
+      void refreshUploadStatus(scope).catch(()=>{});
+    }catch(e){showError(e);}
   };
   const deleteProject=async(id:string)=>{
     try{
@@ -484,13 +585,22 @@ export function StudioProvider({children}:{children:React.ReactNode}){
   const scopeMatches=localStore ? (appleUser ? localStore.workspace.workspaceId===appleUser.workspaceId : !localStore.workspace.accountUserId) : !!dataError;
   const value:Context={ready:ready&&scopeMatches,authReady,appleUser,appleError,cloudProvider,accessMode,
     connectionState,networkNotice,isOnline:connectionState!=='offline',requireOnline,
-    pendingProjectCount,pendingLibrary,lastUploadAt,syncBusy,
+    pendingProjectCount,pendingLibrary,lastUploadAt,syncBusy,refreshCloudProjects,
     cloudDownloadState:connectionState==='online'&&accessMode==='email'?cloudDownloadState:'idle',conflicts,
     refreshUploadStatus:async()=>refreshUploadStatus(),uploadNow,resolveConflict,
     projects,favorites,personalTemplates,
     allTemplates,localStore,dataError,cloudAuth,cloudSession,cloud,accountProfile,refreshAccountProfile,getProject:id=>projects.find(p=>p.id===id),getTemplate:id=>allTemplates.find(p=>p.id===id),
-    choosePhoto,createProject,importPhoto,updateProject,deleteProject,deletePlan,duplicateProject:id=>{void bridge().duplicate(id).catch(showError);},
-    applyTemplate:async(id,templateId)=>{await new PhotoPlanService(bridge().store).apply(id,templateId);},
+    choosePhoto,createProject,importPhoto,updateProject,deleteProject,deletePlan,makeProjectLocal,duplicateProject:id=>{void bridge().duplicate(id).catch(showError);},
+    applyTemplate:async(id,templateId)=>{
+      const b=bridge(),builtin=templateSnapshot(templateId);
+      if(builtin){
+        const project=await b.store.projects.get(id);
+        await b.store.projects.commitRevision(id,project.headRevisionId??null,builtin);
+        if(current.current===b.store)setProjects(await supportedProjects(b));
+        return;
+      }
+      await new PhotoPlanService(b.store).apply(id,templateId);
+    },
     savePlan:async(id,name)=>{await new PhotoPlanService(bridge().store).save(id,name);},toggleFavorite:id=>{
       if(connectionRef.current==='offline')return false;
       const scope=current.current;if(!scope)return false;

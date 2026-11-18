@@ -610,6 +610,38 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     if(!this.matches(context))throw new Error('相机场景已变化，请重新拍照。');
     return capture(context);
   };
+  readonly getLiveCameraPose = async () => {
+    if(!this.engine.getLiveCameraPose)throw new Error('此构建暂不支持实时方案。');
+    await this.flushDrafts();
+    return this.engine.getLiveCameraPose(this.context());
+  };
+  readonly switchCamera = async (front:boolean):Promise<void> => {
+    if(!this.engine.switchCamera)throw new Error('请更新应用以使用摄像头翻转。');
+    if(this.snapshot.busy||this.snapshot.restorationPending)throw new Error('请等待相机就绪。');
+    await this.flushDrafts();
+    const context=this.context();
+    const sequence=Math.max(this.snapshot.draftSeq,this.snapshot.session?.appliedDraftSeq??0)+1;
+    this.patch({busy:true,error:null,placement:undefined,interactionMode:'none'});
+    try{
+      const next=await this.engine.switchCamera(context,front,sequence);
+      if(!this.matches(context))throw new Error('相机场景已变化，请重试。');
+      this.receive(next);
+      this.patch({drafts:[],draftSeq:sequence,selectedLightId:undefined,placement:undefined,interactionMode:'light',renderMode:'relight',dirty:false,notice:front?'已切换到前置相机。':'已切换到后置相机。'});
+    }catch(error){this.patch({error:errorMessage(error)});throw error;}
+    finally{if(this.matches(context))this.patch({busy:false});}
+  };
+  readonly applyPortablePlan = async (lights:readonly LightDraft[],ambientExposure:number):Promise<void> => {
+    if(!this.engine.applyPortablePlan)throw new Error('此构建暂不支持实时方案。');
+    if(this.snapshot.busy||this.snapshot.restorationPending)throw new Error('请等待相机就绪。');
+    const context=this.context();
+    await this.flushDrafts();
+    if(!this.matches(context))throw new Error('相机场景已变化，请重试。');
+    const sequence=Math.max(this.snapshot.draftSeq,this.snapshot.session?.appliedDraftSeq??0)+1;
+    const result=await this.engine.applyPortablePlan(context,sequence,lights,ambientExposure);
+    if(!this.matches(context)||result.status!=='applied')throw new Error('方案没有应用到当前场景，请重试。');
+    this.receive(result.state);
+    this.patch({ambientExposure,notice:'方案已套用，可继续调整灯位。'});
+  };
 
   readonly startRelitVideo = async (): Promise<void> => {
     const start=this.engine.startRelitVideo;

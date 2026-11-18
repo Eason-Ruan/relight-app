@@ -142,6 +142,21 @@ export const spatialRelight: SpatialRelightAdapter = {
     if(!method)throw new Error('请重新安装包含实时拍照功能的 iOS 构建。');
     return method(ctx);
   },
+  getLiveCameraPose: async ctx => {
+    const method=moduleOrThrow().getLiveCameraPose;
+    if(!method)throw new Error('请重新安装包含实时方案功能的 iOS 构建。');
+    return method(ctx);
+  },
+  switchCamera: async (ctx,front,seq) => {
+    const method=moduleOrThrow().switchCamera;
+    if(!method)throw new Error('请重新安装包含摄像头翻转功能的 iOS 构建。');
+    return method(ctx,front,seq);
+  },
+  applyPortablePlan: async (ctx,seq,lights,ambientExposure) => {
+    const method=moduleOrThrow().applyPortablePlan;
+    if(!method)throw new Error('请重新安装包含实时方案功能的 iOS 构建。');
+    return method(ctx,seq,lights,ambientExposure);
+  },
   startRelitVideo: async ctx => {
     const method=moduleOrThrow().startRelitVideo;
     if(!method)throw new Error('请重新安装包含实时录像功能的 iOS 构建。');

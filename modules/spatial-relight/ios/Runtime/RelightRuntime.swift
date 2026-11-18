@@ -50,6 +50,7 @@ final class RelightRuntime {
     private var previewAmbientExposure: Double = 0.5
     private var deviceDefault: Bool
     private var usesSceneDepth: Bool
+    private var frontFacing = false
     private var modelGeneration: UInt64 = 0
     private var modelState = "loading"
     private var modelMessage: String?
@@ -249,7 +250,7 @@ final class RelightRuntime {
         let lights = publishedLights.map { $0.snapshot(lightId: $0.lightId).dictionary }
         let renderState = exchange.read()
         var value: [String: Any] = ["sessionId": sessionId, "sceneEpoch": versions.sceneEpoch,
-            "mode": sceneMode, "eventSeq": versions.eventSeq, "stateRevision": versions.stateRevision, "appliedDraftSeq": versions.appliedDraftSeq,
+            "mode": sceneMode, "cameraFacing": frontFacing ? "front" : "back", "eventSeq": versions.eventSeq, "stateRevision": versions.stateRevision, "appliedDraftSeq": versions.appliedDraftSeq,
             "lifecycle": lifecycle, "previewReady": previewReady, "viewportRevision": viewportRevision,
             "depthModel": depthModel.rawValue, "depthSource": usesSceneDepth ? "sceneDepth" : depthModel.rawValue,
             "depthSelection": deviceDefault ? "deviceDefault" : "forcedModel", "supportsSceneDepth": Self.supportsSceneDepth,
@@ -818,6 +819,72 @@ final class RelightRuntime {
         let photo=try await reconstruction.capturePhoto()
         do { try ensureEpoch(epoch) } catch { try? FileManager.default.removeItem(at:photo.url);throw error }
         return ["uri":photo.url.absoluteString,"effectApplied":photo.effectApplied]
+    }
+    func getLiveCameraPose(_ context:[String:Any]) async throws -> [String:Any] {
+        _ = try validate(context);try requireRunning()
+        guard sceneMode == "ar" else {throw RelightError(code:"LIVE_PLAN_UNAVAILABLE",message:"只有实时相机能保存空间方案。")}
+        return try await coordinator.cameraPose(epoch:versions.processingEpoch)
+    }
+    func switchCamera(_ context:[String:Any],front:Bool,draftSeq:UInt64) async throws -> [String:Any] {
+        let command=try validate(context);try requireRunning()
+        guard isProductAR else {throw RelightError(code:"CAMERA_SWITCH_UNAVAILABLE",message:"只有实时布光工作台支持翻转摄像头。")}
+        guard !front || (ARFaceTrackingConfiguration.isSupported && ARFaceTrackingConfiguration.supportsWorldTracking) else {
+            throw RelightError(code:"FRONT_CAMERA_UNAVAILABLE",message:"这台设备不支持前置相机的空间追踪。")
+        }
+        if front == frontFacing {return currentState()}
+        guard versions.requestDraft(draftSeq) else {throw RelightError(code:"STALE_OPERATION",message:"灯光设置已变化，请重试。")}
+        await acquireMutation();defer{releaseMutation()}
+        try versions.validate(command);try requireRunning()
+        let previousLights=publishedLights, previousFacing=frontFacing, previousDepth=usesSceneDepth
+        versions.invalidate();let epoch=versions.processingEpoch
+        metricIntervals.removeAll();lastMetricTime=0;metricMinimumTimestamp=ProcessInfo.processInfo.systemUptime
+        geometryStatus="stale";geometryMessage=nil;status=SessionStatus(epoch:epoch)
+        if let r=reconstruction {await r.change(pipeline:r.pipeline,model:depthModel,timing:r.timing,epoch:epoch,running:false)}
+        do {
+            try await coordinator.run(epoch:epoch,lights:[],sceneDepth:false,model:depthModel,freePlacement:true,frontFacing:front)
+            try ensureEpoch(epoch)
+            frontFacing=front;usesSceneDepth=false;publishedLights=[]
+            versions.applyDraft(draftSeq)
+            if let r=reconstruction {await r.change(pipeline:r.pipeline,model:depthModel,timing:r.timing,epoch:epoch,running:true)}
+            renderer.resume()
+            event(source:"command",requestId:command.requestId,documentChanged:true)
+            return currentState()
+        }catch {
+            try? await coordinator.run(epoch:epoch,lights:previousLights,sceneDepth:previousDepth,model:depthModel,freePlacement:true,frontFacing:previousFacing)
+            if let r=reconstruction {await r.change(pipeline:r.pipeline,model:depthModel,timing:r.timing,epoch:epoch,running:true)}
+            renderer.resume()
+            throw error
+        }
+    }
+    func applyPortablePlan(_ context:[String:Any],draftSeq:UInt64,lights:[[String:Any]],ambientExposure:Double) async throws -> [String:Any] {
+        let command=try validate(context)
+        let ambient=try SceneAppearance.ambient(ambientExposure)
+        guard sceneMode == "ar" else {throw RelightError(code:"LIVE_PLAN_UNAVAILABLE",message:"这个方案只能用于实时相机。")}
+        try LightDraft.validateBridgeFields(lights)
+        let drafts=try JSONDecoder().decode([LightDraft].self,from:JSONSerialization.data(withJSONObject:lights))
+        try LightDraft.validateCollection(drafts,space:"arWorld")
+        guard versions.requestDraft(draftSeq) else {return ["status":"superseded","state":currentState()]}
+        await acquireMutation();defer{releaseMutation()}
+        try versions.validate(command);try requireRunning()
+        guard draftSeq == versions.latestDraftSeq else {return ["status":"superseded","state":currentState()]}
+        var next:[LightState]=[]
+        for draft in drafts {
+            guard let position=draft.pose.positionM else {throw RelightError(code:"INVALID_LIGHTS",message:"方案缺少空间灯位。")}
+            var light=LightState(basePosition:SIMD3(position.x,position.y,position.z))
+            light.lightId=draft.lightId;light.height=0;light.space=draft.space
+            light.kind=draft.kind;light.enabled=draft.enabled;light.orientationQuat=draft.pose.orientationQuat
+            light.areaWidth=draft.areaWidth;light.areaHeight=draft.areaHeight;light.softness=draft.softness;light.coneAngleDeg=draft.coneAngleDeg
+            light.colorMode=draft.colorMode;light.colorTemperatureK=draft.colorTemperatureK
+            let rgb=draft.linearRGB;light.color=SIMD3(rgb[0],rgb[1],rgb[2]);light.intensity=draft.intensityScale
+            next.append(light)
+        }
+        let epoch=versions.processingEpoch
+        try await coordinator.applyLights(next,epoch:epoch,ambientExposure:ambient.map(Float.init));try ensureEpoch(epoch)
+        publishedLights=exchange.read().lights
+        if let ambient{committedAmbientExposure=ambient;previewAmbientExposure=ambient}
+        versions.applyDraft(draftSeq)
+        event("onLightChanged",source:"command",requestId:command.requestId,documentChanged:true)
+        return ["status":"applied","state":currentState()]
     }
     func startRelitVideo(_ context:[String:Any]) throws -> [String:Any] {
         _ = try validate(context);try requireRunning()

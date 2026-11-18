@@ -210,6 +210,11 @@ export function createMockBusinessServices(options: MockBusinessOptions): MockBu
         if (!map) throw new BusinessError('NOT_FOUND', 'Map not found.');
         project(map.projectId); return copy(map);
       },
+      async detachFromCloud(projectId) {
+        const p = project(projectId);
+        if (p.syncMode === 'localOnly') return copy(p);
+        return unavailable('cloud project/outbox');
+      },
       async updateMetadata(projectId, patch) {
         const p = project(projectId);
         requireInput(Object.keys(patch).every(k => k === 'name' || k === 'syncMode'), 'patch');

@@ -302,7 +302,6 @@ export default function AccountSecurityScreen() {
         <SectionHeader title={t('security.methods')} />
         <View style={styles.card}>
           <StaticRow icon="key-outline" title={t('security.methodsValueEmail')} detail={t('security.current')} />
-          <StaticRow icon="logo-google" title="Google" detail={t('security.methodsUnbound', { name: 'Google' })} />
         </View>
         <Text style={styles.footnote}>{t('security.devicesHint')}</Text>
 

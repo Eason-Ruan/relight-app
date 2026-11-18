@@ -1,11 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import React from 'react';
-import { Animated, Pressable, ScrollView, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import { Animated, Image, Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { LightingProject, LightingTemplate, relativeDate, sourceNames } from './data';
+import { LightingProject, LightingTemplate, sourceNames } from './data';
+import { formatDateTime } from './format';
 import { useLocale } from './i18n';
+import { usePageReveal } from './motion';
 import { useStudio } from './store';
 import { colors, scenePalettes } from './theme';
 
@@ -13,10 +15,12 @@ type IconName = React.ComponentProps<typeof Ionicons>['name'];
 
 export function Page({ children, tab = false }: { children: React.ReactNode; tab?: boolean }) {
   const insets = useSafeAreaInsets();
+  const { reveal, style } = usePageReveal();
+  useFocusEffect(React.useCallback(() => { reveal(); }, [reveal]));
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: colors.paper }} contentContainerStyle={{ paddingHorizontal: 20, paddingTop: tab ? insets.top + 16 : 20, paddingBottom: (tab ? 90 : 32) + insets.bottom }} keyboardShouldPersistTaps="handled">
+    <Animated.ScrollView style={[{ flex: 1, backgroundColor: colors.paper }, style]} contentContainerStyle={{ paddingHorizontal: 20, paddingTop: tab ? insets.top + 16 : 20, paddingBottom: (tab ? 90 : 32) + insets.bottom }} keyboardShouldPersistTaps="handled">
       {children}
-    </ScrollView>
+    </Animated.ScrollView>
   );
 }
 
@@ -46,11 +50,22 @@ export function SceneArtwork({ styleId = 'soft', height = 150, radius = 18, chil
 }
 
 export function ProjectCard({ project, onOpen, onMenu }: { project: LightingProject; onOpen: () => void; onMenu?: () => void }) {
-  const { t } = useLocale();
-  return <Pressable onPress={onOpen} style={({ pressed }) => [styles.projectCard, pressed && { opacity: 0.78 }]} accessibilityRole="button" accessibilityLabel={`继续编辑 ${project.name}`}>
-    <View style={{ width: 65 }}><SceneArtwork styleId={project.style} height={65} radius={11} /></View>
-    <View style={{ flex: 1, gap: 5 }}><Text numberOfLines={1} style={styles.projectName}>{project.name}</Text><Text style={styles.meta}>{t(sourceNames[project.source])} · {t(relativeDate(project.updatedAt))}</Text></View>
-    {onMenu ? <Pressable onPress={onMenu} hitSlop={12} accessibilityRole="button" accessibilityLabel={`${project.name} 的更多操作`}><Ionicons name="ellipsis-horizontal" size={20} color={colors.muted} /></Pressable> : <View style={styles.statusPill}><Text style={styles.statusText}>{project.status === 'draft' ? t('草稿') : t('已预览')}</Text></View>}
+  const { t, locale } = useLocale();
+  return <Pressable onPress={onOpen} style={({ pressed }) => [styles.projectCard, pressed && { opacity: 0.78 }]} accessibilityRole="button" accessibilityLabel={project.name}>
+    {project.previewUri
+      ? <Image source={{ uri: project.previewUri }} style={{ width: 65, height: 65, borderRadius: 11, backgroundColor: '#E7E9E2' }} resizeMode="cover" />
+      : <View style={{ width: 65 }}><SceneArtwork styleId={project.style} height={65} radius={11} /></View>}
+    <View style={{ flex: 1, gap: 5 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <Text numberOfLines={1} style={[styles.projectName, { flexShrink: 1 }]}>{project.name}</Text>
+        <View
+          accessibilityLabel={project.syncState === 'conflict' ? t('同步冲突') : project.syncState === 'synced' ? t('已同步') : t('待同步')}
+          style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: project.syncState === 'synced' ? '#62A477' : project.syncState === 'conflict' ? colors.danger : '#E0A03C' }}
+        />
+      </View>
+      <Text style={styles.meta}>{t(sourceNames[project.source])} · {formatDateTime(project.updatedAt, locale)}</Text>
+    </View>
+    {onMenu ? <Pressable onPress={onMenu} hitSlop={12} accessibilityRole="button" accessibilityLabel={`${project.name} 的更多操作`}><Ionicons name="ellipsis-horizontal" size={20} color={colors.muted} /></Pressable> : <View style={styles.statusPill}><Text style={styles.statusText}>{t('项目')}</Text></View>}
   </Pressable>;
 }
 
@@ -86,7 +101,7 @@ export function FavoriteButton({ templateId, size = 20, card = false, style }: {
 }
 
 export function TemplateCard({ template, compact = false }: { template: LightingTemplate; compact?: boolean }) {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   return <View style={[styles.templateCard, compact && { width: 164 }]}>
     <Pressable accessibilityRole="button" onPress={() => router.push({ pathname: '/template/[id]', params: { id: template.id } })}>
       <SceneArtwork styleId={template.style} height={compact ? 116 : 142} radius={13} />
@@ -95,6 +110,7 @@ export function TemplateCard({ template, compact = false }: { template: Lighting
     <Pressable onPress={() => router.push({ pathname: '/template/[id]', params: { id: template.id } })} style={{ paddingTop: 9 }}>
       <Text style={styles.templateName} numberOfLines={1}>{t(template.name)}</Text>
       <Text style={styles.meta}>{t(template.category)} · {t('{n} 盏光源', { n: template.lightCount })}</Text>
+      {template.isPersonal && template.updatedAt ? <Text style={styles.meta} numberOfLines={1}>{formatDateTime(template.updatedAt, locale)}</Text> : null}
     </Pressable>
   </View>;
 }

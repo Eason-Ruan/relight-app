@@ -13,6 +13,7 @@
 pnpm install --frozen-lockfile
 pnpm app:install
 npm --prefix LightStudioRN run models:fetch
+# 复制 LightStudioRN/.env.example 为 LightStudioRN/.env.local
 pnpm start
 # 另一终端，从同一个仓库根目录构建产品应用：
 pnpm ios
@@ -44,14 +45,13 @@ BUNDLE_GEMFILE=../../Gemfile rbenv exec bundle exec pod install
 
 从首页点「开始布光」，再选「或从实时相机输入」或「选择照片」。AR 在追踪就绪后点击预览放灯。原位恢复需返回保存时的环境。照片可以在零灯时调整环境亮度，再逐盏添加光源。
 
-登录、个人资料和云端项目需要运行中的后端 API。在 `.env.local` 配置：
+登录、个人资料和云端项目需要运行中的后端 API。将 `.env.example` 复制为 `.env.local`；示例已指向当前团队服务器，服务器迁移后更新此值：
 
 ```dotenv
 EXPO_PUBLIC_API_URL=https://8.138.39.187
 ```
 
-不把邮箱体验登录或 Google 资料授权当作已验证的应用账号。
-Google iOS Client ID 可参照 `.env.example` 配置；原生依赖或签名配置变更后需重建开发版。
+邮箱验证码、密码登录、云端数据和个人资料都依赖该 API 以及后端的邮件发送配置。`pnpm app:install` 使用本目录的 `package-lock.json`；安装或签名配置变更后需重建开发版。模型权重不提交到 Git，`models:fetch` 会下载并校验产品 iOS 构建需要的公开 DA V2 Small 模型。首次在真机运行仍需在 Xcode 选择自己的签名团队，照片布光与实时相机须在 iPhone 上验收。
 
 ## 检查
 

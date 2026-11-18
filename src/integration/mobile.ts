@@ -2,6 +2,7 @@
 export {localServices} from '../infrastructure/expo/localServices';
 export type {LocalStore} from '../infrastructure/storage/LocalStore';
 export {ProjectBridge} from './ProjectBridge';
+export {LivePlanService,instantiateLivePlan} from './LivePlanService';
 export {EditorView} from '../features/editor/EditorView';
 export {EditorViewModel} from '../features/editor/EditorViewModel';
 export {ProjectEditorSession} from '../infrastructure/native/ProjectEditorSession';

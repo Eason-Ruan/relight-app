@@ -45,6 +45,10 @@ function harness() {
     placeOrMoveLight: vi.fn(async () => current),
     captureSnapshot: vi.fn(async (_context, seq, revision) => ({ ...archived, ambientExposure: current.ambientExposure, appliedDraftSeq: seq, stateRevision: revision })),
     captureRelitPhoto: vi.fn(async () => ({uri:'file:///photo.jpg',effectApplied:true})),
+    switchCamera: vi.fn(async (_context,front,seq) => {
+      current=state({...current,cameraFacing:front?'front':'back',lights:[],appliedDraftSeq:seq,tracking:'initializing',eventSeq:current.eventSeq+1,stateRevision:current.stateRevision+1});
+      return current;
+    }),
     startRelitVideo: vi.fn(async () => ({recording:true})),
     stopRelitVideo: vi.fn(async () => ({uri:'file:///video.mp4'})),
     suspendScene: vi.fn(async () => { current = state({ ...current, lifecycle: 'suspended', eventSeq: current.eventSeq + 1, stateRevision: current.stateRevision + 1 }); return current; }),
@@ -158,6 +162,14 @@ describe('EditorViewModel native lifecycle', () => {
 });
 
 describe('EditorViewModel light draft and archives', () => {
+  it('clears lamps after switching camera and uses a fresh native draft sequence',async()=>{
+    const h=await connected();
+    h.vm.completeIntensity(2);
+    await h.vm.switchCamera(true);
+    expect(h.engine.switchCamera).toHaveBeenCalledWith(expect.objectContaining({sessionId:'session-1'}),true,expect.any(Number));
+    expect(h.vm.getSnapshot()).toMatchObject({drafts:[],selectedLightId:undefined,session:{cameraFacing:'front',lights:[],tracking:'initializing'}});
+    expect(h.vm.getSnapshot().draftSeq).toBe(h.vm.getSnapshot().session?.appliedDraftSeq);
+  });
   it('applies pending light changes before taking a photo or starting video', async () => {
     const h=await connected();
     h.vm.completeIntensity(2.4);

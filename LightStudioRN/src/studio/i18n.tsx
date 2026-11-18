@@ -54,6 +54,13 @@ const zhHans: Messages = {
   'settings.uploadFailed': '上传未完成，本机内容仍保留。',
   'settings.syncHint': '登录后自动下载云端项目、方案和收藏；本机新建或修改的项目可在“选择项目上传”中逐项上传。删除项目或方案会同步删除云端副本，离线删除在联网后继续。',
   'projects.cloudLoading': '正在自动加载云端项目，本机项目仍可使用。',
+  'projects.sortNewest': '最新优先',
+  'projects.sortOldest': '最早优先',
+  'projects.refresh': '刷新云端项目',
+  'projects.refreshing': '正在刷新…',
+  'projects.refreshDone': '已更新 {n} 个项目。',
+  'projects.upToDate': '已是最新。',
+  'projects.refreshFailed': '刷新失败，请稍后重试。',
   'projects.cloudError': '云端项目暂时无法加载，稍后会自动重试。本机项目仍可使用。',
   'settings.conflicts': '需要处理的版本冲突',
   'settings.unknownProject': '布光项目',
@@ -197,6 +204,13 @@ const zhHant: Messages = {
   'settings.uploadFailed': '上傳未完成，本機內容仍保留。',
   'settings.syncHint': '登入或恢復連線後會自動下載雲端專案、方案和收藏。本機新修改需連線後手動上傳；歷史方案備份可在「帳號與安全」匯入。',
   'projects.cloudLoading': '正在自動載入雲端專案，本機專案仍可使用。',
+  'projects.sortNewest': '最新優先',
+  'projects.sortOldest': '最早優先',
+  'projects.refresh': '重新整理雲端專案',
+  'projects.refreshing': '正在重新整理…',
+  'projects.refreshDone': '已更新 {n} 個專案。',
+  'projects.upToDate': '已是最新。',
+  'projects.refreshFailed': '重新整理失敗，請稍後再試。',
   'projects.cloudError': '雲端專案暫時無法載入，稍後會自動重試。本機專案仍可使用。',
   'settings.conflicts': '需要處理的版本衝突',
   'settings.unknownProject': '補光專案',
@@ -335,6 +349,13 @@ const en: Messages = {
   'settings.uploadFailed': 'Upload incomplete. Local content is still saved.',
   'settings.syncHint': 'Cloud projects, presets and favorites download automatically after sign-in or reconnection. Upload new local changes manually when online; historical backups can still be imported in Account & security.',
   'projects.cloudLoading': 'Loading cloud projects automatically. Local projects remain available.',
+  'projects.sortNewest': 'Newest first',
+  'projects.sortOldest': 'Oldest first',
+  'projects.refresh': 'Refresh cloud projects',
+  'projects.refreshing': 'Refreshing…',
+  'projects.refreshDone': 'Updated {n} projects.',
+  'projects.upToDate': 'Already up to date.',
+  'projects.refreshFailed': 'Refresh failed. Try again later.',
   'projects.cloudError': 'Cloud projects are temporarily unavailable. The app will retry automatically; local projects remain available.',
   'settings.conflicts': 'Project version conflicts',
   'settings.unknownProject': 'Lighting project',
@@ -476,6 +497,9 @@ export function resolveLocale(preference: LocalePreference): Locale {
 type LocaleContextValue = {
   preference: LocalePreference;
   locale: Locale;
+  ready: boolean;
+  hasSavedPreference: boolean;
+  languageConfirmedThisLaunch: boolean;
   setPreference: (next: LocalePreference) => void;
   t: (key: string, params?: Record<string, string | number>) => string;
 };
@@ -491,13 +515,19 @@ const DEFAULT_PREFERENCE: LocalePreference = 'zh-Hans';
 
 export function LocaleProvider({ children }: { children: React.ReactNode }) {
   const [preference, setPreferenceState] = React.useState<LocalePreference>(DEFAULT_PREFERENCE);
+  const [ready, setReady] = React.useState(false);
+  const [hasSavedPreference, setHasSavedPreference] = React.useState(false);
+  const [languageConfirmedThisLaunch, setLanguageConfirmedThisLaunch] = React.useState(false);
 
   React.useEffect(() => {
     let active = true;
     void AsyncStorage.getItem(STORAGE_KEY).then((stored) => {
-      if (!active || !stored) return;
-      if (stored === 'system' || stored === 'en' || stored === 'zh-Hans' || stored === 'zh-Hant') setPreferenceState(stored);
-    });
+      if (!active) return;
+      if (stored === 'system' || stored === 'en' || stored === 'zh-Hans' || stored === 'zh-Hant') {
+        setPreferenceState(stored);
+        setHasSavedPreference(true);
+      }
+    }).catch(() => {}).finally(() => { if (active) setReady(true); });
     return () => {
       active = false;
     };
@@ -505,6 +535,8 @@ export function LocaleProvider({ children }: { children: React.ReactNode }) {
 
   const setPreference = React.useCallback((next: LocalePreference) => {
     setPreferenceState(next);
+    setHasSavedPreference(true);
+    setLanguageConfirmedThisLaunch(true);
     void AsyncStorage.setItem(STORAGE_KEY, next);
   }, []);
 
@@ -521,7 +553,7 @@ export function LocaleProvider({ children }: { children: React.ReactNode }) {
     [messages, locale],
   );
 
-  const value = React.useMemo(() => ({ preference, locale, setPreference, t }), [preference, locale, setPreference, t]);
+  const value = React.useMemo(() => ({ preference, locale, ready, hasSavedPreference, languageConfirmedThisLaunch, setPreference, t }), [preference, locale, ready, hasSavedPreference, languageConfirmedThisLaunch, setPreference, t]);
   return <LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>;
 }
 

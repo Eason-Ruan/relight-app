@@ -160,6 +160,17 @@ public final class SpatialRelightModule: Module {
                 try await self.host().runtime(for: context).applyDraft(context, draftSeq: Self.sequence(sequence), lights: lights, ambientExposure: ambientExposure)
             }
         }
+        AsyncFunction("getLiveCameraPose") { (context:[String:Any],promise:Promise) in
+            self.perform(promise,context:context) { try await self.host().runtime(for:context).getLiveCameraPose(context) }
+        }
+        AsyncFunction("switchCamera") { (context:[String:Any],front:Bool,sequence:Double,promise:Promise) in
+            self.perform(promise,context:context) { try await self.host().runtime(for:context).switchCamera(context,front:front,draftSeq:Self.sequence(sequence)) }
+        }
+        AsyncFunction("applyPortablePlan") { (context:[String:Any],sequence:Double,lights:[[String:Any]],ambientExposure:Double,promise:Promise) in
+            self.perform(promise,context:context) {
+                try await self.host().runtime(for:context).applyPortablePlan(context,draftSeq:Self.sequence(sequence),lights:lights,ambientExposure:ambientExposure)
+            }
+        }
         AsyncFunction("selectCalibration") { (context: [String: Any], point: [String: Any], revision: Double, promise: Promise) in
             self.perform(promise, context: context) {
                 try await self.host().runtime(for: context).selectCalibration(context, point: point, viewportRevision: Self.sequence(revision))

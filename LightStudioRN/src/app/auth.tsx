@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStudio } from '@/studio/store';
 import { colors } from '@/studio/theme';
 import { useLocale } from '@/studio/i18n';
+import { RotatingBrandMark } from '@/studio/motion';
 import { useVerificationCodeCooldown } from '@/studio/use-verification-code-cooldown';
 
 export default function AuthScreen() {
@@ -101,9 +102,6 @@ export default function AuthScreen() {
     finally { setSubmitBusy(false); }
   }
 
-  function signInWithGoogle() {
-    Alert.alert(t('无法使用 Google 登录'), t('Google 登录尚未接入后端账号，请先使用邮箱登录。'));
-  }
 
   function confirmSignOut() {
     Alert.alert(t("退出当前账号？"), t("退出后需要重新登录；已保存的数据不会被删除。"), [
@@ -134,7 +132,7 @@ export default function AuthScreen() {
       <LinearGradient colors={['#14231C', '#283F30', colors.editor]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ paddingTop: insets.top + 12, paddingHorizontal: 25, height: 310, overflow: 'hidden' }}>
         <View style={{ position: 'absolute', width: 290, height: 290, borderRadius: 145, backgroundColor: 'rgba(242,188,102,0.11)', right: -80, top: -122 }} />
         {canClose ? <Pressable onPress={() => router.back()} style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.11)' }} accessibilityRole="button" accessibilityLabel={t("\u5173\u95ed\u767b\u5f55\u9875")}><Ionicons name="close" size={21} color={colors.white} /></Pressable> : <View style={{ height: 36 }} />}
-        <View style={{ marginTop: 30, width: 64, height: 64, borderRadius: 20, backgroundColor: colors.gold, justifyContent: 'center', alignItems: 'center', transform: [{ rotate: '-8deg' }] }}><Ionicons name="sunny" size={35} color={colors.ink} /></View>
+        <View style={{ marginTop: 30 }}><RotatingBrandMark size={64} /></View>
         <Text style={{ color: colors.white, fontSize: 29, fontWeight: '800', marginTop: 20, letterSpacing: 0.4 }}>{t("\u8ba9\u7075\u611f\uff0c\u6301\u7eed\u53d1\u5149\u3002")}</Text>
         <Text style={{ color: '#C8D6C8', fontSize: 13, marginTop: 8, lineHeight: 19 }}>{t("\u4fdd\u5b58\u559c\u6b22\u7684\u5e03\u5149\u65b9\u6848\uff0c\u968f\u65f6\u56de\u5230\u521b\u4f5c\u73b0\u573a\u3002")}</Text>
       </LinearGradient>
@@ -159,10 +157,7 @@ export default function AuthScreen() {
         {phase === 'registerCode' || phase === 'loginCode' || phase === 'reset' ? <Pressable onPress={resend} disabled={submitBusy || codeCooldown.coolingDown} style={{alignItems:'center',paddingTop:15,opacity:codeCooldown.coolingDown?0.72:1}}><Text style={{color:colors.muted,fontSize:12}}>{codeCooldown.coolingDown ? t('{n} 秒后可重新发送', { n: codeCooldown.secondsLeft }) : t("\u6ca1\u6709\u6536\u5230\uff1f\u91cd\u65b0\u53d1\u9001\u9a8c\u8bc1\u7801")}</Text></Pressable> : null}
         {phase === 'form' && mode === 'login' && loginMethod === 'password' ? <Pressable onPress={() => {setPhase('forgot');setError('');}} style={{alignItems:'flex-end',paddingTop:15}}><Text style={{color:colors.muted,fontSize:12}}>{t("\u5fd8\u8bb0\u5bc6\u7801\uff1f")}</Text></Pressable> : null}
         {phase === 'forgot' || phase === 'reset' || phase === 'registerCode' || phase === 'loginCode' ? <Pressable onPress={() => {setPhase('form');setCode('');setError('');}} style={{alignItems:'center',paddingTop:15}}><Text style={{color:colors.muted,fontSize:12}}>{phase === 'registerCode' ? t('更换邮箱') : t('返回登录')}</Text></Pressable> : null}
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginVertical: 18 }}><View style={{ flex: 1, height: 1, backgroundColor: colors.line }} /><Text style={{ color: colors.muted, fontSize: 11 }}>{t("\u6216\u4f7f\u7528\u5176\u4ed6\u65b9\u5f0f")}</Text><View style={{ flex: 1, height: 1, backgroundColor: colors.line }} /></View>
-        <Pressable onPress={signInWithGoogle} accessibilityRole="button" accessibilityLabel={t('Google 登录暂未开放')} style={({ pressed }) => ({ height: 52, borderRadius: 15, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.white, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 11, opacity: pressed ? 0.65 : 0.68 })}>
-          <Ionicons name="logo-google" size={19} color="#4285F4" /><Text style={{ color: colors.ink, fontSize: 14, fontWeight: '700' }}>{t('Google 登录暂未开放')}</Text>
-        </Pressable>
+
       </View>
     </ScrollView>
   </KeyboardAvoidingView>;

@@ -1,14 +1,12 @@
 const { expo } = require('./app.json');
 
-const iosClientId = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID?.trim();
-const idMatch = iosClientId?.match(/^([A-Za-z0-9-]+)\.apps\.googleusercontent\.com$/);
 // Personal teams can sign a local-only build alongside the technical demo.
 const localBundleId = process.env.LIGHTSTUDIO_LOCAL_BUNDLE_ID?.trim();
 
 module.exports = {
   ...expo,
   ios: {
-    ...expo.ios, usesAppleSignIn: false,
+    ...expo.ios,
     ...(localBundleId ? {bundleIdentifier: localBundleId} : {}),
     entitlements: {
       ...expo.ios?.entitlements,
@@ -34,10 +32,6 @@ module.exports = {
     }],
     'expo-secure-store',
     'expo-sqlite',
-    ...expo.plugins.filter((plugin) => plugin !== '@react-native-google-signin/google-signin'),
-    ...(idMatch ? [[
-      '@react-native-google-signin/google-signin',
-      { iosUrlScheme: `com.googleusercontent.apps.${idMatch[1]}` },
-    ]] : []),
+    ...expo.plugins,
   ],
 };

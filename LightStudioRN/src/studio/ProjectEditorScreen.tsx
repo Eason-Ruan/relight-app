@@ -1,12 +1,13 @@
 import {spatialRelight,readNativeArchiveFiles,EditorViewModel,ProjectEditorSession,type LightingRevisionDTO} from '@relight/mobile';
 import React,{useCallback,useEffect,useState} from 'react';
-import {ActivityIndicator,Text} from 'react-native';
+import {Text,View} from 'react-native';
 import {useFocusEffect} from 'expo-router';
 import {useStudio} from './store';
 import {colors} from './theme';
+import {LightLoading} from './motion';
 import {PhotoEditorScreen} from './PhotoEditorScreen';
 import {LiveEditorScreen} from './LiveEditorScreen';
-export function ProjectEditorScreen({id,revisionId,fresh = false}:{id:string;revisionId?:string;fresh?:boolean}){
+export function ProjectEditorScreen({id,revisionId,fresh = false,templateId}:{id:string;revisionId?:string;fresh?:boolean;templateId?:string}){
   const {localStore}=useStudio();
   const [editor,setEditor]=useState<EditorViewModel|null>(null),[uri,setUri]=useState<string|null>(null),[sourceAssetId,setSourceAssetId]=useState<string|null>(null);
   const [error,setError]=useState<string|null>(null),[loading,setLoading]=useState(true);
@@ -32,8 +33,8 @@ export function ProjectEditorScreen({id,revisionId,fresh = false}:{id:string;rev
     const refresh=()=>{void localStore.projects.listRevisions(id).then(p=>{if(active)setHistory(p.items);}).catch(()=>{});};
     refresh();const off=localStore.events.subscribe(refresh);return()=>{active=false;off();};
   },[localStore,id]);
-  if(loading||(!error&&openedId!==id))return <ActivityIndicator style={{marginTop:40}}/>;
+  if(loading||(!error&&openedId!==id))return <View style={{flex:1,justifyContent:'center',backgroundColor:colors.paper}}><LightLoading label="正在打开布光项目…" /></View>;
   if(error)return <Text accessibilityRole="alert" style={{padding:24,color:colors.danger}}>{error}</Text>;
   if(uri&&sourceAssetId&&localStore)return <PhotoEditorScreen key={id+':'+(revisionId??'head')} id={id} uri={uri} sourceAssetId={sourceAssetId} localStore={localStore} history={history} revisionId={revisionId}/>;
-  return editor&&localStore?<LiveEditorScreen id={id} viewModel={editor} active={focused} localStore={localStore} history={history} fresh={fresh}/>:null;
+  return editor&&localStore?<LiveEditorScreen id={id} viewModel={editor} active={focused} localStore={localStore} history={history} fresh={fresh} templateId={templateId}/>:null;
 }
