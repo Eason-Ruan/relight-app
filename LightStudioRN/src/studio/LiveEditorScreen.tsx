@@ -33,6 +33,8 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
   const [plansBusy,setPlansBusy]=useState(false);
   const [applyingPlan,setApplyingPlan]=useState(false);
   const [saveBusy,setSaveBusy]=useState(false);
+  const saveInFlight=useRef(false);
+  const savedNavigationStarted=useRef(false);
   const savedPlanSignature=useRef<string|null>(null);
   const autoAppliedTemplate=useRef<string|null>(null);
   const [leaving, setLeaving] = useState(false);
@@ -90,13 +92,23 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
     const subscription = AppState.addEventListener('change', status => {
       if(status !== 'active'&&recordingRef.current){void finishVideoRef.current().finally(()=>viewModel.setAppActive(false));}
       else viewModel.setAppActive(active && status === 'active');
-      if (status !== 'active') { setComparing(false); removeFreshDraft(); }
+      if (status !== 'active') setComparing(false);
     });
     return () => {subscription.remove(); viewModel.setAppActive(false);};
-  }, [viewModel, active, removeFreshDraft]);
+  }, [viewModel, active]);
 
   const disablePrevention = usePreventRemove(active && !leaving, () => {void requestTransitionRef.current({kind:'back'});});
-  const finishLeaving = useCallback(() => {setLeaving(true); disablePrevention(); router.back();}, [disablePrevention]);
+  const finishLeaving = useCallback(() => {
+    setLeaving(true); disablePrevention();
+    if (fresh || !router.canGoBack()) router.replace('/(tabs)');
+    else router.back();
+  }, [disablePrevention, fresh]);
+  const finishSaving = useCallback((name:string) => {
+    if (savedNavigationStarted.current) return;
+    savedNavigationStarted.current=true;
+    setLeaving(true); disablePrevention();
+    router.replace({pathname:'/saved',params:{name,kind:'live'}});
+  }, [disablePrevention]);
   const executeIntent = useCallback(async (intent:LiveEditorIntent) => {
     if (intent.kind === 'back') {
       await removeFreshLiveDraft({fresh,
@@ -136,12 +148,13 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
   }, [active]);
 
   async function save(): Promise<string | null> {
+    if (saveInFlight.current || savedNavigationStarted.current) return null;
     setError('');
     const title=nameDraft.trim();
     if(!title){setError(t("请输入方案名称。"));return null;}
     const snapshot=viewModel.getSnapshot();
     if(snapshot.session?.lifecycle!=='running'||snapshot.session.tracking!=='normal'||!snapshot.drafts.length){setError(t("请等待相机追踪稳定，并添加至少一盏灯。"));return null;}
-    setSaveBusy(true);
+    saveInFlight.current=true;setSaveBusy(true);
     try {
       await viewModel.flushDrafts();
       const pose=await viewModel.getLiveCameraPose();
@@ -151,7 +164,7 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
       setCaptureNotice(t("灯光方案已保存，可在新场景套用。"));
       return saved.presetRevisionId;
     } catch (cause) {setError(cause instanceof Error ? cause.message : t("保存方案失败，请重试")); return null;}
-    finally {setSaveBusy(false);}
+    finally {saveInFlight.current=false;setSaveBusy(false);}
   }
   async function performCameraSwitch(saveFirst:boolean){
     if(recordingRef.current||captureInFlight.current)return;
@@ -349,7 +362,7 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
           <Action title={t("完成调整")} onPress={closePanel} />
         </> : null}
         {panel === 'plans' ? <><Text style={styles.help}>{t("以当前相机位置还原灯位，换场景后可继续调整。")}</Text>{plansBusy?<ActivityIndicator color={ink}/>:availablePlans.length?availablePlans.map(plan=><Action key={plan.id} title={t("{name} · {n} 盏灯", { name: plan.name, n: plan.lights })} secondary disabled={!editable||applyingPlan} onPress={()=>{void applyPlan(plan.id);}}/>):<Text style={styles.help}>{t("还没有实时灯光方案。")}</Text>}</> : null}
-        {panel === 'savePlan' ? <><Text style={styles.help}>{t("{name} · {n} 盏灯", { name: displayedName, n: state.drafts.length })}</Text><TextInput accessibilityLabel={t("方案名称")} value={nameDraft} onChangeText={setName} placeholder={t("输入方案名称")} style={styles.input} /><Action title={t("保存灯光方案")} disabled={!readyToSave} onPress={() => {void save().then(revision => {if (revision) router.replace({ pathname: '/saved', params: { name: nameDraft.trim(), kind: 'live' } });});}} /></> : null}
+        {panel === 'savePlan' ? <><Text style={styles.help}>{t("{name} · {n} 盏灯", { name: displayedName, n: state.drafts.length })}</Text><TextInput accessibilityLabel={t("方案名称")} value={nameDraft} onChangeText={setName} placeholder={t("输入方案名称")} style={styles.input} /><Action title={t("保存灯光方案")} disabled={!readyToSave} onPress={() => {void save().then(revision => {if (revision) finishSaving(nameDraft.trim());});}} /></> : null}
         {panel === 'switchCamera' ? <><Text style={styles.help}>{t("切换到")}{session?.cameraFacing==='front'?t("后置"):t("前置")}{t("相机后，当前场景的灯位会清空。已保存的方案仍可在新场景套用。")}</Text>{unsavedLights?<Action title={t("保存方案并切换")} disabled={!readyToSave} onPress={()=>{void performCameraSwitch(true);}}/>:null}<Action title={unsavedLights?t("不保存，直接切换"):t("切换摄像头")} secondary={unsavedLights} onPress={()=>{void performCameraSwitch(false);}}/><Action title={t("取消")} secondary onPress={closePanel}/></> : null}
         {panel === 'exit' && pendingIntent ? <><Text style={styles.help}>{t("当前灯光还没有保存为方案。保存后可在新场景套用。")}</Text><Action title={t("保存方案并离开")} disabled={!readyToSave} onPress={() => {void requestTransition(pendingIntent, 'save');}} /><Action title={t("继续编辑")} disabled={transitionBusy} secondary onPress={() => {void requestTransition(pendingIntent, 'continue');}} /><Pressable disabled={state.busy || transitionBusy} onPress={() => {void requestTransition(pendingIntent, 'discard');}} style={{alignItems:'center',padding:17}}><Text style={{color:'#A35338',fontSize:13}}>{t("不保存并离开")}</Text></Pressable></> : null}
         {error || state.error ? <Text accessibilityRole="alert" style={{color:'#A34534', fontSize:12, marginTop:12}}>{error || state.error}</Text> : null}

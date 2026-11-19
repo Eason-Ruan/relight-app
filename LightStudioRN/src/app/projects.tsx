@@ -23,8 +23,8 @@ export default function ProjectsScreen() {
   const filtered = store.projects
     .filter((item) => item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
     .sort((a, b) => (sort === 'newest'
-      ? new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-      : new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime()));
+      ? b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
+      : a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)));
 
   const refresh = async () => {
     if (refreshing) return;

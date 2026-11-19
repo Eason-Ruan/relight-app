@@ -20,6 +20,7 @@ it('frontend image create/rename/reopen/delete uses persistent media and SQLite'
  const reopened=await h.reopen(),rows=await reopened.list();
  expect(rows).toMatchObject([{id,name:'重命名',source:'photo',lightCount:0}]);
  const p=await h.store.projects.get(id);expect(await h.store.assets.resolveLocalUri(p.sourceAssetId!)).toContain('file:');
+ expect(rows[0].createdAt).toBe(p.createdAt);
  await reopened.remove(id);expect(await reopened.list()).toEqual([]);
 });
 it('camera metadata exists without pretending a native capture has occurred',async()=>{

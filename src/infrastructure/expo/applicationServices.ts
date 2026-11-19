@@ -6,7 +6,9 @@ import {AccountService,type AppleLogin} from '../cloud/AccountService';
 import {CloudSyncService} from '../cloud/CloudSyncService';
 import {CloudCommunityRepository} from '../cloud/CloudCommunityRepository';
 async function initialize(apple?:AppleLogin,developmentSimulator=false){
-  const guest=await localServices(),url=process.env.EXPO_PUBLIC_API_URL;
+  const guest=await localServices();
+  // 没有配置环境变量时回落到线上服务，保证刚克隆仓库的人也能直接注册/登录。
+  const url=(process.env.EXPO_PUBLIC_API_URL?.trim()||'https://8.138.39.187');
   if(!url)return {guest,auth:null};
   const key='relight.session.'+await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256,url);
   const options={keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,keychainService:'relight.account.v1'};

@@ -475,6 +475,8 @@ export const sourceEn: Record<string, string> = {
   "名称": "Name",
   "实时布光方案": "Live preset",
   "已保存，可在项目列表继续调整。": "Saved — keep editing from your project list.",
+  "方案已保存，可在资产库继续使用。": "Preset saved. Use it again from your library.",
+  "查看方案": "View presets",
   "未命名": "Untitled",
   "查看项目": "View projects",
   "照片布光": "Photo lighting",

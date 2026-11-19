@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React,{createContext,useCallback,useContext,useEffect,useMemo,useRef,useState} from 'react';
 import {Alert,AppState,Modal,Platform,Pressable,Text,View} from 'react-native';
-import {File,Paths} from 'expo-file-system';
+import {Directory,File,Paths} from 'expo-file-system';
 import * as Crypto from 'expo-crypto';
 import * as Device from 'expo-device';
 import {ImageManipulator,SaveFormat} from 'expo-image-manipulator';
@@ -43,6 +43,15 @@ type Context={
 };
 const StudioContext=createContext<Context|null>(null);
 const showError=(error:unknown)=>Alert.alert('操作未完成',error instanceof Error?error.message:'请重试。');
+/** 本机数据库版本比当前应用新时（例如之前装过更新版本），删掉本机库重新初始化；云端数据不受影响。 */
+const isSchemaTooNew=(message:string)=>/newer application/i.test(message)||/UNSUPPORTED_SCHEMA_VERSION/i.test(message);
+async function resetLocalDatabase(){
+  const dir=new Directory(Paths.document,'SQLite');
+  for(const name of ['relight-projects.sqlite','relight-projects.sqlite-wal','relight-projects.sqlite-shm']){
+    const file=new File(dir,name);
+    if(file.exists)file.delete();
+  }
+}
 /** 把内置模板的文字描述变成真实灯光参数；没有参数时返回 null。 */
 function templateSnapshot(templateId:string){
   const template=templates.find(item=>item.id===templateId);
@@ -68,6 +77,7 @@ export function StudioProvider({children}:{children:React.ReactNode}){
   const [ready,setReady]=useState(false),[authReady,setAuthReady]=useState(false);
   const [appleUser,setAppleUser]=useState<AccountUser|null>(null),[appleError,setAppleError]=useState<string|null>(null);
   const [localStore,setLocalStore]=useState<LocalStore|null>(null),[dataError,setDataError]=useState<string|null>(null);
+  const [bootKey,setBootKey]=useState(0);
   const [projects,setProjects]=useState<LightingProject[]>([]),[personalTemplates,setPersonalTemplates]=useState<LightingTemplate[]>([]);
   const [favorites,setFavorites]=useState<string[]>([]);
   const [cloudAuth,setCloudAuth]=useState<AccountService|null>(null),[cloudSession,setCloudSession]=useState<AuthSessionDTO|null>(null);
@@ -237,9 +247,22 @@ export function StudioProvider({children}:{children:React.ReactNode}){
         if(!active||!raw)return;const value:unknown=JSON.parse(raw);
         if(Array.isArray(value)&&value.every(v=>typeof v==='string'))await scope.library.setFavorites(value,true);
       }).catch(()=>{});
-    }).catch(e=>{if(active){setDataError(String(e));setReady(true);}});
+    }).catch(e=>{
+      if(!active)return;
+      const message=e instanceof Error?e.message:String(e);
+      setDataError(message);setReady(true);
+      if(isSchemaTooNew(message)){
+        Alert.alert('本机数据版本不兼容',`这台设备上的本机数据库由更新版本的应用创建（${message.replace(/^.*?schema /,'schema ')}）。\n\n重置后会清空本机的项目与收藏，云端数据不受影响，登录后可重新下载。`, [
+          {text:'稍后再说',style:'cancel'},
+          {text:'重置本机数据',style:'destructive',onPress:()=>{void (async()=>{
+            try{await resetLocalDatabase();setDataError(null);setBootKey(key=>key+1);}
+            catch(failure){showError(failure);}
+          })();}},
+        ]);
+      }
+    });
     return()=>{active=false;stop?.();stopPresets?.();};
-  },[authReady,appleUser,cloudSession,refreshUploadStatus]);
+  },[authReady,appleUser,cloudSession,refreshUploadStatus,bootKey]);
   useEffect(()=>{
     if(!cloud||!localStore||!localStore.workspace.accountUserId||!cloudAuth||connectionState!=='online'){
       return;
@@ -334,8 +357,8 @@ export function StudioProvider({children}:{children:React.ReactNode}){
   },[cloud,localStore,cloudAuth,connectionState,refreshUploadStatus]);
   const supportedProjects=async(b:ProjectBridge)=>{
     const items=await b.list();
-    const visible=await Promise.all(items.map(async item=>item.source!=='camera'||!!(await b.store.projects.get(item.id)).headRevisionId));
-    return items.filter((_,index)=>visible[index]);
+    // 相机项目如果没有保存过版本就是空壳，列表里不显示。hasRevision 已随列表返回，避免逐个查库。
+    return items.filter(item=>item.source!=='camera'||item.hasRevision===true);
   };
   useEffect(()=>{
     if(!cloud||!localStore||connectionState!=='online')return;

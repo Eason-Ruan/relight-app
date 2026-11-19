@@ -15,7 +15,7 @@ import {LightLoading} from './motion';
 type RGB = readonly [number, number, number];
 type LightKind = 'area' | 'point' | 'spot';
 type LightDraft = PhotoLight;
-type Panel = 'addChoice' | 'scene' | 'add' | 'presets' | 'adjust' | 'manage' | 'groups' | 'groupDetail' | 'saveGroup' | 'position' | 'color' | 'area' | 'history' | 'complete' | null;
+type Panel = 'addChoice' | 'scene' | 'add' | 'presets' | 'adjust' | 'manage' | 'groups' | 'groupDetail' | 'saveGroup' | 'position' | 'color' | 'area' | 'complete' | null;
 type ViewMode = 'camera' | 'relight' | 'lightReference';
 
 const ink = '#202A24';
@@ -33,12 +33,11 @@ const kindIcon: Record<LightKind, React.ComponentProps<typeof Ionicons>['name']>
 function lightFromRevision(revision: LightingRevisionDTO): LightDraft[] { return photoLightsFromSnapshot(revision.lights); }
 
 
-export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history, revisionId }: {
+export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, revisionId }: {
   id: string;
   uri: string;
   sourceAssetId: string;
   localStore: LocalStore;
-  history: readonly LightingRevisionDTO[];
   revisionId?: string;
 }) {
   const insets = useSafeAreaInsets();
@@ -54,7 +53,6 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
   const [fullscreen, setFullscreen] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [bulbDisplayMode, setBulbDisplayMode] = useState<'body' | 'outline' | 'hidden'>('body');
-  const [localHistory, setLocalHistory] = useState(history);
   const saveInFlight = useRef<Promise<string | null> | null>(null);
   const saveRef = useRef<(forceCommit?:boolean)=>Promise<string|null>>(async()=>null);
   const headRef = useRef<string | null>(null);
@@ -176,7 +174,7 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
         const project = await localStore.projects.get(id);
         if ((project.headRevisionId ?? null) !== headRef.current) throw new Error(t("项目已在其他位置更新，请返回项目列表后重新打开。"));
         const expectedHead = headRef.current;
-        const {revisionId: nextId, snapshot, created} = await resolveCapturedPhotoRevision({
+        const {revisionId: nextId, snapshot} = await resolveCapturedPhotoRevision({
           savedRevisionId: expectedHead, forceCommit,
           capture: async () => {
             // Final React slider state reaches the controller before it drains native gestures.
@@ -198,8 +196,6 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
         const exposure = snapshot.ambientExposure ?? 0.50;
         exposureRef.current = exposure; savedExposureRef.current = exposure; setAmbientExposure(exposure);
         setDirty(false); transaction.current = null; setSavedBefore(true);
-        const revision = created ? await localStore.projects.getRevision(nextId).catch(() => null) : null;
-        if (revision) setLocalHistory(current => [revision, ...current.filter(item => item.revisionId !== nextId)]);
         return nextId;
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : t("保存失败，请重试")); return null;
@@ -414,7 +410,7 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
           {!isDialog ? <View style={{width: 44, height: 4, borderRadius: 2, backgroundColor: '#CED4C9', alignSelf: 'center', marginBottom: 14}} /> : null}
           <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 15 }}>
             {panel === 'adjust' && selected ? <View style={{width: 48, height: 48, borderRadius: 15, backgroundColor: '#EAEFE2', marginRight: 12, alignItems: 'center', justifyContent: 'center'}}><LightIcon kind={selected.kind} /></View> : null}
-            <Text style={{ color: ink, fontSize: panel === 'adjust' ? 20 : 22, fontWeight: '800', flex: 1 }}>{({ addChoice: t("添加灯光"), scene: t("场景设置"), add: t("选择灯光"), presets: t("参数预设"), adjust: selected ? t(kindLabel[selected.kind]) + ' · ' + (lights.findIndex(light => light.id === selected.id) === 0 ? t("主光") : t("辅光")) : t("调光面板"), manage: t("灯光管理"), groups: t("套用灯光方案"), groupDetail: selectedGroup?.name ?? t("灯光方案"), saveGroup: t("保存灯光方案"), position: t("灯位与朝向"), color: t("灯光颜色"), area: selected?.kind === 'spot' ? t("聚光灯 · 专属参数") : t("面光源 · 专属参数"), history:t("项目历史版本"), complete: t("完成当前布光") } as Record<Exclude<Panel, null>, string>)[panel]}</Text>
+            <Text style={{ color: ink, fontSize: panel === 'adjust' ? 20 : 22, fontWeight: '800', flex: 1 }}>{({ addChoice: t("添加灯光"), scene: t("场景设置"), add: t("选择灯光"), presets: t("参数预设"), adjust: selected ? t(kindLabel[selected.kind]) + ' · ' + (lights.findIndex(light => light.id === selected.id) === 0 ? t("主光") : t("辅光")) : t("调光面板"), manage: t("灯光管理"), groups: t("套用灯光方案"), groupDetail: selectedGroup?.name ?? t("灯光方案"), saveGroup: t("保存灯光方案"), position: t("灯位与朝向"), color: t("灯光颜色"), area: selected?.kind === 'spot' ? t("聚光灯 · 专属参数") : t("面光源 · 专属参数"), complete: t("完成当前布光") } as Record<Exclude<Panel, null>, string>)[panel]}</Text>
             <Pressable onPress={closePanel}><Text style={{ color: muted, fontSize: 12 }}>{t("收起")}</Text></Pressable>
           </View>
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom: 6}}>
@@ -493,10 +489,6 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, history,
             </> : <Control label={t("聚光全角")} value={selected.coneAngleDeg ?? 45} min={5} max={120} display={`${Math.round(selected.coneAngleDeg ?? 45)}°`} onChange={coneAngleDeg => updateLight({coneAngleDeg})} />}
             <Control label={t("柔和度")} value={softness} min={0} max={1} display={`${Math.round(softness * 100)}%`} onChange={(softness)=>updateLight({softness})} />
             <SheetButton title={t("返回调光")} onPress={() => setPanel('adjust')} />
-          </> : null}
-          {panel === 'history' ? <>
-            <Text style={{color:muted,fontSize:12,marginBottom:12}}>{t("选择一个旧版本后，可继续调整；新的修改会另存为项目版本。")}</Text>
-            {localHistory.length ? localHistory.slice(0,20).map((revision,index)=><Pressable key={revision.revisionId} onPress={() => {const restored=lightFromRevision(revision);const exposure=revision.ambientExposure??.5;exposureRef.current=exposure;setAmbientExposure(exposure);setLights(restored);setSelectedId(restored[0]?.id??null);setDirty(true);setPanel(null);}} style={{padding:14,borderRadius:12,backgroundColor:surface,marginBottom:7}}><Text style={{color:ink,fontSize:12}}>{index===0?t("最近保存"):t("版本 {n}", { n: localHistory.length - index })} · {t("{n} 盏灯", { n: revision.lights.length })} · {new Date(revision.createdAt).toLocaleString()}</Text></Pressable>) : <Text style={{color:muted,fontSize:12}}>{t("还没有历史版本。")}</Text>}
           </> : null}
           {panel === 'complete' ? <>
             <Text style={{ color: ink, fontSize: 15, fontWeight: '700', marginBottom: 4 }}>{t("当前照片布光已保存到项目")}</Text>

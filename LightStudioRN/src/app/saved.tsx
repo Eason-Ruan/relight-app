@@ -28,7 +28,7 @@ export default function SavedScreen() {
           <Ionicons name="checkmark" size={38} color={ink} />
         </View>
         <Text style={{ color: ink, fontSize: 20, fontWeight: '800', marginTop: 14 }}>{t('保存成功')}</Text>
-        <Text style={{ color: muted, fontSize: 12, lineHeight: 18, marginTop: 6, textAlign: 'center' }}>{t('已保存，可在项目列表继续调整。')}</Text>
+        <Text style={{ color: muted, fontSize: 12, lineHeight: 18, marginTop: 6, textAlign: 'center' }}>{live ? t('方案已保存，可在资产库继续使用。') : t('已保存，可在项目列表继续调整。')}</Text>
 
         <View style={{ alignSelf: 'stretch', backgroundColor: paper, borderRadius: 14, padding: 14, marginTop: 18, gap: 9 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
@@ -46,7 +46,7 @@ export default function SavedScreen() {
     </View>
 
     <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 18, paddingBottom: Math.max(insets.bottom, 18) }}>
-      <Action title={t('查看项目')} secondary onPress={() => router.replace('/projects')} />
+      <Action title={live ? t('查看方案') : t('查看项目')} secondary onPress={() => live ? router.replace({pathname:'/(tabs)/library',params:{section:'plans'}}) : router.replace('/projects')} />
       <Action title={t('返回首页')} onPress={goHome} />
     </View>
   </View>;

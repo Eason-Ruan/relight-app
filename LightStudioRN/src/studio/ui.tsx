@@ -63,7 +63,7 @@ export function ProjectCard({ project, onOpen, onMenu }: { project: LightingProj
           style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: project.syncState === 'synced' ? '#62A477' : project.syncState === 'conflict' ? colors.danger : '#E0A03C' }}
         />
       </View>
-      <Text style={styles.meta}>{t(sourceNames[project.source])} · {formatDateTime(project.updatedAt, locale)}</Text>
+      <Text style={styles.meta}>{t(sourceNames[project.source])} · {t('projects.createdAt')} {formatDateTime(project.createdAt, locale)}</Text>
     </View>
     {onMenu ? <Pressable onPress={onMenu} hitSlop={12} accessibilityRole="button" accessibilityLabel={`${project.name} 的更多操作`}><Ionicons name="ellipsis-horizontal" size={20} color={colors.muted} /></Pressable> : <View style={styles.statusPill}><Text style={styles.statusText}>{t('项目')}</Text></View>}
   </Pressable>;

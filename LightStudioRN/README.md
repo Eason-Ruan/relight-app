@@ -19,6 +19,15 @@ pnpm start
 pnpm ios
 ```
 
+## 首次运行注意事项
+
+- **后端地址**：不配置 `EXPO_PUBLIC_API_URL` 时会默认连线上服务 `https://8.138.39.187`，可以直接注册/登录；想连本地服务再在 `.env.local` 里覆盖。
+- **本机数据库版本不兼容**：如果这台设备之前装过更新版本的应用，启动会提示
+  *“本机数据版本不兼容 / Database was created by a newer application (schema 7 > 5)”*。
+  这是本机 SQLite 的 `user_version` 比当前代码新。按提示点「重置本机数据」即可继续
+  （只清本机项目与收藏，云端数据不受影响，重新登录会自动下载）。
+- **必须是 development build**：Expo Go 跑不了原生布光模块。
+
 联网操作沿用本机代理环境，例如 `HTTP_PROXY` / `HTTPS_PROXY`。
 原生模块需要 development build，Expo Go 不能运行完整应用。
 `pnpm ios` 使用本目录生成的 iOS 工程；仓库根目录的 `ios/Relight.xcworkspace` 是旧技术演示与宿主测试入口。

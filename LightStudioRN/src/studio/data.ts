@@ -11,6 +11,9 @@ export type LightingProject = {
   syncState?: 'synced' | 'pending' | 'conflict';
   /** 是否启用了云同步（决定能否「改为仅本地」）。 */
   cloud?: boolean;
+  /** 是否已有保存过的版本（用于判断相机空壳是否可见）。 */
+  hasRevision?: boolean;
+  createdAt: string;
   updatedAt: string;
   status: ProjectStatus;
   style: string;

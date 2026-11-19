@@ -1,6 +1,7 @@
 import type {LocalStore} from '../infrastructure/storage/LocalStore';
 export interface LightingProject {
- id:string;name:string;source:'camera'|'photo';previewUri?:string;cloud?:boolean;syncState?:'synced'|'pending'|'conflict';updatedAt:string;status:'draft'|'previewed';
+ id:string;name:string;source:'camera'|'photo';previewUri?:string;cloud?:boolean;syncState?:'synced'|'pending'|'conflict';
+  hasRevision?:boolean;createdAt:string;updatedAt:string;status:'draft'|'previewed';
  style:string;lightCount:number;intensity:number;temperature:number;
 }
 /** Converts persisted business records to display summaries; never creates lighting snapshots. */
@@ -10,17 +11,21 @@ export class ProjectBridge {
     const result:LightingProject[]=[];let cursor:string|undefined;
     do {
       const page=await this.store.projects.list(this.store.workspace.workspaceId,cursor,100);
-      for(const project of page.projects) {
+      // 每个项目要读资源、版本、封面、同步状态；并发执行，避免列表随项目数线性变慢。
+      const rows=await Promise.all(page.projects.map(async project=>{
         const asset=project.sourceAssetId?await this.store.assets.getMetadata(project.sourceAssetId):null;
-        if(asset?.kind==='video')continue;
-        const revision=project.headRevisionId?await this.store.projects.getRevision(project.headRevisionId):null;
-        const previewUri=project.sourceAssetId?await this.store.assets.resolveLocalUri(project.sourceAssetId).catch(()=>undefined):undefined;
-        const sync=await this.store.syncQueue.status(project.projectId).catch(()=>null);
+        if(asset?.kind==='video')return null;
+        const [revision,previewUri,sync]=await Promise.all([
+          project.headRevisionId?this.store.projects.getRevision(project.headRevisionId):Promise.resolve(null),
+          project.sourceAssetId?this.store.assets.resolveLocalUri(project.sourceAssetId).catch(()=>undefined):Promise.resolve(undefined),
+          this.store.syncQueue.status(project.projectId).catch(()=>null),
+        ]);
         const syncState=sync?.state==='synced'?'synced' as const:sync?.state==='conflict'?'conflict' as const:'pending' as const;
-        result.push({id:project.projectId,name:project.name,source:asset?'photo':'camera',previewUri,cloud:project.syncMode==='cloud',syncState,
-          updatedAt:project.updatedAt,status:'draft',style:'soft',lightCount:revision?.lights.length??0,
-          intensity:revision?.lights[0]?.intensityScale??0,temperature:revision?.lights[0]?.colorTemperatureK??0});
-      }
+        return {id:project.projectId,name:project.name,source:(asset?'photo':'camera') as 'photo'|'camera',previewUri,cloud:project.syncMode==='cloud',syncState,hasRevision:Boolean(project.headRevisionId),
+          createdAt:project.createdAt,updatedAt:project.updatedAt,status:'draft' as const,style:'soft',lightCount:revision?.lights.length??0,
+          intensity:revision?.lights[0]?.intensityScale??0,temperature:revision?.lights[0]?.colorTemperatureK??0};
+      }));
+      for(const row of rows)if(row)result.push(row);
       cursor=page.nextCursor;
     } while(cursor);
     return result;

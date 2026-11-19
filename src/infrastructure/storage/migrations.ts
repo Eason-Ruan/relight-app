@@ -13,7 +13,7 @@ export async function migrate(db: SqlDatabase, plan: readonly Migration[] = migr
   await db.transaction(async c => {
     const current = (await c.get<{ user_version: number }>('PRAGMA user_version'))!.user_version;
     const latest = plan.at(-1)?.version ?? 0;
-    if (current > latest) throw new BusinessError('UNSUPPORTED_SCHEMA_VERSION', 'Database was created by a newer application.');
+    if (current > latest) throw new BusinessError('UNSUPPORTED_SCHEMA_VERSION', `Database was created by a newer application (schema ${current} > ${latest}).`);
     for (const migration of plan) {
       if (migration.version <= current) continue;
       if (migration.version !== (await c.get<{ user_version: number }>('PRAGMA user_version'))!.user_version + 1) {
