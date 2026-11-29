@@ -17,10 +17,10 @@ import {runLiveEditorTransition, removeFreshLiveDraft, type LiveEditorIntent, ty
 
 const ink = '#202A24', paper = '#F4F5EF', muted = '#8B958D', lime = '#DDFB73';
 const labels: Record<LightKind, string> = {point:'点光源', area:'面光源', spot:'聚光灯'};
-type Panel = 'add' | 'manage' | 'adjust' | 'environment' | 'savePlan' | 'plans' | 'switchCamera' | 'exit' | null;
+type Panel = 'add' | 'manage' | 'adjust' | 'environment' | 'savePlan' | 'plans' | 'history' | 'switchCamera' | 'exit' | null;
 
 /** Product workbench. The native preview has one owner across tabs, sheets and comparison. */
-export function LiveEditorScreen({id, viewModel, localStore, active, fresh = false,templateId}: {
+export function LiveEditorScreen({id, viewModel, localStore, history, active, fresh = false,templateId}: {
   id: string; viewModel: EditorViewModel; localStore: LocalStore; history: readonly LightingRevisionDTO[]; active: boolean; fresh?:boolean;templateId?:string;
 }) {
   const state = useSyncExternalStore(viewModel.subscribe, viewModel.getSnapshot, viewModel.getSnapshot);
@@ -64,7 +64,9 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
   const session = state.session;
   const light = state.drafts.find(item => item.lightId === state.selectedLightId);
   const enabledCount = state.drafts.filter(item => item.enabled !== false).length;
-  const unsavedLights=state.drafts.length>0&&JSON.stringify([state.drafts,state.ambientExposure])!==savedPlanSignature.current;
+  const prefersProject = Boolean(state.savedRevisionId || state.templatePlacements.length);
+  const unsavedLights=prefersProject ? state.dirty :
+    state.drafts.length>0&&JSON.stringify([state.drafts,state.ambientExposure])!==savedPlanSignature.current;
   const limit = Math.min(8, state.capabilities?.maxLights ?? 8);
   const editable = session?.lifecycle === 'running' && !state.busy && !state.restorationPending && !transitionBusy && !applyingPlan && !saveBusy;
   const openTemplates = useCallback((mode:'save'|'library', placement:TemplatePlacement|null=null, presetId?:string) => {
@@ -73,7 +75,9 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
     setComparing(false);viewModel.setPreviewMode('relight');
   },[viewModel]);
   function closeTemplates(){setTemplateMode(null);setReopenTemplate(null);setInitialPresetId(undefined);}
-  const readyToSave = !!session && session.lifecycle==='running' && session.tracking==='normal' && state.drafts.length>0 && !state.restorationPending && !state.busy && !transitionBusy && !applyingPlan && !saveBusy;
+  const readyToSave = editable && session?.tracking==='normal' && state.drafts.length>0 && !recording && !capturing;
+  const readyToSaveProject=editable && !recording && !capturing &&
+    Boolean(session?.canSave || (state.savedRevisionId && !state.dirty));
   const angles = light ? lightAngles(light.pose.orientationQuat, rollHint?.id === light.lightId ? rollHint.value : 0) : null;
   const base = session?.lights.find(item => item.lightId === light?.lightId)?.basePositionM;
   const height = light?.space === 'arWorld' && base ? Math.max(0, Math.min(3, light.pose.positionM.y - base.y)) : .6;
@@ -116,11 +120,11 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
     if (fresh || !router.canGoBack()) router.replace('/(tabs)');
     else router.back();
   }, [disablePrevention, fresh]);
-  const finishSaving = useCallback((name:string) => {
+  const finishSaving = useCallback((name:string,kind:'live'|'liveProject') => {
     if (savedNavigationStarted.current) return;
     savedNavigationStarted.current=true;
     setLeaving(true); disablePrevention();
-    router.replace({pathname:'/saved',params:{name,kind:'live'}});
+    router.replace({pathname:'/saved',params:{name,kind}});
   }, [disablePrevention]);
   const executeIntent = useCallback(async (intent:LiveEditorIntent) => {
     if (intent.kind === 'back') {
@@ -148,7 +152,11 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
     try {
       const result = await runLiveEditorTransition({
         intent, choice, prepare:viewModel.settleInteractions,
-        hasChanges:() => {const current=viewModel.getSnapshot();return current.drafts.length>0 && JSON.stringify([current.drafts,current.ambientExposure])!==savedPlanSignature.current;},
+        hasChanges:() => {
+          const current=viewModel.getSnapshot();
+          if(current.savedRevisionId || current.templatePlacements.length)return current.dirty;
+          return current.drafts.length>0 && JSON.stringify([current.drafts,current.ambientExposure])!==savedPlanSignature.current;
+        },
         save:() => save(), execute:executeIntent,
       });
       if (result === 'confirm') {setPendingIntent(intent); setPanel('exit');}
@@ -165,15 +173,30 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
     return () => back.remove();
   }, [active]);
 
-  async function save(): Promise<string | null> {
-    if (saveInFlight.current || savedNavigationStarted.current) return null;
+  async function save(kind: 'live' | 'liveProject' = prefersProject ? 'liveProject' : 'live'): Promise<string | null> {
+    if (saveInFlight.current || savedNavigationStarted.current || captureInFlight.current || recordingRef.current) return null;
     setError('');
-    const title=nameDraft.trim();
+    const title=kind==='liveProject' && nameDraft===t("我的实时灯光方案") && state.savedRevisionId
+      ? state.projectName : nameDraft.trim();
     if(!title){setError(t("请输入方案名称。"));return null;}
     const snapshot=viewModel.getSnapshot();
-    if(snapshot.session?.lifecycle!=='running'||snapshot.session.tracking!=='normal'||!snapshot.drafts.length){setError(t("请等待相机追踪稳定，并添加至少一盏灯。"));return null;}
+    if(kind==='live' && (snapshot.session?.lifecycle!=='running'||snapshot.session.tracking!=='normal'||!snapshot.drafts.length)){
+      setError(t("请等待相机追踪稳定，并添加至少一盏灯。"));return null;
+    }
     saveInFlight.current=true;setSaveBusy(true);
     try {
+      if(kind==='liveProject'){
+        const revisionId=await viewModel.save();
+        if(!revisionId)throw new Error(viewModel.getSnapshot().error??t("保存失败，请重试"));
+        const project=await localStore.projects.get(id);
+        if(project.name!==title){
+          await localStore.projects.updateMetadata(id,{name:title});
+          viewModel.projectRenamed(title);
+        }
+        const current=viewModel.getSnapshot();
+        savedPlanSignature.current=JSON.stringify([current.drafts,current.ambientExposure]);
+        return revisionId;
+      }
       await viewModel.flushDrafts();
       const pose=await viewModel.getLiveCameraPose();
       const current=viewModel.getSnapshot();
@@ -304,11 +327,13 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
     if (state.phase === 'error') return state.error || t("相机会话中断，请重新打开相机。");
     if (state.restorationPending || session?.tracking === 'relocalizing') return t("正在恢复相机追踪，请缓慢移动手机。");
     if (!session || session.lifecycle !== 'running') return t("等待相机会话启动。");
+    if (prefersProject && !readyToSaveProject) return t("空间地图暂时无法保存。请对准有纹理的固定物体，缓慢横移手机，再试一次。");
+    if (prefersProject) return t("灯光、环境亮度和场景位置会保存到本机项目。");
     if (!state.drafts.length) return t("添加至少一盏灯后即可保存方案。");
     if (session.tracking === 'normal') return t("将保存相对相机的灯位和参数，下次可在新场景套用。");
     return t("正在建立空间追踪，请对准有纹理的固定物体，缓慢移动手机。");
   }
-  const sheetTitle: Record<Exclude<Panel, null>, string> = {add:t("添加灯光"), manage:t("灯光管理"), adjust:light ? labels[light.kind ?? 'point'] : t("灯光参数"), environment:t("环境亮度"), savePlan:t("保存灯光方案"), plans:t("套用灯光方案"), switchCamera:t("翻转摄像头"), exit:t("离开实时布光？")};
+  const sheetTitle: Record<Exclude<Panel, null>, string> = {add:t("添加灯光"), manage:t("灯光管理"), adjust:light ? labels[light.kind ?? 'point'] : t("灯光参数"), environment:t("环境亮度"), savePlan:t(prefersProject?"保存项目":"保存灯光方案"), plans:t("套用灯光方案"), history:t("历史版本"), switchCamera:t("翻转摄像头"), exit:t("离开实时布光？")};
 
   return <View style={{flex:1, backgroundColor:paper, paddingTop:fullscreen ? 0 : insets.top}}>
     <Stack.Screen options={{headerShown:false, gestureEnabled:false}} />
@@ -316,7 +341,7 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
       <View style={styles.header}>
         <Pressable accessibilityLabel={t("返回")} onPress={() => {void requestTransition({kind:'back'});}} style={styles.iconButton}><WorkbenchIcon name="back" /></Pressable>
         <View style={{flex:1}}><Text style={styles.title}>{t("实时布光")}</Text><Text numberOfLines={1} style={styles.subtitle}>{session?.cameraFacing==='front'?t("前置"):t("后置")}{t("相机 · 拍摄存相册 · 灯位存方案")}</Text></View>
-        <Pressable accessibilityRole="button" disabled={!readyToSave} onPress={() => {setError(''); setPanel('savePlan');}} style={[styles.pill,{backgroundColor:ink,opacity:readyToSave?1:.45}]}><Text style={[styles.small,{color:'#FFF'}]}>{t("保存方案")}</Text></Pressable>
+        <Pressable accessibilityRole="button" disabled={!editable || recording || capturing} onPress={() => {setError(''); if(state.savedRevisionId)setName(state.projectName); setPanel('savePlan');}} style={[styles.pill,{backgroundColor:ink,opacity:editable&&!recording&&!capturing?1:.45}]}><Text style={[styles.small,{color:'#FFF'}]}>{t(prefersProject?"保存项目":"保存方案")}</Text></Pressable>
       </View>
       <View style={styles.tabs}>{([['relight',t("模拟光效")],['camera',t("原片")],['lightReference',t("灯位参考")]] as const).map(([mode, label]) => <Pressable accessibilityRole="tab" accessibilityState={{selected:state.renderMode === mode}} key={mode} onPress={() => {viewModel.setPreviewMode(mode); setComparing(false);}} style={[styles.tab, state.renderMode === mode && {backgroundColor:'#FFF'}]}><Text style={{color:state.renderMode === mode ? ink : muted, fontSize:12}}>{label}</Text></Pressable>)}</View>
     </> : null}
@@ -367,6 +392,7 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
         {panel === 'add' ? <><Action title={t("套用主体布光模板")} secondary disabled={!editable||capturing||recording} onPress={()=>openTemplates('library')} /><Text style={styles.help}>{t("选好灯型后，轻点画面放在前方 1 米处。")}</Text>{(['point','area','spot'] as const).map(kind => <Action key={kind} title={`＋ ${t(labels[kind])}`} disabled={!editable || enabledCount >= limit} onPress={() => place(kind)} />)}{enabledCount >= limit ? <><Text style={styles.help}>{t("最多同时启用 {limit} 盏灯，请先关闭其他灯光。", { limit })}</Text><Action title={t("管理灯光")} secondary onPress={() => setPanel('manage')} /></> : null}</> : null}
         {panel === 'manage' ? <>{state.drafts.length ? state.drafts.map((item,index) => <View key={item.lightId} style={{flexDirection:'row', alignItems:'center', gap:8, paddingVertical:9}}><LightIcon kind={item.kind ?? 'point'} /><Pressable style={{flex:1}} onPress={() => {viewModel.selectLight(item.lightId); setPanel('adjust');}}><Text style={styles.small}>{t(labels[item.kind ?? 'point'])} {index + 1}{item.lightId === state.selectedLightId ? t(" · 已选中") : ''}</Text></Pressable><Switch accessibilityLabel={t("启用灯光 {n}", { n: index + 1 })} disabled={!editable || (item.enabled === false && enabledCount >= limit)} value={item.enabled !== false} onValueChange={() => viewModel.toggleLight(item.lightId)} trackColor={{true:lime}} /><Pressable accessibilityLabel={t("删除灯光 {n}", { n: index + 1 })} disabled={!editable} onPress={() => viewModel.deleteLight(item.lightId)} style={{padding:10}}><Ionicons name="trash-outline" color="#A35338" size={19} /></Pressable></View>) : <Text style={styles.help}>{t("还没有灯光，轻点画面即可放置第一盏灯。")}</Text>}<Action title={t("添加灯光")} disabled={!editable || enabledCount >= limit} onPress={() => setPanel('add')} /></> : null}
         {panel === 'manage' ? <>
+          {history.length ? <Action title={t("查看历史版本")} secondary disabled={!editable||recording||capturing} onPress={()=>setPanel('history')}/> : null}
           <Action title={t("存为主体布光模板")} disabled={!editable||capturing||recording||!state.drafts.length} onPress={()=>openTemplates('save')} />
           {state.templatePlacements.map((placement,index)=><Action key={index} title={t("重新打开模板灯组 {n}",{n:index+1})} secondary disabled={!editable||capturing||recording} onPress={()=>openTemplates('library',placement)}/>)}
         </>:null}
@@ -385,9 +411,30 @@ export function LiveEditorScreen({id, viewModel, localStore, active, fresh = fal
           <Action title={t("完成调整")} onPress={closePanel} />
         </> : null}
         {panel === 'plans' ? <><Text style={styles.help}>{t("以当前相机位置还原灯位，换场景后可继续调整。")}</Text>{plansBusy?<ActivityIndicator color={ink}/>:availablePlans.length?availablePlans.map(plan=><Action key={plan.id} title={t("{name} · {n} 盏灯", { name: plan.name, n: plan.lights })} secondary disabled={!editable||applyingPlan} onPress={()=>{void applyPlan(plan.id);}}/>):<Text style={styles.help}>{t("还没有实时灯光方案。")}</Text>}</> : null}
-        {panel === 'savePlan' ? <><Text style={styles.help}>{t("{name} · {n} 盏灯", { name: displayedName, n: state.drafts.length })}</Text><TextInput accessibilityLabel={t("方案名称")} value={nameDraft} onChangeText={setName} placeholder={t("输入方案名称")} style={styles.input} /><Action title={t("保存灯光方案")} disabled={!readyToSave} onPress={() => {void save().then(revision => {if (revision) finishSaving(nameDraft.trim());});}} /></> : null}
-        {panel === 'switchCamera' ? <><Text style={styles.help}>{t("切换到")}{session?.cameraFacing==='front'?t("后置"):t("前置")}{t("相机后，当前场景的灯位会清空。已保存的方案仍可在新场景套用。")}</Text>{unsavedLights?<Action title={t("保存方案并切换")} disabled={!readyToSave} onPress={()=>{void performCameraSwitch(true);}}/>:null}<Action title={unsavedLights?t("不保存，直接切换"):t("切换摄像头")} secondary={unsavedLights} onPress={()=>{void performCameraSwitch(false);}}/><Action title={t("取消")} secondary onPress={closePanel}/></> : null}
-        {panel === 'exit' && pendingIntent ? <><Text style={styles.help}>{t("当前灯光还没有保存为方案。保存后可在新场景套用。")}</Text><Action title={t("保存方案并离开")} disabled={!readyToSave} onPress={() => {void requestTransition(pendingIntent, 'save');}} /><Action title={t("继续编辑")} disabled={transitionBusy} secondary onPress={() => {void requestTransition(pendingIntent, 'continue');}} /><Pressable disabled={state.busy || transitionBusy} onPress={() => {void requestTransition(pendingIntent, 'discard');}} style={{alignItems:'center',padding:17}}><Text style={{color:'#A35338',fontSize:13}}>{t("不保存并离开")}</Text></Pressable></> : null}
+        {panel === 'history' ? <>
+          {history.map(revision=><Action key={revision.revisionId}
+            title={t("{name} · {n} 盏灯",{name:new Date(revision.createdAt).toLocaleString(),n:revision.lights.length})}
+            secondary disabled={!editable || recording || capturing}
+            onPress={()=>{void requestTransition({kind:'history',revisionId:revision.revisionId});}}/>)}
+        </> : null}
+        {panel === 'savePlan' ? <>
+          <Text style={styles.help}>{t("{name} · {n} 盏灯",{name:displayedName,n:state.drafts.length})}</Text>
+          <TextInput accessibilityLabel={t(prefersProject?"项目名称":"方案名称")} value={nameDraft} onChangeText={setName} style={styles.input}/>
+          <Action title={t("保存项目")} secondary={!prefersProject} disabled={!readyToSaveProject}
+            onPress={()=>{void save('liveProject').then(revision=>{
+              if(revision)finishSaving(viewModel.getSnapshot().projectName || nameDraft.trim(),'liveProject');
+            });}}/>
+          <Action title={t("保存灯光方案")} secondary={prefersProject} disabled={!readyToSave}
+            onPress={()=>{void save('live').then(revision=>{if(revision)finishSaving(nameDraft.trim(),'live');});}}/>
+          <Action title={t("导出灯光信息")} secondary disabled={!readyToSaveProject}
+            onPress={()=>{void save('liveProject').then(revisionId=>{
+              if(!revisionId)return;
+              closePanel();
+              router.push({pathname:'/export/[id]',params:{id,revisionId,type:'lights'}});
+            });}}/>
+        </> : null}
+        {panel === 'switchCamera' ? <><Text style={styles.help}>{t("切换到")}{session?.cameraFacing==='front'?t("后置"):t("前置")}{t("相机后，当前场景的灯位会清空。已保存的方案仍可在新场景套用。")}</Text>{unsavedLights?<Action title={t(prefersProject?"保存项目并切换":"保存方案并切换")} disabled={prefersProject?!readyToSaveProject:!readyToSave} onPress={()=>{void performCameraSwitch(true);}}/>:null}<Action title={unsavedLights?t("不保存，直接切换"):t("切换摄像头")} secondary={unsavedLights} onPress={()=>{void performCameraSwitch(false);}}/><Action title={t("取消")} secondary onPress={closePanel}/></> : null}
+        {panel === 'exit' && pendingIntent ? <><Text style={styles.help}>{t(prefersProject?"当前布光有未保存的更改。":"当前灯光还没有保存为方案。保存后可在新场景套用。")}</Text><Action title={t(prefersProject?"保存项目并离开":"保存方案并离开")} disabled={prefersProject?!readyToSaveProject:!readyToSave} onPress={() => {void requestTransition(pendingIntent, 'save');}} /><Action title={t("继续编辑")} disabled={transitionBusy} secondary onPress={() => {void requestTransition(pendingIntent, 'continue');}} /><Pressable disabled={state.busy || transitionBusy} onPress={() => {void requestTransition(pendingIntent, 'discard');}} style={{alignItems:'center',padding:17}}><Text style={{color:'#A35338',fontSize:13}}>{t("不保存并离开")}</Text></Pressable></> : null}
         {error || state.error ? <Text accessibilityRole="alert" style={{color:'#A34534', fontSize:12, marginTop:12}}>{error || state.error}</Text> : null}
       </ScrollView>
     </View></View> : null}

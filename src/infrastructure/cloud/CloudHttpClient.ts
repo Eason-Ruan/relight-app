@@ -27,6 +27,7 @@ export class CloudHttpClient implements CloudApi{
     const timer=setTimeout(abort,rangeStart!==undefined?120000:60000);
     try{
       const response=await this.http(this.root+path,{method,headers:{
+        'X-Relight-Template-Version':'3',
         ...(lease?{Authorization:'Bearer '+lease.token}:{}),
         ...(rangeStart===undefined?{}:{Range:`bytes=${rangeStart}-${rangeStart+assetChunkSize-1}`}),
         ...(body!==undefined?{'Content-Type':body instanceof Uint8Array?'application/octet-stream':'application/json'}:{})},

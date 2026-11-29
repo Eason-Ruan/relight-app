@@ -17,6 +17,20 @@ import {canonical,copy,object,validateCloudMutation} from '../src/features/cloud
 export const digest=(s:string|Uint8Array)=>createHash('sha256').update(s).digest('hex');
 interface AssetRow{metadata_json:string;object_key:string;ready:number}
 interface ProjectRow{remote_version:string;document_json:string}
+
+const isLegacyPreset=(preset:PresetRevisionDTO)=>preset.schemaVersion<3 && preset.cylinderTemplate===undefined;
+const isInFrame=(u:number,v:number)=>u>=0 && u<=1 && v>=0 && v<=1;
+const isLegacyGroup=(group:LibrarySnapshot['photoGroups'][number])=>
+  group.lights.every(light=>light.aimTarget===undefined && isInFrame(light.u,light.v));
+const isLegacyLibraryPreset=(preset:LibrarySnapshot['presets'][number])=>preset.revisions.every(isLegacyPreset);
+
+function legacyProject(doc:CloudDocument):CloudDocument|undefined{
+  if(doc.presets.some(preset=>!isLegacyPreset(preset)) ||
+    doc.revisions.some(revision=>revision.templatePlacements?.length || revision.lights.some(light=>
+      light.aimTarget!==undefined || (light.space==='imageUV' && !isInFrame(light.pose.u,light.pose.v)))))return undefined;
+  return {...doc,revisions:doc.revisions.map(({templatePlacements:_,...revision})=>revision)};
+}
+
 export class CloudService{
   readonly db:CloudDatabase;
   readonly email?:EmailAuth;
@@ -237,24 +251,57 @@ export class CloudService{
     requireInput(before.project.createdAt===after.project.createdAt&&before.project.sourceAssetId===after.project.sourceAssetId,'project.immutable');
     for(const key of ['revisions','maps','presets','assets'] as const){
       const identifier={revisions:'revisionId',maps:'mapId',presets:'presetRevisionId',assets:'assetId'}[key];
-      const next=new Map(after[key].map(v=>[(v as unknown as Record<string,string>)[identifier],canonical(v)]));
-      for(const item of before[key])requireInput(next.get((item as unknown as Record<string,string>)[identifier])===canonical(item),'history.immutable');
+      const immutable=(item:typeof before[typeof key][number])=>{
+        if('templatePlacements' in item && item.templatePlacements?.length===0){
+          const {templatePlacements:_,...revision}=item;
+          return canonical(revision);
+        }
+        return canonical(item);
+      };
+      const next=new Map(after[key].map(v=>[(v as unknown as Record<string,string>)[identifier],immutable(v)]));
+      for(const item of before[key])requireInput(next.get((item as unknown as Record<string,string>)[identifier])===immutable(item),'history.immutable');
     }
   }
-  getProject(identity:CloudIdentity,id:string):CloudRecord{
+  getProject(identity:CloudIdentity,id:string,templateAware=true):CloudRecord{
     validateId(id);const p=this.db.raw.prepare('SELECT * FROM projects WHERE user_id=? AND project_id=?').get(identity.user.userId,id) as ProjectRow|undefined;
-    if(!p)throw new BusinessError('NOT_FOUND','Cloud project not found.');return {remoteVersion:p.remote_version,document:JSON.parse(p.document_json)};
+    if(!p)throw new BusinessError('NOT_FOUND','Cloud project not found.');
+    const stored=JSON.parse(p.document_json) as CloudDocument;
+    const document=templateAware?stored:legacyProject(stored);
+    if(!document)throw new BusinessError('INVALID_INPUT','此项目使用了新版布光功能，请更新 App 后打开。');
+    return {remoteVersion:p.remote_version,document};
   }
-  listProjects(identity:CloudIdentity,cursor?:string){
+  listProjects(identity:CloudIdentity,cursor?:string,templateAware=true){
     if(cursor)validateId(cursor);
     const rows=this.db.raw.prepare('SELECT * FROM projects WHERE user_id=? AND project_id>? ORDER BY project_id LIMIT 51').all(identity.user.userId,cursor??'') as unknown as (ProjectRow&{project_id:string})[];
-    return {projects:rows.slice(0,50).map(p=>({remoteVersion:p.remote_version,document:JSON.parse(p.document_json) as CloudDocument})),...(rows.length>50?{nextCursor:rows[49].project_id}:{})};
+    const projects=rows.slice(0,50).flatMap(row=>{
+      const stored=JSON.parse(row.document_json) as CloudDocument;
+      const document=templateAware?stored:legacyProject(stored);
+      return document?[{remoteVersion:row.remote_version,document}]:[];
+    });
+    // Advance by the database rows so a page containing only newer projects still makes progress.
+    return {projects,...(rows.length>50?{nextCursor:rows[49].project_id}:{})};
   }
-  backupLibrary(identity:CloudIdentity,input:unknown){
+  backupLibrary(identity:CloudIdentity,input:unknown,templateAware=true){
     validateLibrarySnapshot(input);requireInput(input.workspaceId===identity.workspaceId,'library.workspace');
-    const document=canonical(this.withoutDeletedLibraryItems(identity,input));requireInput(Buffer.byteLength(document)<=1024*1024,'library.maxBytes');
-    const fingerprint=digest(document);
     return this.db.transaction(()=>{
+      let snapshot=this.withoutDeletedLibraryItems(identity,input);
+      if(!templateAware){
+        const latest=this.listLibrary(identity)[0];
+        if(latest){
+          const current=this.readLibrary(identity,latest.backupId);
+          const photoGroups=current.photoGroups.filter(group=>!isLegacyGroup(group));
+          const presets=current.presets.filter(preset=>!isLegacyLibraryPreset(preset));
+          const hiddenIds=new Set([...photoGroups.map(group=>group.id),...presets.map(preset=>preset.presetId)]);
+          snapshot={...snapshot,
+            photoGroups:[...snapshot.photoGroups.filter(group=>!hiddenIds.has(group.id)),...photoGroups],
+            presets:[...snapshot.presets.filter(preset=>!hiddenIds.has(preset.presetId)),...presets],
+            favorites:[...new Set([...snapshot.favorites,...current.favorites.filter(id=>hiddenIds.has(id))])],
+          };
+        }
+      }
+      validateLibrarySnapshot(snapshot);
+      const document=canonical(snapshot);requireInput(Buffer.byteLength(document)<=1024*1024,'library.maxBytes');
+      const fingerprint=digest(document);
       const old=this.db.raw.prepare('SELECT backup_id,created_at FROM library_backups WHERE user_id=? AND fingerprint=?').get(identity.user.userId,fingerprint) as {backup_id:string;created_at:string}|undefined;
       if(old)return {backupId:old.backup_id,createdAt:old.created_at};
       const backupId=randomUUID(),createdAt=new Date(this.now()).toISOString();
@@ -266,10 +313,17 @@ export class CloudService{
   listLibrary(identity:CloudIdentity){
     return this.db.raw.prepare('SELECT backup_id,created_at FROM library_backups WHERE user_id=? ORDER BY created_at DESC,backup_id DESC LIMIT 100').all(identity.user.userId).map(r=>({backupId:String(r.backup_id),createdAt:String(r.created_at)}));
   }
-  readLibrary(identity:CloudIdentity,id:string){
+  readLibrary(identity:CloudIdentity,id:string,templateAware=true){
     validateId(id);const r=this.db.raw.prepare('SELECT document_json FROM library_backups WHERE user_id=? AND backup_id=?').get(identity.user.userId,id) as {document_json:string}|undefined;
     if(!r)throw new BusinessError('NOT_FOUND','Library backup not found.');
-    return this.withoutDeletedLibraryItems(identity,JSON.parse(r.document_json) as LibrarySnapshot);
+    const snapshot=this.withoutDeletedLibraryItems(identity,JSON.parse(r.document_json) as LibrarySnapshot);
+    if(templateAware)return snapshot;
+    const hiddenIds=new Set([
+      ...snapshot.photoGroups.filter(group=>!isLegacyGroup(group)).map(group=>group.id),
+      ...snapshot.presets.filter(preset=>!isLegacyLibraryPreset(preset)).map(preset=>preset.presetId),
+    ]);
+    return {...snapshot,photoGroups:snapshot.photoGroups.filter(group=>!hiddenIds.has(group.id)),
+      presets:snapshot.presets.filter(preset=>!hiddenIds.has(preset.presetId)),favorites:snapshot.favorites.filter(id=>!hiddenIds.has(id))};
   }
   private withoutDeletedLibraryItems(identity:CloudIdentity,snapshot:LibrarySnapshot):LibrarySnapshot{
     const deleted=new Set((this.db.raw.prepare('SELECT item_id FROM library_deletions WHERE user_id=?').all(identity.user.userId) as {item_id:string}[]).map(row=>row.item_id));
@@ -307,13 +361,17 @@ export class CloudService{
       return id;
     });
   }
-  browse(query:string,cursor?:string){
+  browse(query:string,cursor?:string,templateAware=true){
     requireInput(query.length<=120,'query');if(cursor)validateId(cursor);
-    const rows=this.db.raw.prepare("SELECT * FROM publications WHERE instr(lower(name),lower(?))>0 AND publication_id>? ORDER BY publication_id LIMIT 51").all(query,cursor??'') as {publication_id:string;author_id:string;preset_json:string;name:string;published_at:string}[];
+    const legacyClause=templateAware?'':" AND json_extract(preset_json,'$.schemaVersion')<3 AND json_type(preset_json,'$.cylinderTemplate') IS NULL";
+    const rows=this.db.raw.prepare("SELECT * FROM publications WHERE instr(lower(name),lower(?))>0 AND publication_id>?"+legacyClause+" ORDER BY publication_id LIMIT 51").all(query,cursor??'') as {publication_id:string;author_id:string;preset_json:string;name:string;published_at:string}[];
     return {presets:rows.slice(0,50).map(p=>{const v=JSON.parse(p.preset_json) as PresetRevisionDTO;return {publicationId:p.publication_id,authorId:p.author_id,presetId:v.presetId,presetRevisionId:v.presetRevisionId,name:p.name,publishedAt:p.published_at};}),...(rows.length>50?{nextCursor:rows[49].publication_id}:{})};
   }
-  publicRevision(id:string){
+  publicRevision(id:string,templateAware=true){
     validateId(id);const rows=this.db.raw.prepare("SELECT preset_json FROM publications WHERE json_extract(preset_json,'$.presetRevisionId')=?").get(id) as {preset_json:string}|undefined;
-    if(!rows)throw new BusinessError('NOT_FOUND','Community version not found.');return JSON.parse(rows.preset_json) as PresetRevisionDTO;
+    if(!rows)throw new BusinessError('NOT_FOUND','Community version not found.');
+    const preset=JSON.parse(rows.preset_json) as PresetRevisionDTO;
+    if(!templateAware && !isLegacyPreset(preset))throw new BusinessError('INVALID_INPUT','此布光模板需要新版 App。');
+    return preset;
   }
 }

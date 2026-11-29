@@ -13,6 +13,7 @@ export default function SavedScreen() {
   const insets = useSafeAreaInsets();
   const { t } = useLocale();
   const live = kind === 'live';
+  const liveProject = kind === 'liveProject';
 
   function goHome() {
     if (router.canDismiss()) router.dismissAll();
@@ -32,9 +33,9 @@ export default function SavedScreen() {
 
         <View style={{ alignSelf: 'stretch', backgroundColor: paper, borderRadius: 14, padding: 14, marginTop: 18, gap: 9 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
-            <Ionicons name={live ? 'videocam-outline' : 'image-outline'} size={15} color={muted} />
+            <Ionicons name={live || liveProject ? 'videocam-outline' : 'image-outline'} size={15} color={muted} />
             <Text style={{ color: muted, fontSize: 11, width: 42 }}>{t('类型')}</Text>
-            <Text style={{ color: ink, fontSize: 12, fontWeight: '700', flex: 1 }} numberOfLines={1}>{live ? t('实时布光方案') : t('照片布光')}</Text>
+            <Text style={{ color: ink, fontSize: 12, fontWeight: '700', flex: 1 }} numberOfLines={1}>{live ? t('实时布光方案') : liveProject ? t('实时布光') : t('照片布光')}</Text>
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
             <Ionicons name="pricetag-outline" size={15} color={muted} />

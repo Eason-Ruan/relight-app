@@ -1,5 +1,6 @@
 import type {SqlDatabase} from './SqlDatabase';
 import {validateLibrarySnapshot,type LibrarySnapshot} from '../../features/cloud/library';
+import {canonical} from '../../features/cloud/validation';
 import {validateId,requireInput} from '../../core/models/validation';
 export class SqlLibrary{
  constructor(private db:SqlDatabase,private workspaceId:string,private id:()=>string,private now:()=>string,private changed:()=>void){}
@@ -66,12 +67,26 @@ export class SqlLibrary{
        await c.run('INSERT INTO photo_light_groups VALUES(?,?,?,?,?)',[g.id,this.workspaceId,g.name,JSON.stringify(g.lights),g.createdAt]);imported++;
      }
      for(const p of s.presets){
-       const prior=await c.get<{workspace_id:string}>('SELECT workspace_id FROM presets WHERE preset_id=?',[p.presetId]);
-       if(prior){requireInput(prior.workspace_id===this.workspaceId,'preset.workspace');continue;}
+       const prior=await c.get<{workspace_id:string;head_preset_revision_id:string|null;deleted_at:string|null}>('SELECT workspace_id,head_preset_revision_id,deleted_at FROM presets WHERE preset_id=?',[p.presetId]);
+       if(prior)requireInput(prior.workspace_id===this.workspaceId,'preset.workspace');
+       if(prior?.deleted_at)continue;
        const createdAt=p.revisions[0].createdAt;
-       await c.run('INSERT INTO presets(preset_id,workspace_id,name,head_preset_revision_id,created_at,updated_at) VALUES(?,?,?,?,?,?)',[p.presetId,this.workspaceId,p.name,p.headPresetRevisionId,createdAt,createdAt]);
-       for(const r of p.revisions)await c.run('INSERT INTO preset_revisions(preset_revision_id,workspace_id,preset_id,schema_version,light_intents_json,cylinder_template_json,created_at) VALUES(?,?,?,?,?,?,?)',[r.presetRevisionId,this.workspaceId,p.presetId,r.schemaVersion,JSON.stringify(r.lightIntents),r.cylinderTemplate?JSON.stringify(r.cylinderTemplate):null,r.createdAt]);
-       imported++;
+       if(!prior)await c.run('INSERT INTO presets(preset_id,workspace_id,name,created_at,updated_at) VALUES(?,?,?,?,?)',[p.presetId,this.workspaceId,p.name,createdAt,createdAt]);
+       for(const r of p.revisions){
+         const existing=await c.get<{preset_id:string;workspace_id:string;schema_version:number;light_intents_json:string;cylinder_template_json:string|null;created_at:string}>('SELECT * FROM preset_revisions WHERE preset_revision_id=?',[r.presetRevisionId]);
+         if(existing){
+           requireInput(existing.workspace_id===this.workspaceId && existing.preset_id===p.presetId &&
+             existing.schema_version===r.schemaVersion && existing.created_at===r.createdAt &&
+             canonical(JSON.parse(existing.light_intents_json))===canonical(r.lightIntents) &&
+             canonical(JSON.parse(existing.cylinder_template_json??'null'))===canonical(r.cylinderTemplate??null),'preset.immutable');
+           continue;
+         }
+         await c.run('INSERT INTO preset_revisions(preset_revision_id,workspace_id,preset_id,schema_version,light_intents_json,cylinder_template_json,created_at) VALUES(?,?,?,?,?,?,?)',[r.presetRevisionId,this.workspaceId,p.presetId,r.schemaVersion,JSON.stringify(r.lightIntents),r.cylinderTemplate?JSON.stringify(r.cylinderTemplate):null,r.createdAt]);
+       }
+       if(!prior?.head_preset_revision_id){
+         await c.run('UPDATE presets SET name=?,head_preset_revision_id=?,updated_at=? WHERE preset_id=?',[p.name,p.headPresetRevisionId,this.now(),p.presetId]);
+         imported++;
+       }
      }
      await c.run('INSERT INTO library_restores VALUES(?,?,?)',[this.workspaceId,backupId,this.now()]);
      return {imported,alreadyImported:false,favoritesRestored:favoritesWrite.changes>0};

@@ -35,9 +35,10 @@ export interface RevisionRow {
   map_id: string | null; schema_version: number; created_at: string; lights_json: string; ambient_exposure: number | null; template_placements_json: string | null;
 }
 export function revisionDTO(r: RevisionRow): LightingRevisionDTO {
+  const placements = JSON.parse(r.template_placements_json ?? '[]') as NonNullable<LightingRevisionDTO['templatePlacements']>;
   return { revisionId: r.revision_id, projectId: r.project_id, schemaVersion: r.schema_version, createdAt: r.created_at,
     ...(r.ambient_exposure != null ? {ambientExposure:r.ambient_exposure} : {}),
-    ...(r.template_placements_json ? {templatePlacements:JSON.parse(r.template_placements_json) as LightingRevisionDTO['templatePlacements']} : {}),
+    ...(placements.length ? {templatePlacements:placements} : {}),
     lights: JSON.parse(r.lights_json) as LightingRevisionDTO['lights'],
     ...(r.parent_revision_id ? { parentRevisionId: r.parent_revision_id } : {}),
     ...(r.source_preset_revision_id ? { sourcePresetRevisionId: r.source_preset_revision_id } : {}),

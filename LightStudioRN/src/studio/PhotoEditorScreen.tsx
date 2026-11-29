@@ -76,7 +76,10 @@ export function PhotoEditorScreen({ id, uri, sourceAssetId, localStore, revision
   const templateEditing=useRef(false);
   const openedInitialPreset=useRef<string | undefined>(undefined);
   const openTemplates=useCallback((mode:'save'|'library',placement:TemplatePlacement|null=null,presetId?:string)=>{
-    if(!previewReady||saveInFlight.current||transaction.current||templateEditing.current)return;
+    if(!previewReady||saveInFlight.current||templateEditing.current)return;
+    // Opening another editor confirms the current single-light edit.
+    if(transaction.current?.kind==='edit')transaction.current=null;
+    if(transaction.current)return;
     templateEditing.current=true;
     setReopenTemplate(placement);setInitialPresetId(presetId);setPanel(null);setTemplateMode(mode);
     setComparing(false);setViewMode('relight');

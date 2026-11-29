@@ -20,6 +20,7 @@ export function createCloudServer(service:CloudService,log:(entry:{requestId:str
     try{
       const url=new URL(request.url??'/', 'http://localhost'),parts=url.pathname.split('/').filter(Boolean).map(p=>{try{return decodeURIComponent(p);}catch{throw new BusinessError('INVALID_INPUT','Invalid URL encoding.');}});
       const method=request.method??'';
+      const templateAware=request.headers['x-relight-template-version']==='3';
       if(method==='GET'&&url.pathname==='/health'){service.db.raw.prepare('SELECT 1').get();send({status:'ok',apiVersion:'1'});return;}
       if(method==='GET'&&url.pathname==='/v1/config'){send(service.configuration());return;}
       if(parts[0]!=='v1')throw new BusinessError('NOT_FOUND','Endpoint not found.');
@@ -90,20 +91,20 @@ export function createCloudServer(service:CloudService,log:(entry:{requestId:str
       }
       if(method==='POST'&&url.pathname==='/v1/sync/operations'){send(service.mutate(identity,await json(request)));return;}
       if(parts[1]==='projects'&&method==='GET'){
-        if(parts.length===2){send(service.listProjects(identity,url.searchParams.get('cursor')??undefined));return;}
-        if(parts.length===3){send(service.getProject(identity,parts[2]));return;}
+        if(parts.length===2){send(service.listProjects(identity,url.searchParams.get('cursor')??undefined,templateAware));return;}
+        if(parts.length===3){send(service.getProject(identity,parts[2],templateAware));return;}
       }
       if(parts[1]==='library'){
-        if(parts.length===2&&method==='POST'){send(service.backupLibrary(identity,await json(request)),201);return;}
+        if(parts.length===2&&method==='POST'){send(service.backupLibrary(identity,await json(request),templateAware),201);return;}
         if(parts.length===2&&method==='GET'){send(service.listLibrary(identity));return;}
         if(parts.length===3&&parts[2]==='deletions'&&method==='GET'){send(service.listLibraryDeletions(identity));return;}
         if(parts.length===4&&parts[2]==='items'&&method==='DELETE'){send(service.deleteLibraryItem(identity,parts[3]));return;}
-        if(parts.length===3&&method==='GET'){send(service.readLibrary(identity,parts[2]));return;}
+        if(parts.length===3&&method==='GET'){send(service.readLibrary(identity,parts[2],templateAware));return;}
       }
       if(parts[1]==='community'){
-        if(parts.length===2&&method==='GET'){send(service.browse(url.searchParams.get('q')??'',url.searchParams.get('cursor')??undefined));return;}
+        if(parts.length===2&&method==='GET'){send(service.browse(url.searchParams.get('q')??'',url.searchParams.get('cursor')??undefined,templateAware));return;}
         if(parts.length===2&&method==='POST'){send({publicationId:service.publish(identity,await json(request))},201);return;}
-        if(parts.length===4&&parts[2]==='revisions'&&method==='GET'){send(service.publicRevision(parts[3]));return;}
+        if(parts.length===4&&parts[2]==='revisions'&&method==='GET'){send(service.publicRevision(parts[3],templateAware));return;}
       }
       throw new BusinessError('NOT_FOUND','Endpoint not found.');
     }catch(error){

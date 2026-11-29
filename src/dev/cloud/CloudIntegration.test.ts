@@ -470,14 +470,42 @@ it('syncs portable cylinder templates, multiple applications and offcanvas aim t
   const snapshot={...photoLightsToSnapshot([{id:'left',kind:'point',u:-2,v:3,zPreview:1,intensity:1,rgb:[1,1,1],aimTarget:{x:0,y:1,z:0}},{id:'right',kind:'point',u:2,v:-1,zPreview:1,intensity:1,rgb:[1,1,1]}]),
     templatePlacements:[{presetRevisionId:template.presetRevisionId,cylinder:{space:'imageUV' as const,center:{x:0,y:0,z:0},diameter:.4,height:.8,yaw:0},lightIds:['left'],sourceLightIds:['key']},{presetRevisionId:template.presetRevisionId,cylinder:{space:'imageUV' as const,center:{x:1,y:0,z:0},diameter:.8,height:1.6,yaw:1},lightIds:['right'],sourceLightIds:['key']}]};
   const head=await store.projects.commitRevision(p.projectId,revision,snapshot);
+  const ordinary=await a.project('ordinary photo');
+  const ordinaryHead=await store.projects.commitRevision(ordinary.p.projectId,ordinary.revision,{...imageSnapshotFixture(),templatePlacements:[]});
   await a.services().synchronize(store.workspace.workspaceId);
+  const ordinaryRemote=await a.auth.client().getProject(ordinary.p.projectId);
+  expect(ordinaryRemote.document.revisions.find(item=>item.revisionId===ordinaryHead)).not.toHaveProperty('templatePlacements');
   const remote=await a.auth.client().getProject(p.projectId);
   expect(remote.document.presets[0].cylinderTemplate).toEqual(cylinderTemplate);
   expect(remote.document.revisions.find(r=>r.revisionId===head)).toMatchObject({lights:snapshot.lights,templatePlacements:snapshot.templatePlacements});
   const b=await h.device('cylinder-alice');await b.services().pull(p.projectId);
   expect((await b.auth.store.projects.getRevision(head)).templatePlacements).toEqual(snapshot.templatePlacements);
   expect((await b.auth.store.projects.prepareRestore(p.projectId,head)).snapshot.lights).toEqual(snapshot.lights);
+  const updated=await store.presets.saveFromCylinderTemplate({...cylinderTemplate,diameter:.7},{
+    name:'Cylinder latest',presetId:template.presetId,expectedHead:template.presetRevisionId,
+  });
+  await store.library.setFavorites([template.presetId]);
   const receipt=await a.auth.client().backupLibrary(await store.library.snapshot());
+  const projectFirst=b.auth.store;
+  expect(await projectFirst.library.mergeCloudBackup(receipt.backupId,await b.auth.client().readLibrary(receipt.backupId),true)).toMatchObject({imported:3});
+  expect(await projectFirst.presets.get(template.presetId)).toMatchObject({name:'Cylinder latest',headPresetRevisionId:updated.presetRevisionId});
+  expect(await projectFirst.presets.getRevision(updated.presetRevisionId)).toEqual(updated);
+
+  const legacyClient=await h.device('cylinder-alice',(input,init)=>{
+    const headers=new Headers(init?.headers);
+    headers.delete('X-Relight-Template-Version');
+    return fixtureFetch(input,{...init,headers});
+  });
+  const legacyApi=legacyClient.auth.client();
+  expect((await legacyApi.listProjects()).projects.map(item=>item.document.project.projectId)).toEqual([ordinary.p.projectId]);
+  await expect(legacyApi.getProject(p.projectId)).rejects.toMatchObject({code:'INVALID_INPUT'});
+  const visibleLibrary=await legacyApi.readLibrary(receipt.backupId);
+  expect(visibleLibrary.presets.map(item=>item.presetId)).toEqual([camera.presetId]);
+  expect(visibleLibrary.favorites).toEqual([]);
+  const legacyReceipt=await legacyApi.backupLibrary({...visibleLibrary,favorites:[camera.presetId]});
+  const fullAfterLegacyWrite=await a.auth.client().readLibrary(legacyReceipt.backupId);
+  expect(fullAfterLegacyWrite.presets.find(item=>item.presetId===template.presetId)?.headPresetRevisionId).toBe(updated.presetRevisionId);
+  expect(fullAfterLegacyWrite.favorites).toEqual([camera.presetId,template.presetId]);
   const fresh=await h.device('cylinder-alice');
   const backup=await fresh.auth.client().readLibrary(receipt.backupId);
   const library=fresh.auth.store.library;
@@ -491,4 +519,6 @@ it('syncs portable cylinder templates, multiple applications and offcanvas aim t
   expect(instantiateLivePlan(restoredCamera,{positionM:{x:0,y:0,z:0},orientationQuat:[0,0,0,1]},()=> 'new-light').lights).toHaveLength(1);
   const publication=await a.auth.client().publish('Cylinder',template);
   expect(publication).toBeDefined();
+  expect((await legacyApi.browse('Cylinder')).presets).toEqual([]);
+  expect((await a.auth.client().browse('Cylinder')).presets).toHaveLength(1);
 });

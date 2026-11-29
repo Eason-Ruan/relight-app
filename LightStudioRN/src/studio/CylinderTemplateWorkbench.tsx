@@ -159,7 +159,7 @@ export function CylinderTemplateWorkbench({
               head: root.headPresetRevisionId,
               revision: revision.presetRevisionId,
               payload: revision.cylinderTemplate,
-            });
+            }, settled);
         }
         if (initialPresetId) {
           const root = await store.presets.get(initialPresetId);
@@ -167,7 +167,7 @@ export function CylinderTemplateWorkbench({
           if (active && revision.cylinderTemplate) await choose({
             id: root.presetId, name: root.name, head: root.headPresetRevisionId,
             revision: revision.presetRevisionId, payload: revision.cylinderTemplate,
-          });
+          }, settled);
         }
         if (mode === 'save' && active) {
           const initial = observedCylinder ?? {
@@ -243,46 +243,51 @@ export function CylinderTemplateWorkbench({
       }
     })();
   }, [busy, step, trial, exposure, maxLights, resolved, t]);
-  async function choose(entry: Entry) {
-    const sourceIds =
-      initialPlacement?.sourceLightIds ??
-      initialPlacement?.lightIds.map((_, index) => entry.payload.lights[index]?.lightId);
-    const reopening = initialPlacement?.presetRevisionId === entry.revision;
-    if (reopening)
-      entry = {
-        ...entry,
-        payload: {
-          ...entry.payload,
-          lights: entry.payload.lights.filter((light) => sourceIds?.includes(light.lightId)),
-        },
-      };
-    setError('');
-    setUseTemplateExposure(false);
-    setSelected(entry);
-    setCombine(initialPlacement ? 'append' : 'replace');
-    setToggles({});
-    setIds(
-      entry.payload.lights.map((light, index) =>
-        reopening
-          ? initialPlacement!.lightIds[sourceIds!.indexOf(light.lightId)]
-          : `template-${Date.now()}-${index}`,
-      ),
-    );
-    const initial = cylinder ?? {
-      space,
-      center: {x: 0, y: space === 'arWorld' ? 0.75 : 0, z: space === 'arWorld' ? -1 : 1},
-      diameter: 0.6,
-      height: 1.5,
-      yaw: 0,
-    };
-    setCylinder(initial);
-    setStep('place');
+  async function choose(entry: Entry, draft = baseline) {
+    if (!draft) return;
+    setBusy(true);
     try {
+      const reopening = initialPlacement?.presetRevisionId === entry.revision;
+      const initial = cylinder ?? {
+        space,
+        center: {x: 0, y: space === 'arWorld' ? 0.75 : 0, z: space === 'arWorld' ? -1 : 1},
+        diameter: 0.6,
+        height: 1.5,
+        yaw: 0,
+      };
+      let lightIds = entry.payload.lights.map((_, index) => `template-${Date.now()}-${index}`);
+      if (reopening) {
+        const placement = initialPlacement!;
+        const sourceIds = placement.sourceLightIds ?? entry.payload.lights.map(light => light.lightId);
+        const members = placement.lightIds.flatMap((lightId, index) => {
+          const light = draft.lights.find(item => item.lightId === lightId);
+          return light && sourceIds[index] ? [{light, sourceId: sourceIds[index]}] : [];
+        });
+        const captured = captureCylinderTemplate(
+          members.map(member => member.light), placement.cylinder, entry.payload.ambientExposure, imageSize,
+        );
+        entry = {...entry, payload: {
+          ...captured,
+          lights: captured.lights.map((light, index) => ({...light, lightId: members[index].sourceId})),
+        }};
+        lightIds = members.map(member => member.light.lightId);
+      }
+      setError('');
+      setUseTemplateExposure(false);
+      setSelected(entry);
+      setCombine(initialPlacement ? 'append' : 'replace');
+      setToggles({});
+      setIds(lightIds);
+      setCylinder(initial);
+      setStep('place');
       await ownerRef.current.setTool('place');
+      if (!mounted.current) return;
       await ownerRef.current.setCylinder(reopening ? {...initial, restoreOrientation: true} : initial);
-      if (!cylinder) await ownerRef.current.initializeCylinder();
+      if (!cylinder && mounted.current) await ownerRef.current.initializeCylinder();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("模板操作失败，请重试"));
+      if (mounted.current) setError(cause instanceof Error ? cause.message : t("模板操作失败，请重试"));
+    } finally {
+      if (mounted.current) setBusy(false);
     }
   }
   async function changeCylinder(patch: Partial<CylinderReference>) {

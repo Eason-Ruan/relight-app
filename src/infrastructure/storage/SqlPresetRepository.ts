@@ -22,7 +22,7 @@ export class SqlPresetRepository implements PresetRepository{
   private scope(id:string){validateId(id);if(id!==this.options.workspaceId)throw new BusinessError('WORKSPACE_MISMATCH','Wrong workspace.');}
   private time(){const time=this.options.now();validateUTC(time);return new Date(time).toISOString();}
   private async preset(c:SqlConnection,id:string){
-    validateId(id);const p=await c.get<PresetRow>('SELECT * FROM presets WHERE preset_id=? AND workspace_id=? AND deleted_at IS NULL',[id,this.options.workspaceId]);
+    validateId(id);const p=await c.get<PresetRow>('SELECT * FROM presets WHERE preset_id=? AND workspace_id=? AND deleted_at IS NULL AND head_preset_revision_id IS NOT NULL',[id,this.options.workspaceId]);
     if(!p)throw new BusinessError('NOT_FOUND','Personal preset not found.');return p;
   }
   private async version(c:SqlConnection,id:string){
@@ -31,7 +31,7 @@ export class SqlPresetRepository implements PresetRepository{
   }
   async listMine(workspaceId:string,cursor?:string,size?:number){
     this.scope(workspaceId);const query='presets:'+workspaceId,page=pageInput(query,cursor,size);
-    const rows=await this.options.db.read(c=>c.all<PresetRow>('SELECT * FROM presets WHERE workspace_id=? AND deleted_at IS NULL'+(page.after?' AND (updated_at<? OR (updated_at=? AND preset_id<?))':'')+' ORDER BY updated_at DESC,preset_id DESC LIMIT ?',
+    const rows=await this.options.db.read(c=>c.all<PresetRow>('SELECT * FROM presets WHERE workspace_id=? AND deleted_at IS NULL AND head_preset_revision_id IS NOT NULL'+(page.after?' AND (updated_at<? OR (updated_at=? AND preset_id<?))':'')+' ORDER BY updated_at DESC,preset_id DESC LIMIT ?',
       [workspaceId,...(page.after?[page.after[0],page.after[0],page.after[1]]:[]),page.size+1]));
     const result=pageOutput(rows,page.size,query,r=>[r.updated_at,r.preset_id]);
     return {presets:result.items.map(presetDTO),...(result.nextCursor?{nextCursor:result.nextCursor}:{})};

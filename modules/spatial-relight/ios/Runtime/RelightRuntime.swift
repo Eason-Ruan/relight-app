@@ -66,6 +66,7 @@ final class RelightRuntime {
     private var viewport = CGSize.zero
     private var viewportOrientation: UIInterfaceOrientation = .unknown
     private var templateCylinderPlaced = false
+    private var templatePlacementVersion: UInt64 = 0
     private var cylinderGesture: (cylinder: TemplateCylinder, uv: CGPoint, distance: Float, operation: String, projection: TemplateCylinder.Projection)?
     private var freeGesture: (id: String, distance: Float, uv: CGPoint, revision: UInt64)?
     private var mutationLocked = false
@@ -793,6 +794,7 @@ final class RelightRuntime {
     func clearTemplatePreview(_ context:[String:Any]) async throws -> [String:Any] {
         let command=try validate(context)
         await acquireMutation();defer{releaseMutation()};try versions.validate(command)
+        templatePlacementVersion &+= 1
         cylinderGesture=nil;templateCylinderPlaced=false
         exchange.update{$0.templateLights=nil;$0.templateAmbientExposure=nil;$0.templateCylinder=nil}
         reconstruction?.redraw();event(source:"template",requestId:command.requestId)
@@ -802,6 +804,7 @@ final class RelightRuntime {
     func setTemplateTool(_ context:[String:Any],tool:String) throws -> [String:Any] {
         let command=try validate(context)
         guard ["place","scale","aim"].contains(tool) else {throw RelightError(code:"INVALID_TEMPLATE_TOOL",message:"Template tool must be place, scale or aim.")}
+        templatePlacementVersion &+= 1
         cylinderGesture=nil;exchange.update{$0.templateTool=tool}
         event(source:"template",requestId:command.requestId);return currentState()
     }
@@ -809,6 +812,7 @@ final class RelightRuntime {
         let command=try validate(context)
         let cylinder=try value.map{try JSONDecoder().decode(TemplateCylinder.self,from:JSONSerialization.data(withJSONObject:$0))}
         try cylinder?.validate(space:sceneMode == "image" ? "imageUV":"arWorld")
+        templatePlacementVersion &+= 1
         if cylinder == nil {
             templateCylinderPlaced = false
         } else if value?["restoreOrientation"] as? Bool == true {
@@ -823,10 +827,13 @@ final class RelightRuntime {
         let command=try validate(context),point=try normalizedPoint(point,revision:viewportRevision)
         let state=exchange.read(),epoch=versions.processingEpoch
         guard let frame=displayedFrame ?? state.shownFrame ?? state.frame,frame.geometry.epoch == epoch else {throw RelightError(code:"TRACKING_NOT_READY",message:"Wait for the preview before placing a subject.")}
+        templatePlacementVersion &+= 1
+        let placementVersion = templatePlacementVersion
         var cylinder=state.templateCylinder ?? TemplateCylinder(space:sceneMode == "image" ? "imageUV":"arWorld",center:PositionM(x:0,y:0,z:0),diameter:sceneMode == "image" ? 0.45:0.6,height:sceneMode == "image" ? 1:1.7,yaw:0)
         if sceneMode == "image" {
             let uv=try imagePoint(point),scale=ReconstructProjection.aspect(CGSize(width:frame.geometry.imageWidth,height:frame.geometry.imageHeight))
             let z=await reconstruction?.metal.imageSurfaceZ(at:SIMD2(Float(uv.x),Float(uv.y)),epoch:epoch)
+            guard placementVersion == templatePlacementVersion else { return currentState() }
             try ensureEpoch(epoch)
             cylinder.center=PositionM(x:(Float(uv.x)-0.5)*scale.x,y:(0.5-Float(uv.y))*scale.y,z:z ?? -0.35)
         } else {
@@ -834,6 +841,7 @@ final class RelightRuntime {
                 throw RelightError(code:"TRACKING_NOT_READY",message:"Wait for normal camera tracking before placing a subject.")
             }
             let depth=await frame.sampleDisplayedAxialDepth?(SIMD2(Float(point.x),Float(point.y)))
+            guard placementVersion == templatePlacementVersion else { return currentState() }
             try ensureEpoch(epoch)
             guard status.tracking == "normal" else {throw RelightError(code:"TRACKING_NOT_READY",message:"Wait for normal camera tracking before placing a subject.")}
             cylinder=try cylinder.placedAR(at:point,frame:frame,axialDepth:depth,previousYaw:templateCylinderPlaced ? cylinder.yaw:nil)
@@ -954,6 +962,7 @@ final class RelightRuntime {
         let epoch=versions.processingEpoch
         if sceneMode == "ar" { try await coordinator.applyLights(next,epoch:epoch,ambientExposure:ambient.map(Float.init));try ensureEpoch(epoch) }
         else { exchange.update { $0.lights=next; if let ambient { $0.ambientExposure=Float(ambient) } } }
+        templatePlacementVersion &+= 1
         templateCylinderPlaced=false
         exchange.update { $0.templateLights=nil;$0.templateAmbientExposure=nil;$0.templateCylinder=nil }
         let latest=exchange.read().lights

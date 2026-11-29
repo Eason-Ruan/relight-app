@@ -539,4 +539,6 @@ export const sourceEn: Record<string, string> = {
   "试用灯光 {n}": "Preview light {n}",
   "请关闭至少 {n} 盏灯后确认。预览暂显示前 {max} 盏已开启灯光。": "Disable at least {n} lights before confirming. The preview shows the first {max} enabled lights.",
   "模板操作失败，请重试": "Template operation failed. Try again.",
+  "保存项目并离开": "Save project and leave",
+  "保存项目并切换": "Save project and switch cameras",
 };
