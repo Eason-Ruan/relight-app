@@ -6,7 +6,7 @@
   "packageManager": "pnpm@11.25.0",
   "scripts": {
     "server:smoke": "node tools/smoke_cloud.mjs",
-    "server:build": "tsc -p server/tsconfig.json",
+    "server:build": "tsc -p server/tsconfig.json && node tools/package_server.mjs",
     "server:start": "node --env-file-if-exists=.env artifacts/server/server/main.js",
     "test:cloud": "vitest run src/dev/cloud server/AppleIdentity.test.ts src/infrastructure/storage/CloudMigration.test.ts --reporter=verbose",
     "start": "npm --prefix LightStudioRN run start -- --dev-client",
@@ -34,7 +34,7 @@
     "app:install": "npm --prefix LightStudioRN ci",
     "app:check": "npm --prefix LightStudioRN run check",
     "app:export": "npm --prefix LightStudioRN run export:ios",
-    "check:integration": "pnpm check:handoff && pnpm app:check && npm --prefix LightStudioRN run test:apple && npm --prefix LightStudioRN run test:photo"
+    "check:integration": "pnpm check:handoff && pnpm app:check && npm --prefix LightStudioRN run test:cloud-download && npm --prefix LightStudioRN run test:photo && npm --prefix LightStudioRN run test:entry"
   },
   "dependencies": {
     "@react-native-community/slider": "5.2.1",
@@ -47,6 +47,7 @@
     "expo-modules-core": "58.0.29",
     "expo-secure-store": "58.0.2",
     "expo-sqlite": "58.0.15",
+    "nodemailer": "^10.5.0",
     "react": "19.3.0",
     "react-native": "0.88.1",
     "react-native-reanimated": "4.7.1",
@@ -57,6 +58,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
+    "@types/nodemailer": "^8.0.2",
     "@types/react": "~19.3.0",
     "@webgpu/types": "0.1.69",
     "babel-preset-expo": "~58.0.23",

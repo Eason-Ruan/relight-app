@@ -14,7 +14,7 @@ public final class SpatialRelightView: ExpoView {
     private var runtime: RelightRuntime?
     private var renderMode = "relight"
     private var relightLook = "classic"
-    var interactionMode = "light" { didSet { if oldValue != interactionMode {gestureGeneration &+= 1; pendingDrag=nil; runtime?.cancelFreeGesture()} } }
+    var interactionMode = "light" { didSet { if oldValue != interactionMode {gestureGeneration &+= 1; pendingDrag=nil; stopPhotoEdgeDrag();runtime?.endCylinderGesture();runtime?.cancelFreeGesture()} } }
     var placementKind = "point"
     private var activeLightId: String?
     private var pendingDrag: CGPoint?
@@ -25,6 +25,11 @@ public final class SpatialRelightView: ExpoView {
     private var aimInFlight = false
     private var placementInFlight = false
     private var photoDragAccepted = false
+    private var photoEdgeLink: CADisplayLink?
+    private var photoEdgeVelocity = CGPoint.zero
+    private var photoEdgeOffset = CGPoint.zero
+    private var photoDragTranslation = CGPoint.zero
+    private var photoEdgeTimestamp: CFTimeInterval = 0
 
     public required init(appContext: AppContext? = nil) {
         super.init(appContext: appContext)
@@ -55,7 +60,7 @@ public final class SpatialRelightView: ExpoView {
     }
 
     func setActiveLight(_ id: String?) {
-        if activeLightId != id {gestureGeneration &+= 1; pendingDrag=nil; runtime?.cancelFreeGesture()}
+        if activeLightId != id {gestureGeneration &+= 1; pendingDrag=nil; stopPhotoEdgeDrag();runtime?.endCylinderGesture();runtime?.cancelFreeGesture()}
         activeLightId = id
         runtime?.setActiveLight(id)
     }
@@ -98,6 +103,7 @@ public final class SpatialRelightView: ExpoView {
         super.didMoveToWindow()
         if window == nil {
             layoutGeneration &+= 1; gestureGeneration &+= 1; pendingDrag = nil
+            stopPhotoEdgeDrag()
             runtime?.detach(metalView)
             lastReadyRevision = 0
         } else {
@@ -135,6 +141,17 @@ public final class SpatialRelightView: ExpoView {
         guard interactionMode != "none", !((runtime.isProductPhoto || runtime.isProductAR) && renderMode == "camera") else { return }
         let state = runtime.currentState()
         let point = gesture.location(in: metalView)
+        if interactionMode == "template" {
+            guard runtime.templateTool == "place" else {return}
+            let context=runtime.currentContext(),revision=state["viewportRevision"] as? UInt64 ?? 0
+            let normalized:[String:Any]=["x":point.x/bounds.width,"y":point.y/bounds.height]
+            let displayedFrame=runtime.displayedGestureFrame
+            Task { @MainActor [weak self] in
+                do {_ = try await runtime.placeTemplateCylinder(context,point:normalized,viewportRevision:revision,displayedFrame:displayedFrame)}
+                catch {self?.report(error)}
+            }
+            return
+        }
         if runtime.isProductAR && interactionMode == "light" {
             if let id = runtime.referenceLight(at: point) {
                 setActiveLight(id); onSelectLight(["lightId": id])
@@ -193,18 +210,32 @@ public final class SpatialRelightView: ExpoView {
 
     @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
         guard !(runtime?.isProductPhoto == true && renderMode == "camera"), interactionMode != "none" else { return }
+        if interactionMode == "template" {
+            let delta=gesture.translation(in:metalView)
+            handleCylinderGesture(gesture,translation:CGPoint(x:delta.x/max(1,bounds.width),y:delta.y/max(1,bounds.height)));return
+        }
         if runtime?.isProductPhoto == true {
             if gesture.state == .began {
+                stopPhotoEdgeDrag();photoEdgeOffset = .zero
                 photoDragAccepted = activeLightId != nil && runtime?.hitPhotoLight(at:gesture.location(in:metalView),viewport:bounds.size) == activeLightId
             }
             guard photoDragAccepted else { return }
-            let delta=gesture.translation(in:metalView)
-            handleFreeGesture(gesture,translation:CGPoint(x:delta.x/max(1,bounds.width),y:delta.y/max(1,bounds.height)))
-            if [.ended,.cancelled,.failed].contains(gesture.state) { photoDragAccepted=false }
+            let delta=gesture.translation(in:metalView),location=gesture.location(in:metalView)
+            photoDragTranslation=CGPoint(x:delta.x/max(1,bounds.width),y:delta.y/max(1,bounds.height))
+            func velocity(_ value:CGFloat,_ limit:CGFloat)->CGFloat {value<24 ? -0.35 : value>limit-24 ? 0.35:0}
+            photoEdgeVelocity=CGPoint(x:velocity(location.x,bounds.width),y:velocity(location.y,bounds.height))
+            handleFreeGesture(gesture,translation:CGPoint(x:photoDragTranslation.x+photoEdgeOffset.x,y:photoDragTranslation.y+photoEdgeOffset.y))
+            if gesture.state == .began {let link=CADisplayLink(target:self,selector:#selector(advancePhotoEdgeDrag(_:)));link.add(to:.main,forMode:.common);photoEdgeLink=link}
+            if [.ended,.cancelled,.failed].contains(gesture.state) {photoDragAccepted=false;stopPhotoEdgeDrag()}
             return
         }
         if runtime?.isReconstruct == true {
             guard bounds.width > 0, bounds.height > 0 else { return }
+            if gesture.state == .began, runtime?.isProductAR == true, renderMode == "lightReference",
+               let hit = runtime?.referenceLight(at: gesture.location(in: metalView)) {
+                setActiveLight(hit)
+                onSelectLight(["lightId": hit])
+            }
             let delta = gesture.translation(in:metalView)
             handleFreeGesture(gesture,translation:CGPoint(x:delta.x/bounds.width,y:delta.y/bounds.height))
             return
@@ -215,9 +246,28 @@ public final class SpatialRelightView: ExpoView {
         pendingDrag = gesture.location(in:metalView)
         drainDrag()
     }
+    private func stopPhotoEdgeDrag() {photoEdgeLink?.invalidate();photoEdgeLink=nil;photoEdgeTimestamp=0;photoEdgeVelocity = .zero}
+    @objc private func advancePhotoEdgeDrag(_ link:CADisplayLink) {
+        let dt=photoEdgeTimestamp>0 ? min(0.05,link.timestamp-photoEdgeTimestamp):0
+        photoEdgeTimestamp=link.timestamp
+        guard photoDragAccepted else {stopPhotoEdgeDrag();return}
+        photoEdgeOffset.x += photoEdgeVelocity.x*dt;photoEdgeOffset.y += photoEdgeVelocity.y*dt
+        runtime?.updateFreeGesture(translation:CGPoint(x:photoDragTranslation.x+photoEdgeOffset.x,y:photoDragTranslation.y+photoEdgeOffset.y))
+    }
     @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
+        if interactionMode == "template" {handleCylinderGesture(gesture,scale:gesture.scale);return}
         guard !(runtime?.isProductPhoto == true && renderMode == "camera"), runtime?.isReconstruct == true || runtime?.isProductPhoto == true else { return }
         handleFreeGesture(gesture,scale:gesture.scale)
+    }
+    private func handleCylinderGesture(_ gesture:UIGestureRecognizer,translation:CGPoint = .zero,scale:CGFloat = 1) {
+        guard let runtime else{return}
+        switch gesture.state {
+        case .began: if runtime.beginCylinderGesture(at:gesture is UIPanGestureRecognizer ? gesture.location(in:metalView):nil){runtime.updateCylinderGesture(translation:translation,scale:scale)}
+        case .changed:runtime.updateCylinderGesture(translation:translation,scale:scale)
+        case .ended:runtime.updateCylinderGesture(translation:translation,scale:scale);runtime.endCylinderGesture()
+        case .cancelled,.failed:runtime.endCylinderGesture()
+        default:break
+        }
     }
     private func handleFreeGesture(_ gesture: UIGestureRecognizer, translation: CGPoint = .zero, scale: CGFloat = 1) {
         guard let runtime, let id = activeLightId, interactionMode == "light" else { return }

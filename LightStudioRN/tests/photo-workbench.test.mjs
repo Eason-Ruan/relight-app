@@ -72,3 +72,18 @@ test('explicit save retains its force-commit semantics', async () => {
  const result=await resolveCapturedPhotoRevision({savedRevisionId:'head',forceCommit:true,capture:async()=>({snapshot:'capture',lighting}),readSavedLighting:async()=>lighting,commit:async()=> 'new'});
  assert.equal(result.revisionId,'new');assert.equal(result.created,true);
 });
+
+test('cylinder-only edits and template source changes create a new photo revision',async()=>{
+ const cylinder={space:'imageUV',center:{x:0,y:0,z:1},diameter:.6,height:1.5,yaw:0};
+ const placement={presetRevisionId:'template-v1',cylinder,lightIds:['key'],sourceLightIds:['source-key']};
+ const saved={lights:[lamp('key')],ambientExposure:.5,templatePlacements:[placement],sourcePresetRevisionId:'template-v1'};
+ for(const changed of [
+  {...saved,templatePlacements:[{...placement,cylinder:{...cylinder,height:2}}]},
+  {...saved,sourcePresetRevisionId:'template-v2'},
+ ]){
+  assert.equal(samePhotoLighting(saved,changed),false);
+  let committed=0;
+  const result=await resolveCapturedPhotoRevision({savedRevisionId:'head',capture:async()=>({snapshot:'new-capture',lighting:changed}),readSavedLighting:async()=>saved,commit:async()=>{committed++;return 'new-revision';}});
+  assert.equal(result.revisionId,'new-revision');assert.equal(committed,1);
+ }
+});

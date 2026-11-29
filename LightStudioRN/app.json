@@ -35,7 +35,6 @@
           "imageWidth": 96
         }
       ],
-      "@react-native-google-signin/google-signin",
       [
         "expo-image-picker",
         {

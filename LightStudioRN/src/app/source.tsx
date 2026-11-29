@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { File, Paths } from 'expo-file-system';
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -27,17 +28,29 @@ export default function SourceScreen() {
     choosing.current = true;
     setMessage('');
     try {
-      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsEditing: false, quality: 1, shouldDownloadFromNetwork: true });
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'], allowsEditing: false, quality: 1, shouldDownloadFromNetwork: true,
+        preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+      });
       if (result.canceled || !result.assets.length) return;
       const asset = result.assets[0];
-      const selected = new File(asset.uri);
+      let selected = new File(asset.uri);
+      let mimeType = asset.mimeType;
+      let width = asset.width;
+      let height = asset.height;
+      let ext = mimeType === 'image/png' ? '.png' : '.jpg';
+      if (!selected.exists || (mimeType !== 'image/png' && mimeType !== 'image/jpeg')) {
+        const rendered = await ImageManipulator.manipulate(asset.uri).renderAsync();
+        const converted = await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.95 });
+        selected = new File(converted.uri);
+        mimeType = 'image/jpeg'; width = converted.width; height = converted.height; ext = '.jpg';
+      }
       if (!selected.exists) throw new Error('所选图片暂时无法读取，请确认照片已下载到本机后重试。');
       if (selected.size > 64 * 1024 * 1024) throw new Error('图片超过 64 MB，请选择较小的图片。');
-      const ext = asset.mimeType === 'image/png' ? '.png' : asset.mimeType === 'image/heic' ? '.heic' : '.jpg';
       const copied = new File(Paths.cache, `lightstudio-selected-${Date.now()}${ext}`);
       await selected.copy(copied);
       const uri = copied.uri;
-      setChoice({ uri, name: asset.fileName || '所选照片', width: asset.width, height: asset.height, mimeType: asset.mimeType });
+      setChoice({ uri, name: asset.fileName || '所选照片', width, height, mimeType: mimeType === 'image/png' ? 'image/png' : 'image/jpeg' });
     } catch (cause) { setMessage(cause instanceof Error ? cause.message : '无法打开相册，请重试。'); }
     finally { choosing.current = false; }
   }, []);
@@ -45,9 +58,10 @@ export default function SourceScreen() {
   async function enter() {
     if (!choice || busy) return;
     setBusy(true);
+    const cylinderId = templateId && store.getTemplate(templateId)?.kind==='cylinder' ? templateId : undefined;
     const id = await store.importPhoto(choice.uri, choice.mimeType, templateId);
     setBusy(false);
-    if (id) router.replace({ pathname: '/editor/[id]', params: { id } });
+    if (id) router.replace({ pathname: '/editor/[id]', params: cylinderId ? { id, templateId:cylinderId } : { id } });
   }
 
   const directPickerOpened = useRef(false);

@@ -4,13 +4,12 @@ import { Text, View } from 'react-native';
 import { useStudio } from '@/studio/store';
 import { colors } from '@/studio/theme';
 import { Page } from '@/studio/ui';
-import { AccountRequiredContent } from '@/studio/account-gate';
 
 export default function GuideScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const store = useStudio();
   const project = store.getProject(id);
-  if (!project) return store.guestSession ? <Page><AccountRequiredContent feature="projects" /></Page> : <Page><Text style={{ color: colors.muted }}>项目不存在</Text></Page>;
+  if (!project) return <Page><Text style={{ color: colors.muted }}>项目不存在</Text></Page>;
   return <Page>
     <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 20, marginBottom: 18 }}>按当前虚拟方案摆放实体灯具。示意图只提供相对方向。</Text>
     <View style={{ height: 253, borderRadius: 20, backgroundColor: '#E8EBE5', marginBottom: 23, alignItems: 'center', paddingTop: 28 }}>

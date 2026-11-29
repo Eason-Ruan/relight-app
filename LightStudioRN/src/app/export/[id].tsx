@@ -1,5 +1,6 @@
 import {Ionicons} from '@expo/vector-icons';
 import {File, Paths} from 'expo-file-system';
+import * as MediaLibrary from 'expo-media-library';
 import {Stack, router, useLocalSearchParams} from 'expo-router';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, Image, Pressable, Text, View} from 'react-native';
@@ -71,14 +72,17 @@ export default function ExportScreen() {
       if (kind === 'lights') {
         const output = new File(Paths.document, `LightStudio-${plan.revision.revisionId}-${Date.now()}.json`);
         output.create(); await output.write(lightingExportJSON(plan));
-        if (mounted.current) { setFile(output); setResult(null); setState('success'); }
+        if (mounted.current) { setFile(output); setResult(null); setState('success'); router.push({pathname:'/result/[id]', params:{id, action:'lights'}}); }
       } else {
         const rendered = await exportPhoto(photoExportRequest(plan, format, quality));
-        if (mounted.current) { setFile(new File(rendered.uri)); setResult(rendered); setState('success'); }
+        const permission = await MediaLibrary.requestPermissionsAsync(true, ['photo']);
+        if (permission.status !== 'granted') throw new Error('请允许打光助手添加照片，再重试导出到系统相册。');
+        await MediaLibrary.Asset.create(rendered.uri);
+        if (mounted.current) { setFile(new File(rendered.uri)); setResult(rendered); setState('success'); router.push({pathname:'/result/[id]', params:{id, action:'image', imageUri:rendered.uri}}); }
       }
     } catch (cause) { if (mounted.current) { setError(message(cause)); setState('failure'); } }
     finally { working.current = false; }
-  }, [plan, kind, format, quality]);
+  }, [id, plan, kind, format, quality]);
 
   async function shareFile() {
     if (!file) return;
@@ -117,7 +121,7 @@ export default function ExportScreen() {
     </View>
     {state !== 'settings' ? <View style={{position: 'absolute', inset: 0, backgroundColor: '#202A2466', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 28}}><View style={{width: '100%', backgroundColor: paper, borderRadius: 20, padding: 20}}>
       {state === 'working' ? <><Text style={{color: ink, fontSize: 20, fontWeight: '800'}}>正在导出</Text><Text style={{color: muted, fontSize: 12, marginVertical: 16}}>正在生成已保存版本的成片…</Text><ActivityIndicator color={ink} /></> : null}
-      {state === 'success' ? <><Text style={{color: ink, fontSize: 20, fontWeight: '800'}}>导出完成</Text>{result ? <Image source={{uri: result.uri}} style={{width: '100%', height: 160, marginTop: 12}} resizeMode="contain" /> : null}<Text style={{color: muted, fontSize: 12, lineHeight: 18, marginVertical: 10}}>{result ? `${result.width} × ${result.height} · ${result.format}` : file?.name}{'\n'}使用系统分享菜单保存到文件或分享。</Text>{error ? <Text accessibilityRole="alert" style={{color: '#A34534', fontSize: 12}}>{error}</Text> : null}<Action title="保存 / 分享" onPress={() => { void shareFile(); }} /><Action title="查看文件" secondary onPress={() => { void previewFile(); }} /><Action title="继续编辑" secondary onPress={() => router.back()} /></> : null}
+      {state === 'success' ? <><Text style={{color: ink, fontSize: 20, fontWeight: '800'}}>导出完成</Text>{result ? <Image source={{uri: result.uri}} style={{width: '100%', height: 160, marginTop: 12}} resizeMode="contain" /> : null}<Text style={{color: muted, fontSize: 12, lineHeight: 18, marginVertical: 10}}>{result ? `${result.width} × ${result.height} · ${result.format}` : file?.name}{'\n'}{result ? '效果图片已保存到系统相册，也可以继续分享。' : '使用系统分享菜单保存到文件或分享。'}</Text>{error ? <Text accessibilityRole="alert" style={{color: '#A34534', fontSize: 12}}>{error}</Text> : null}<Action title="分享文件" onPress={() => { void shareFile(); }} /><Action title="查看文件" secondary onPress={() => { void previewFile(); }} /><Action title="继续编辑" secondary onPress={() => router.back()} /></> : null}
       {state === 'failure' ? <><Text style={{color: ink, fontSize: 20, fontWeight: '800'}}>暂时未能导出</Text><Text accessibilityRole="alert" style={{color: muted, fontSize: 12, lineHeight: 19, marginVertical: 12}}>{error}</Text><Action title="重试导出" onPress={() => { void startExport(); }} /><Action title="修改导出设置" secondary onPress={() => setState('settings')} /><Action title="返回编辑" secondary onPress={() => router.back()} /></> : null}
     </View></View> : null}
   </View>;

@@ -20,6 +20,7 @@ it('frontend image create/rename/reopen/delete uses persistent media and SQLite'
  const reopened=await h.reopen(),rows=await reopened.list();
  expect(rows).toMatchObject([{id,name:'重命名',source:'photo',lightCount:0}]);
  const p=await h.store.projects.get(id);expect(await h.store.assets.resolveLocalUri(p.sourceAssetId!)).toContain('file:');
+ expect(rows[0].createdAt).toBe(p.createdAt);
  await reopened.remove(id);expect(await reopened.list()).toEqual([]);
 });
 it('camera metadata exists without pretending a native capture has occurred',async()=>{
@@ -27,6 +28,16 @@ it('camera metadata exists without pretending a native capture has occurred',asy
  expect((await b.list())[0]).toMatchObject({id,source:'camera',lightCount:0});
  expect((await h.store.projects.get(id)).headRevisionId).toBeUndefined();
  expect((await h.store.projects.listRevisions(id)).items).toHaveLength(0);
+});
+it('keeps a signed-in photo project local until the user selects cloud upload',async()=>{
+ const h=await setup(),account=await h.store.accountWorkspace({userId:'owner'}),bridge=new ProjectBridge(account);
+ const source=join(h.root,'local-only.jpg');writeFileSync(source,Buffer.from([255,216,255,217]));
+ const id=await bridge.importImage(pathToFileURL(source).href,'image/jpeg');
+ await bridge.rename(id,'本机修改');
+ expect((await account.projects.get(id)).syncMode).toBe('localOnly');
+ expect(await account.syncQueue.listPending(account.workspace.workspaceId)).toEqual([]);
+ await account.projects.updateMetadata(id,{syncMode:'cloud'});
+ expect((await account.syncQueue.listPending(account.workspace.workspaceId)).some(operation=>operation.projectId===id)).toBe(true);
 });
 it('account scoped queries cannot read another account project',async()=>{
  const h=await setup(),a=await h.store.accountWorkspace({userId:'user-a'}),b=await h.store.accountWorkspace({userId:'user-b'});

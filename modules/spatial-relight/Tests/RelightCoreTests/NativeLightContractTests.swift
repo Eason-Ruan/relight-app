@@ -131,7 +131,7 @@ final class NativeLightContractTests: XCTestCase {
             assertInvalid(image)
         }
         image["areaWidth"] = 0.3
-        for (field, good, bad) in [("u", [0.0, 1.0], [-0.01, 1.01]), ("v", [0.0, 1.0], [-0.01, 1.01]),
+        for (field, good, bad) in [("u", [-20.0, -0.01, 0.0, 1.0, 1.01, 20.0], []), ("v", [-20.0, -0.01, 0.0, 1.0, 1.01, 20.0], []),
                                   ("zPreview", [-0.66, -0.2, 0.0, 0.2, 2.0], [-0.661, 2.01])] {
             for value in good {
                 var variant = image
@@ -149,6 +149,17 @@ final class NativeLightContractTests: XCTestCase {
         XCTAssertThrowsError(try LightDraft.validateCollection([photo], space: "arWorld"))
     }
 
+    func testAimTargetRoundTripAndFiniteOffCanvasCoordinates() throws {
+        var value=bridgePayload();value["aimTarget"]=["x":0.4,"y":1.2,"z":-3.0]
+        let draft=try decode(value);try draft.validate()
+        let decoded=try JSONDecoder().decode(LightDraft.self,from:JSONEncoder().encode(draft))
+        XCTAssertEqual(decoded.aimTarget,PositionM(x:0.4,y:1.2,z:-3))
+        var invalid=draft;invalid.aimTarget=PositionM(x:.nan,y:0,z:0)
+        XCTAssertThrowsError(try invalid.validate())
+        var photo=draft;photo.space="imageUV";photo.pose=LightPose(u:-5,v:8,zPreview:0)
+        XCTAssertNoThrow(try photo.validate())
+        photo.pose.u = .infinity;XCTAssertThrowsError(try photo.validate())
+    }
     func testBridgeRejectsWrongTypesAndFieldsThatContradictTheSelectedColorOrSpace() throws {
         XCTAssertNoThrow(try validateBridge(bridgePayload()))
         for (field, wrong) in [("enabled", 1 as Any), ("kind", 2 as Any),

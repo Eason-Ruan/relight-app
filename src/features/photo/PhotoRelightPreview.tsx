@@ -1,21 +1,23 @@
 import React, {forwardRef, useEffect, useImperativeHandle, useRef, useState} from 'react';
 import {ActivityIndicator, AppState, Pressable, Text, View} from 'react-native';
 import {SpatialRelightView, spatialRelight} from '../../../modules/spatial-relight';
-import type {BulbDisplayMode, RelightLook, RenderMode, SessionState} from '../../../modules/spatial-relight';
+import type {BulbDisplayMode, RelightLook, RenderMode, SessionState, TemplateCylinder, TemplateTool} from '../../../modules/spatial-relight';
 import type {PhotoLight} from '../../integration/PhotoLighting';
 import type {LightingSnapshotDTO} from '../../core/models/lighting';
 import {PhotoPreviewSession} from './PhotoPreviewSession';
 
-export interface PhotoRelightPreviewHandle {capture(ambientExposure?: number): Promise<LightingSnapshotDTO>; previewExposure(value: number): void; completeExposure(value: number): Promise<void>}
+export interface PhotoRelightPreviewHandle {capture(ambientExposure?: number): Promise<LightingSnapshotDTO>; previewExposure(value: number): void; completeExposure(value: number): Promise<void>; settleTemplateCylinder(): Promise<TemplateCylinder | undefined>; setTemplateTool(tool: TemplateTool): Promise<void>; setTemplateCylinder(cylinder: TemplateCylinder | null): Promise<void>; placeTemplateCylinder(): Promise<void>; faceTemplateCylinderCamera(): Promise<TemplateCylinder | undefined>; setTemplatePreview(lights: readonly PhotoLight[], ambientExposure: number): Promise<void>; clearTemplatePreview(): Promise<void>; applyTemplate(lights: readonly PhotoLight[], ambientExposure: number): Promise<void>; bringLightIntoView(id: string): Promise<void>}
 interface Props {
   workspaceId: string; projectId: string; sourceAssetId: string; sourceUri: string; lights: readonly PhotoLight[];
-  activeLightId: string | null; interactionMode?: 'light' | 'aim' | 'none';
+  activeLightId: string | null; interactionMode?: 'light' | 'aim' | 'template' | 'none';
   relightLook?: RelightLook;
   technicalDemo?: boolean;
   ambientExposure?: number;
   showBulbs?: boolean;
   bulbDisplayMode?: BulbDisplayMode;
   renderMode?: RenderMode;
+  onTemplateCylinderChange?(cylinder: TemplateCylinder | undefined, cameraYaw?: number): void;
+  onImageSizeChange?(size: {width:number;height:number}): void;
   onSelectLight?(id: string): void;
   onAimComplete?(): void;
   onLightsChange(lights: PhotoLight[]): void;
@@ -44,7 +46,14 @@ export const PhotoRelightPreview = forwardRef<PhotoRelightPreviewHandle, Props>(
   }, completeExposure: async value => {
     latest.current = {...latest.current, ambientExposure: value};
     await controller.current?.completeAppearance(value);
-  }}));
+  }, settleTemplateCylinder: async () => controller.current?.settleTemplateCylinder(), setTemplateTool: async tool => {await controller.current?.setTemplateTool(tool);}, setTemplateCylinder: async value => {await controller.current?.setTemplateCylinder(value);},
+  placeTemplateCylinder: async () => {await controller.current?.placeTemplateCylinder();},
+  faceTemplateCylinderCamera: async () => controller.current?.faceTemplateCylinderCamera(),
+  setTemplatePreview: async (lights, ambient) => {await controller.current?.setTemplatePreview(lights, ambient);},
+  clearTemplatePreview: async () => {await controller.current?.clearTemplatePreview();},
+  applyTemplate: async (lights, ambient) => {await controller.current?.applyTemplate(lights, ambient);},
+  bringLightIntoView: async id => {await controller.current?.bringLightIntoView(id);},
+  }));
   useEffect(() => {
     const token = ++generation.current;
     const current = () => token === generation.current;
@@ -53,7 +62,11 @@ export const PhotoRelightPreview = forwardRef<PhotoRelightPreviewHandle, Props>(
       currentLights: () => latest.current.lights,
       currentAmbientExposure: () => latest.current.ambientExposure ?? 0.50,
       currentBulbDisplayMode: () => displayMode(latest.current),
-      state: value => {if (current()) setState(value);},
+      state: value => {if (current()) {
+        setState(value);
+        latest.current.onTemplateCylinderChange?.(value?.templateCylinder,value?.templateCameraYaw);
+        if(value?.imageWidth && value.imageHeight)latest.current.onImageSizeChange?.({width:value.imageWidth,height:value.imageHeight});
+      }},
       error: value => {if (current()) setError(value);},
       lights: value => {if (current()) latest.current.onLightsChange(value);},
     }, {technicalDemo: props.technicalDemo});

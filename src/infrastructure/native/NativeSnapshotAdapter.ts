@@ -78,6 +78,7 @@ function businessSnapshot(capture:CapturedSnapshot,map:Pick<LightingSnapshotDTO,
     if(light.colorInputRGB!==undefined)requireInput(Array.isArray(light.colorInputRGB),'nativeLight.color');
     return {
       lightId:light.lightId,space:light.space,
+      ...(light.aimTarget!==undefined?{aimTarget:{...light.aimTarget}}:{}),
       pose:light.space==='arWorld'?{positionM:{...light.pose.positionM},orientationQuat:light.pose.orientationQuat&&[...light.pose.orientationQuat]}:
         {u:light.pose.u,v:light.pose.v,zPreview:light.pose.zPreview,orientationQuat:light.pose.orientationQuat&&[...light.pose.orientationQuat]},
       ...(light.colorMode==='rgb'?{colorMode:'rgb',colorInputRGB:light.colorInputRGB&&[...light.colorInputRGB]}:{colorMode:light.colorMode,colorTemperatureK:light.colorTemperatureK}),

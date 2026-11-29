@@ -66,28 +66,50 @@ describe('real SQLite and disk-file persistence',()=>{
     expect((await h.store.projects.get(project.projectId)).headRevisionId).toBe(first);
     expect((await h.store.projects.listRevisions(project.projectId)).items).toHaveLength(1);
   });
-  it('atomically commits prepared map assets, map and revision, and rolls back them all on failure',async()=>{
+  it.each([false,true])('atomically commits prepared map, assets and revision (create project: %s)',async(createProject)=>{
     const h=await setup();
-    const p=await h.store.projects.create({workspaceId:h.store.workspace.workspaceId,name:'AR',syncMode:'localOnly'});
-    const f=nativeCaptureFixture(p.projectId);
+    const store=createProject?await h.store.accountWorkspace({userId:nodeId()}):h.store;
+    const projectId=createProject?nodeId():(await store.projects.create({
+      workspaceId:store.workspace.workspaceId,name:'AR',syncMode:'localOnly',
+    })).projectId;
+    const f=nativeCaptureFixture(projectId);
     for(const a of [f.prepared.worldMap,f.prepared.preview!]){
-      a.metadata.workspaceId=h.store.workspace.workspaceId;
+      a.metadata.workspaceId=store.workspace.workspaceId;
       const file=h.files.path(a.locator);mkdirSync(join(file,'..'),{recursive:true});writeFileSync(file,a.metadata.kind);
       const info=await h.files.inspect(a.locator);a.metadata.byteSize=info.byteSize;a.metadata.sha256=info.sha256;
     }
-    const snapshot=adaptNativeSnapshot(f.capture,f.prepared,{workspaceId:h.store.workspace.workspaceId,projectId:p.projectId,expectedDraftSeq:3,expectedStateRevision:7});
+    const snapshot=adaptNativeSnapshot(f.capture,f.prepared,{workspaceId:store.workspace.workspaceId,projectId,expectedDraftSeq:3,expectedStateRevision:7});
     h.raw.exec("CREATE TRIGGER reject_version BEFORE INSERT ON lighting_revisions BEGIN SELECT RAISE(ABORT,'forced failure'); END;");
-    const input={projectId:p.projectId,expectedHead:null,snapshot,assets:[f.prepared.worldMap,f.prepared.preview!],map:f.prepared.map};
-    await expect(h.store.commitPrepared(input)).rejects.toMatchObject({code:'STORAGE_FAILURE'});
+    const input={projectId,expectedHead:null,snapshot,assets:[f.prepared.worldMap,f.prepared.preview!],map:f.prepared.map,
+      ...(createProject?{newProjectName:'AR'}:{})};
+    await expect(store.commitPrepared(input)).rejects.toMatchObject({code:'STORAGE_FAILURE'});
     expect(h.raw.prepare('SELECT count(*) n FROM assets').get()!.n).toBe(0);
     expect(h.raw.prepare('SELECT count(*) n FROM ar_maps').get()!.n).toBe(0);
-    expect((await h.store.projects.get(p.projectId)).headRevisionId).toBeUndefined();
+    expect(h.raw.prepare('SELECT count(*) n FROM sync_operations').get()!.n).toBe(0);
+    if(createProject)await expect(store.projects.get(projectId)).rejects.toMatchObject({code:'NOT_FOUND'});
+    else expect((await store.projects.get(projectId)).headRevisionId).toBeUndefined();
     h.raw.exec('DROP TRIGGER reject_version');
-    const revision=await h.store.commitPrepared(input);
-    const plan=await h.store.projects.prepareRestore(p.projectId,revision);
+    const revision=await store.commitPrepared(input);
+    expect(await store.projects.get(projectId)).toMatchObject({headRevisionId:revision,syncMode:createProject?'cloud':'localOnly'});
+    expect(h.raw.prepare('SELECT count(*) n FROM sync_operations').get()!.n).toBe(createProject?1:0);
+    const plan=await store.projects.prepareRestore(projectId,revision);
     expect(plan.map?.mapId).toBe(f.capture.mapId);expect(plan.requiresRelocalization).toBe(true);
-    const foreign=await h.store.projects.create({workspaceId:h.store.workspace.workspaceId,name:'Other',syncMode:'localOnly'});
-    await expect(h.store.projects.registerMap({...f.prepared.map,projectId:foreign.projectId})).rejects.toMatchObject({code:'INVALID_INPUT'});
+    const foreign=await store.projects.create({workspaceId:store.workspace.workspaceId,name:'Other',syncMode:'localOnly'});
+    await expect(store.projects.registerMap({...f.prepared.map,projectId:foreign.projectId})).rejects.toMatchObject({code:'INVALID_INPUT'});
+  });
+  it('detachFromCloud keeps local data, clears remote pointers and queues a delete',async()=>{
+    const h=await setup();
+    const p=await h.store.projects.create({workspaceId:h.store.workspace.workspaceId,name:'Cloud',syncMode:'cloud'});
+    await h.store.projects.commitRevision(p.projectId,null,{schemaVersion:1,lights:[]});
+    const detached=await h.store.projects.detachFromCloud(p.projectId);
+    expect(detached.syncMode).toBe('localOnly');
+    expect(h.raw.prepare('SELECT sync_mode FROM projects WHERE project_id=?').get(p.projectId)!.sync_mode).toBe('localOnly');
+    expect(h.raw.prepare("SELECT kind FROM sync_operations WHERE project_id=? ORDER BY rowid DESC LIMIT 1").get(p.projectId)!.kind).toBe('delete');
+    // 本地版本仍然在，可以继续编辑
+    expect((await h.store.projects.listRevisions(p.projectId)).items).toHaveLength(1);
+    expect((await h.store.projects.get(p.projectId)).syncMode).toBe('localOnly');
+    // 已经是 localOnly 时是幂等的
+    expect((await h.store.projects.detachFromCloud(p.projectId)).syncMode).toBe('localOnly');
   });
   it('persists cloud outbox with version/metadata/delete and rolls back on queue failure',async()=>{
     const h=await setup();
@@ -134,8 +156,8 @@ describe('real SQLite and disk-file persistence',()=>{
   });
   it('leaves schema and data intact when migration fails and rejects newer schemas',async()=>{
     const h=await setup();
-    await expect(migrate(h.db,[{version:1,sql:''},{version:2,sql:''},{version:3,sql:''},{version:4,sql:''},{version:5,sql:''},{version:6,sql:'CREATE TABLE migration_probe(id); INVALID SQL;'}])).rejects.toThrow();
-    expect(h.raw.prepare('PRAGMA user_version').get()!.user_version).toBe(5);
+    await expect(migrate(h.db,[{version:1,sql:''},{version:2,sql:''},{version:3,sql:''},{version:4,sql:''},{version:5,sql:''},{version:6,sql:''},{version:7,sql:'CREATE TABLE migration_probe(id); INVALID SQL;'}])).rejects.toThrow();
+    expect(h.raw.prepare('PRAGMA user_version').get()!.user_version).toBe(6);
     expect(h.raw.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='migration_probe'").get()!.n).toBe(0);
     h.raw.exec('PRAGMA user_version=99');
     await expect(migrate(h.db)).rejects.toMatchObject({code:'UNSUPPORTED_SCHEMA_VERSION'});

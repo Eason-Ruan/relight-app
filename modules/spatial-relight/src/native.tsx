@@ -124,6 +124,13 @@ export const spatialRelight: SpatialRelightAdapter = {
     if (!method) throw new Error('请更新原生补光模块后调整环境曝光。');
     return method(ctx, appearance);
   },
+  setTemplatePreview: async (ctx, preview) => moduleOrThrow().setTemplatePreview!(ctx, preview),
+  clearTemplatePreview: async ctx => moduleOrThrow().clearTemplatePreview!(ctx),
+  setTemplateTool: async (ctx, tool) => moduleOrThrow().setTemplateTool!(ctx, tool),
+  setTemplateCylinder: async (ctx, cylinder) => moduleOrThrow().setTemplateCylinder!(ctx, cylinder),
+  placeTemplateCylinder: async (ctx, point, revision) => moduleOrThrow().placeTemplateCylinder!(ctx, point, revision),
+  faceTemplateCylinderCamera: async ctx => moduleOrThrow().faceTemplateCylinderCamera!(ctx),
+  bringLightIntoView: async (ctx, id) => moduleOrThrow().bringLightIntoView!(ctx, id),
   applyDraft: async (ctx, seq, lights, ambientExposure) => moduleOrThrow().applyDraft(ctx, seq, lights, ambientExposure),
   flushGestures: async ctx => {
     const module = moduleOrThrow();
@@ -137,6 +144,36 @@ export const spatialRelight: SpatialRelightAdapter = {
     return method(ctx, id, point, revision);
   },
   captureSnapshot: async (ctx, seq, revision) => moduleOrThrow().captureSnapshot(ctx, seq, revision),
+  captureRelitPhoto: async ctx => {
+    const method=moduleOrThrow().captureRelitPhoto;
+    if(!method)throw new Error('请重新安装包含实时拍照功能的 iOS 构建。');
+    return method(ctx);
+  },
+  getLiveCameraPose: async ctx => {
+    const method=moduleOrThrow().getLiveCameraPose;
+    if(!method)throw new Error('请重新安装包含实时方案功能的 iOS 构建。');
+    return method(ctx);
+  },
+  switchCamera: async (ctx,front,seq) => {
+    const method=moduleOrThrow().switchCamera;
+    if(!method)throw new Error('请重新安装包含摄像头翻转功能的 iOS 构建。');
+    return method(ctx,front,seq);
+  },
+  applyPortablePlan: async (ctx,seq,lights,ambientExposure) => {
+    const method=moduleOrThrow().applyPortablePlan;
+    if(!method)throw new Error('请重新安装包含实时方案功能的 iOS 构建。');
+    return method(ctx,seq,lights,ambientExposure);
+  },
+  startRelitVideo: async ctx => {
+    const method=moduleOrThrow().startRelitVideo;
+    if(!method)throw new Error('请重新安装包含实时录像功能的 iOS 构建。');
+    return method(ctx);
+  },
+  stopRelitVideo: async ctx => {
+    const method=moduleOrThrow().stopRelitVideo;
+    if(!method)throw new Error('请重新安装包含实时录像功能的 iOS 构建。');
+    return method(ctx);
+  },
   suspendScene: async (ctx) => moduleOrThrow().suspendScene(ctx),
   resumeScene: async (ctx) => moduleOrThrow().resumeScene(ctx),
   closeScene: async (id) => { await moduleOrThrow().closeScene(id); if (depthARTRunner) void depthARTRunner.then(runner => runner.close(id)).catch(() => undefined); },

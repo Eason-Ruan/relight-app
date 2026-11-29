@@ -42,7 +42,7 @@ function objectFiles(root: string): string[] {
 }
 function schemaVersion(db: DatabaseSync): number {
   const version = Number(db.prepare('PRAGMA user_version').get()!.user_version);
-  requireValue((version === 1 || version === 2), 'Unsupported cloud schema; use the matching application version.');
+  requireValue((version >= 1 && version <= 7), 'Unsupported cloud schema; use the matching application version.');
   return version;
 }
 
@@ -138,7 +138,7 @@ export function verifyCloudBackup(directory: string): DataReport {
   regularFile(join(root, 'manifest.json'));
   const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')) as Manifest;
   requireValue(manifest.format === 'relight-cloud-backup' && manifest.version === 1 &&
-    [1,2].includes(manifest.databaseSchemaVersion) && Array.isArray(manifest.files), 'Unsupported backup manifest.');
+    [1,2,3,4,5,6,7].includes(manifest.databaseSchemaVersion) && Array.isArray(manifest.files), 'Unsupported backup manifest.');
   const seen = new Set<string>();
   for (const entry of manifest.files) {
     requireValue(entry && typeof entry.path === 'string' &&

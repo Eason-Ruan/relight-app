@@ -39,6 +39,7 @@ export class ExpoFileStore implements FileStore {
     const temporary=this.relative(assetId+'.'+Crypto.randomUUID()+'.pending'), final=this.relative(assetId+'.bin');
     if(final.exists)throw new BusinessError('INVALID_INPUT','Asset ID is already in use.');
     try {
+      if(temporary.exists)throw new BusinessError('INVALID_INPUT','Asset ID is already in use.');
       await new File(uri).copy(temporary);
       const info=await this.inspectFile(temporary);
       await temporary.move(final);

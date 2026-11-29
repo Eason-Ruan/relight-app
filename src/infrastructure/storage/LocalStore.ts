@@ -34,6 +34,7 @@ export interface LocalStoreOptions { db: SqlDatabase; files: FileStore; id: () =
 export interface PreparedCommit {
   projectId: string; expectedHead: string | null; snapshot: LightingSnapshotDTO;
   assets: readonly PreparedAssetDTO[]; map?: ARMapDTO; sourcePresetRevisionId?: string;
+  newProjectName?: string;
 }
 /** Production repositories, one workspace scope per instance. No native or UI imports. */
 export class LocalStore {
@@ -203,7 +204,7 @@ export class LocalStore {
         const p=await this.project(c,projectId),r=await this.revision(c,revisionId);
         requireInput(r.project_id===projectId,'revision.projectId');
         const map=r.map_id?await this.map(c,r.map_id):undefined;
-        const snapshot: LightingSnapshotDTO={schemaVersion:r.schema_version,lights:revisionDTO(r).lights,ambientExposure:r.ambient_exposure ?? 0.5,...(map?{mapId:map.mapId,mapAssetRefs:{worldMapAssetId:map.worldMapAssetId,...(map.mapPreviewAssetId?{mapPreviewAssetId:map.mapPreviewAssetId}:{})}}:{})};
+        const snapshot: LightingSnapshotDTO={schemaVersion:r.schema_version,lights:revisionDTO(r).lights,templatePlacements:revisionDTO(r).templatePlacements,ambientExposure:r.ambient_exposure ?? 0.5,...(map?{mapId:map.mapId,mapAssetRefs:{worldMapAssetId:map.worldMapAssetId,...(map.mapPreviewAssetId?{mapPreviewAssetId:map.mapPreviewAssetId}:{})}}:{})};
         validateLightingSnapshot(snapshot);
         return {projectId,sourceRevisionId:revisionId,expectedHead:p.head_revision_id,snapshot,requiresRelocalization:!!map,...(map?{map}:{})} satisfies RestorePlanDTO;
       });
@@ -231,10 +232,24 @@ export class LocalStore {
         const updated=await this.project(c,id); await this.queue(c,updated,'upsert'); return projectDTO(updated);
       }); this.events.emit(); return result;
     },
+    detachFromCloud: async(id)=>{
+      const result=await this.options.db.transaction(async c=>{
+        const p=await this.project(c,id);
+        if(p.sync_mode==='localOnly')return projectDTO(p);
+        await this.queue(c,p,'delete');
+        await c.run("UPDATE projects SET sync_mode='localOnly', remote_head_revision_id=NULL, remote_version=NULL, updated_at=? WHERE project_id=? AND workspace_id=?",[this.now(),id,this.workspace.workspaceId]);
+        return projectDTO(await this.project(c,id));
+      }); this.events.emit(); return result;
+    },
     commitRevision:(projectId,expectedHead,snapshot,sourcePresetRevisionId)=>this.commitPrepared({projectId,expectedHead,snapshot,assets:[],sourcePresetRevisionId}),
     remove:async id=>{
       await this.options.db.transaction(async c=>{
-        const p=await this.project(c,id); await this.queue(c,p,'delete');
+        const p=await this.project(c,id);
+        await this.queue(c,p,'delete');
+        if(p.sync_mode==='cloud'){
+          const deletion=await c.get<{op_id:string}>("SELECT op_id FROM sync_operations WHERE project_id=? AND workspace_id=? AND kind='delete' AND superseded_by IS NULL ORDER BY outbox_seq DESC LIMIT 1",[id,this.workspace.workspaceId]);
+          if(deletion)await c.run("UPDATE sync_operations SET superseded_by=?,lease_until=0 WHERE project_id=? AND workspace_id=? AND state!='synced' AND op_id!=? AND superseded_by IS NULL",[deletion.op_id,id,this.workspace.workspaceId,deletion.op_id]);
+        }
         const time=this.now(); await c.run('UPDATE projects SET deleted_at=?,updated_at=? WHERE project_id=? AND workspace_id=?',[time,time,id,this.workspace.workspaceId]);
       }); this.events.emit();
     },
@@ -261,11 +276,11 @@ export class LocalStore {
         [projectId,this.workspace.workspaceId,current.name.slice(0,115)+' 副本',current.source_asset_id,'localOnly',time,time]);
       if(revision){
         const revisionId=this.options.id();
-        await c.run('INSERT INTO lighting_revisions(revision_id,workspace_id,project_id,source_preset_revision_id,space,schema_version,lights_json,ambient_exposure,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
-          [revisionId,this.workspace.workspaceId,projectId,revision.source_preset_revision_id,JSON.parse(revision.lights_json).length?'imageUV':null,revision.schema_version,revision.lights_json,revision.ambient_exposure,time]);
+        await c.run('INSERT INTO lighting_revisions(revision_id,workspace_id,project_id,source_preset_revision_id,space,schema_version,lights_json,ambient_exposure,template_placements_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+          [revisionId,this.workspace.workspaceId,projectId,revision.source_preset_revision_id,JSON.parse(revision.lights_json).length?'imageUV':null,revision.schema_version,revision.lights_json,revision.ambient_exposure,revision.template_placements_json,time]);
         await c.run('UPDATE projects SET head_revision_id=? WHERE project_id=?',[revisionId,projectId]);
       }
-      return projectId;
+      const created=await this.project(c,projectId);await this.queue(c,created,'upsert');return projectId;
     });this.events.emit();return result;
   }
   async uploadMaterial(id:string){
@@ -288,6 +303,22 @@ export class LocalStore {
       prepared.push(asset);
     }
     return prepared;
+  }
+  async applyCloudDeletion(record:CloudRecord){
+    validateCloudDocument(record.document);validateId(record.remoteVersion);
+    const deletedAt=record.document.deletedAt;
+    requireInput(deletedAt,'project.deletedAt');validateUTC(deletedAt);
+    this.scope(record.document.project.workspaceId);
+    const changed=await this.options.db.transaction(async c=>{
+      const id=record.document.project.projectId;
+      const project=await c.get<ProjectRow>('SELECT * FROM projects WHERE project_id=? AND workspace_id=?',[id,this.workspace.workspaceId]);
+      if(!project||project.sync_mode==='localOnly')return false;
+      const pending=await c.get<{n:number}>("SELECT count(*) AS n FROM sync_operations WHERE project_id=? AND workspace_id=? AND state!='synced' AND superseded_by IS NULL",[id,this.workspace.workspaceId]);
+      if(pending?.n)throw new BusinessError('HEAD_CONFLICT','本机存在未确认修改，请先处理同步冲突。');
+      await c.run('UPDATE projects SET deleted_at=?,remote_version=?,remote_head_revision_id=? WHERE project_id=? AND workspace_id=?',[deletedAt,record.remoteVersion,record.document.project.headRevisionId??null,id,this.workspace.workspaceId]);
+      return true;
+    });
+    if(changed)this.events.emit();
   }
   async integrateCloud(record:CloudRecord,prepared:readonly PreparedAssetDTO[],expectedHead:string|null,mode:'pull'|'local'|'remote',conflictOpId?:string){
     validateCloudDocument(record.document);validateId(record.remoteVersion);this.scope(record.document.project.workspaceId);
@@ -313,12 +344,12 @@ export class LocalStore {
       }
       requireInput(p.created_at===doc.project.createdAt&&p.source_asset_id===(doc.project.sourceAssetId??null),'project.immutable');
       for(const r of doc.presets){
-        const previous=await c.get<{light_intents_json:string;schema_version:number;preset_id:string;created_at:string}>('SELECT * FROM preset_revisions WHERE preset_revision_id=?',[r.presetRevisionId]);
-        if(previous){requireInput(previous.preset_id===r.presetId&&previous.schema_version===r.schemaVersion&&previous.created_at===r.createdAt&&equal(JSON.parse(previous.light_intents_json),r.lightIntents),'preset.immutable');continue;}
+        const previous=await c.get<{light_intents_json:string;cylinder_template_json:string|null;schema_version:number;preset_id:string;created_at:string}>('SELECT * FROM preset_revisions WHERE preset_revision_id=?',[r.presetRevisionId]);
+        if(previous){requireInput(previous.preset_id===r.presetId&&previous.schema_version===r.schemaVersion&&previous.created_at===r.createdAt&&equal(JSON.parse(previous.light_intents_json),r.lightIntents)&&equal(previous.cylinder_template_json?JSON.parse(previous.cylinder_template_json):undefined,r.cylinderTemplate),'preset.immutable');continue;}
         const root=await c.get<{workspace_id:string}>('SELECT workspace_id FROM presets WHERE preset_id=?',[r.presetId]);
         if(root)requireInput(root.workspace_id===this.workspace.workspaceId,'preset.workspace');
         else await c.run('INSERT INTO presets(preset_id,workspace_id,name,created_at,updated_at) VALUES(?,?,?,?,?)',[r.presetId,this.workspace.workspaceId,'云端来源模板',r.createdAt,r.createdAt]);
-        await c.run('INSERT INTO preset_revisions(preset_revision_id,workspace_id,preset_id,schema_version,light_intents_json,created_at) VALUES(?,?,?,?,?,?)',[r.presetRevisionId,this.workspace.workspaceId,r.presetId,r.schemaVersion,JSON.stringify(r.lightIntents),r.createdAt]);
+        await c.run('INSERT INTO preset_revisions(preset_revision_id,workspace_id,preset_id,schema_version,light_intents_json,cylinder_template_json,created_at) VALUES(?,?,?,?,?,?,?)',[r.presetRevisionId,this.workspace.workspaceId,r.presetId,r.schemaVersion,JSON.stringify(r.lightIntents),r.cylinderTemplate?JSON.stringify(r.cylinderTemplate):null,r.createdAt]);
         await c.run('UPDATE presets SET head_preset_revision_id=COALESCE(head_preset_revision_id,?) WHERE preset_id=?',[r.presetRevisionId,r.presetId]);
       }
       for(const m of doc.maps)await this.putMap(c,m,true);
@@ -329,8 +360,8 @@ export class LocalStore {
           const r=remaining[i],old=await c.get<RevisionRow>('SELECT * FROM lighting_revisions WHERE revision_id=?',[r.revisionId]);
           if(old){requireInput(equal(revisionDTO(old),r),'revision.immutable');remaining.splice(i,1);progress=true;continue;}
           if(r.parentRevisionId&&!await c.get('SELECT 1 FROM lighting_revisions WHERE revision_id=? AND project_id=?',[r.parentRevisionId,r.projectId]))continue;
-          await c.run('INSERT INTO lighting_revisions(revision_id,workspace_id,project_id,parent_revision_id,source_preset_revision_id,map_id,space,schema_version,lights_json,ambient_exposure,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-            [r.revisionId,this.workspace.workspaceId,r.projectId,r.parentRevisionId??null,r.sourcePresetRevisionId??null,r.mapId??null,r.mapId?'arWorld':r.lights.length?'imageUV':null,r.schemaVersion,JSON.stringify(r.lights),r.ambientExposure??null,r.createdAt]);
+          await c.run('INSERT INTO lighting_revisions(revision_id,workspace_id,project_id,parent_revision_id,source_preset_revision_id,map_id,space,schema_version,lights_json,ambient_exposure,template_placements_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+            [r.revisionId,this.workspace.workspaceId,r.projectId,r.parentRevisionId??null,r.sourcePresetRevisionId??null,r.mapId??null,r.mapId?'arWorld':r.lights.length?'imageUV':null,r.schemaVersion,JSON.stringify(r.lights),r.ambientExposure??null,r.templatePlacements?JSON.stringify(r.templatePlacements):null,r.createdAt]);
           remaining.splice(i,1);progress=true;
         }
       }
@@ -365,19 +396,32 @@ export class LocalStore {
       if(input.expectedHead!==null)validateId(input.expectedHead,'expectedHead');
       const staged=new Map(input.assets.map(a=>[a.metadata.assetId,a]));
       requireInput(staged.size===input.assets.length,'assets.duplicate');
-      const p=await this.projects.get(input.projectId);
+      if(input.newProjectName!==undefined) {
+        validateId(input.projectId,'projectId');
+        validateName(input.newProjectName);
+        requireInput(input.expectedHead===null && input.map,'newProject');
+      }
+      const p=input.newProjectName===undefined?await this.projects.get(input.projectId):undefined;
       const ids=new Set(input.assets.map(a=>a.metadata.assetId));
-      if(p.sourceAssetId)ids.add(p.sourceAssetId);
+      if(p?.sourceAssetId)ids.add(p.sourceAssetId);
       if(input.snapshot.mapAssetRefs) {
         ids.add(input.snapshot.mapAssetRefs.worldMapAssetId);
         if(input.snapshot.mapAssetRefs.mapPreviewAssetId)ids.add(input.snapshot.mapAssetRefs.mapPreviewAssetId);
       }
       for(const id of ids)await this.verify(staged.get(id)??await this.options.db.read(c=>this.asset(c,id)));
       const revisionId=await this.options.db.transaction(async c=>{
+        if(input.newProjectName!==undefined) {
+          const time=this.now();
+          await c.run('INSERT INTO projects(project_id,workspace_id,name,sync_mode,created_at,updated_at) VALUES(?,?,?,?,?,?)',
+            [input.projectId,this.workspace.workspaceId,input.newProjectName,this.workspace.accountUserId?'cloud':'localOnly',time,time]);
+        }
         const row=await this.project(c,input.projectId);
         if(row.head_revision_id!==input.expectedHead)throw new BusinessError('HEAD_CONFLICT','Project head changed.',{expectedHead:input.expectedHead,actualHead:row.head_revision_id});
         for(const asset of input.assets)await this.putAsset(c,asset);
         if(input.map) {requireInput(input.map.projectId===input.projectId,'map.project');await this.putMap(c,input.map);}
+        for(const placement of input.snapshot.templatePlacements??[]){
+          requireInput(await c.get('SELECT 1 FROM preset_revisions WHERE preset_revision_id=? AND workspace_id=?',[placement.presetRevisionId,this.workspace.workspaceId]),'templatePlacement.presetRevisionId');
+        }
         if(input.sourcePresetRevisionId) {
           const preset=await c.get('SELECT 1 FROM preset_revisions WHERE preset_revision_id=? AND workspace_id=?',[input.sourcePresetRevisionId,this.workspace.workspaceId]);
           requireInput(preset,'sourcePresetRevisionId');
@@ -391,8 +435,8 @@ export class LocalStore {
           requireInput(map.projectId===row.project_id&&map.worldMapAssetId===input.snapshot.mapAssetRefs?.worldMapAssetId&&map.mapPreviewAssetId===input.snapshot.mapAssetRefs?.mapPreviewAssetId,'mapAssetRefs');
         }
         const id=this.options.id(),time=this.now();
-        await c.run('INSERT INTO lighting_revisions(revision_id,workspace_id,project_id,parent_revision_id,source_preset_revision_id,map_id,space,schema_version,lights_json,ambient_exposure,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-          [id,this.workspace.workspaceId,row.project_id,row.head_revision_id,input.sourcePresetRevisionId??null,input.snapshot.mapId??null,input.snapshot.mapId?'arWorld':input.snapshot.lights.length?'imageUV':null,input.snapshot.schemaVersion,JSON.stringify(input.snapshot.lights),input.snapshot.ambientExposure??null,time]);
+        await c.run('INSERT INTO lighting_revisions(revision_id,workspace_id,project_id,parent_revision_id,source_preset_revision_id,map_id,space,schema_version,lights_json,ambient_exposure,template_placements_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+          [id,this.workspace.workspaceId,row.project_id,row.head_revision_id,input.sourcePresetRevisionId??null,input.snapshot.mapId??null,input.snapshot.mapId?'arWorld':input.snapshot.lights.length?'imageUV':null,input.snapshot.schemaVersion,JSON.stringify(input.snapshot.lights),input.snapshot.ambientExposure??null,input.snapshot.templatePlacements?JSON.stringify(input.snapshot.templatePlacements):null,time]);
         const result=await c.run('UPDATE projects SET head_revision_id=?,updated_at=? WHERE project_id=? AND workspace_id=? AND head_revision_id IS ? AND deleted_at IS NULL',
           [id,time,row.project_id,this.workspace.workspaceId,input.expectedHead]);
         if(result.changes!==1)throw new BusinessError('HEAD_CONFLICT','Project changed during save.');

@@ -1,3 +1,4 @@
+import type {TemplatePlacement} from '@relight/mobile';
 import type {PhotoLight} from './photo-light-groups';
 
 export type WorkbenchBaseline = {
@@ -36,7 +37,7 @@ export const photoVFromHeight = (height: number) => 1 - height;
 let trialSequence = 0;
 export function nextPhotoTrialId(): string {return `${Date.now()}-${++trialSequence}`;}
 
-export type PhotoLightingState = {lights: readonly PhotoLight[]; ambientExposure?: number};
+export type PhotoLightingState = {lights: readonly PhotoLight[]; ambientExposure?: number;templatePlacements?:readonly TemplatePlacement[];sourcePresetRevisionId?:string};
 const canonicalNumber = (value: number) => Math.round(value * 1_000_000) / 1_000_000;
 function canonicalPhotoLight(light: PhotoLight) {
   const orientation = light.orientationQuat ?? [0, 0, 0, 1];
@@ -46,6 +47,7 @@ function canonicalPhotoLight(light: PhotoLight) {
     position: [light.u, light.v, light.zPreview].map(canonicalNumber),
     orientation: orientation.map(value => canonicalNumber(direction < 0 ? -value : value)),
     intensity: canonicalNumber(light.intensity),
+    aimTarget:light.aimTarget?[light.aimTarget.x,light.aimTarget.y,light.aimTarget.z].map(canonicalNumber):undefined,
     color: light.colorTemperatureK === undefined ? light.rgb.map(canonicalNumber) : canonicalNumber(light.colorTemperatureK),
     ...(light.kind === 'area' ? {
       width: canonicalNumber(light.areaWidth ?? (light.areaSize === undefined ? .3 : Math.max(.02, light.areaSize))),
@@ -57,8 +59,14 @@ function canonicalPhotoLight(light: PhotoLight) {
 }
 /** Compare committed photo intent, independent of preview mode, object key order, and native float noise. */
 export function samePhotoLighting(a: PhotoLightingState, b: PhotoLightingState): boolean {
+  const placementFingerprint=(items:readonly TemplatePlacement[]|undefined)=>JSON.stringify((items??[]).map(item=>({
+    presetRevisionId:item.presetRevisionId,lightIds:item.lightIds,sourceLightIds:item.sourceLightIds,
+    cylinder:{space:item.cylinder.space,center:[item.cylinder.center.x,item.cylinder.center.y,item.cylinder.center.z].map(canonicalNumber),diameter:canonicalNumber(item.cylinder.diameter),height:canonicalNumber(item.cylinder.height),yaw:canonicalNumber(item.cylinder.yaw)},
+  })));
   return canonicalNumber(a.ambientExposure ?? .5) === canonicalNumber(b.ambientExposure ?? .5)
-    && JSON.stringify(a.lights.map(canonicalPhotoLight)) === JSON.stringify(b.lights.map(canonicalPhotoLight));
+    && JSON.stringify(a.lights.map(canonicalPhotoLight)) === JSON.stringify(b.lights.map(canonicalPhotoLight))
+    && placementFingerprint(a.templatePlacements)===placementFingerprint(b.templatePlacements)
+    && a.sourcePresetRevisionId===b.sourcePresetRevisionId;
 }
 /** Always drain the native capture first, even when React has not received its final gesture event. */
 export async function resolveCapturedPhotoRevision<Snapshot>({savedRevisionId, capture, readSavedLighting, commit, forceCommit = false}: {

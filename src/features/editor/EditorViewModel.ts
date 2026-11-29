@@ -1,3 +1,5 @@
+import {pruneTemplatePlacements} from './templatePlacements';
+import type {CylinderReference,TemplatePlacement} from '../../core/models/cylinderTemplate';
 import type {SceneReferenceDTO,TranslationResultDTO} from '../../core/models/lighting';
 import type {SavePresetOptionsDTO} from '../preset/models/contracts';
 import {validateSceneReference} from '../../core/models/validation';
@@ -8,6 +10,7 @@ import { hexToLinearRGB, linearRGBToHex } from '../../shared/color';
 
 export interface EditorSnapshot {
   projectName: string;
+  templatePlacements: readonly TemplatePlacement[];
   dirty: boolean;
   phase: 'idle' | 'loading' | 'unsupported' | 'ready' | 'error';
   capabilities: Capabilities | null;
@@ -35,7 +38,7 @@ export interface EditorSnapshot {
   referenceImageUri?: string;
 }
 const initialSnapshot = (): EditorSnapshot => ({
-  projectName: '', dirty: false, phase: 'idle', capabilities: null, session: null, drafts: [], draftSeq: 0,
+  projectName: '', templatePlacements: [], dirty: false, phase: 'idle', capabilities: null, session: null, drafts: [], draftSeq: 0,
   renderMode: 'relight', ambientExposure: 0.50, showBulbs: false, interactionMode: 'light', busy: false, applying: false,
   reconstructionBusy: false, error: null, notice: null, colorHex: '#FFE0B8', lastSnapshot: null, restoring: false, restorationPending: false,
 });
@@ -46,7 +49,7 @@ function draftsFrom(state: SessionState): LightDraft[] {
 /** Persisted lighting only: display mode, selection and native observation counters are transient. */
 function lightingFingerprint(lights: LightDraft[], ambientExposure: number): string {
   return JSON.stringify({ambientExposure, lights: lights.map(light => ({
-    lightId:light.lightId, space:light.space, pose:light.pose, enabled:light.enabled !== false,
+    lightId:light.lightId, space:light.space, pose:light.pose, aimTarget:light.aimTarget, enabled:light.enabled !== false,
     kind:light.kind ?? 'point', colorMode:light.colorMode,
     color:light.colorMode === 'temperature' ? light.colorTemperatureK : light.colorInputRGB,
     intensityScale:light.intensityScale, areaWidth:light.areaWidth, areaHeight:light.areaHeight,
@@ -61,6 +64,7 @@ function errorMessage(error: unknown): string {
 
 /** Coordinates native state; an optional port commits captured results to the project service. */
 export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
+  private savedPlacements = '[]';
   private savedLighting: string | null = null;
   private historicalRestore = false;
   private savedPresetRevisionId?: string;
@@ -94,14 +98,15 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
 
   private patch(patch: Partial<EditorSnapshot>): void {
     const next = {...this.snapshot, ...patch};
-    next.dirty = this.historicalRestore || (this.savedLighting !== null && next.appliedPresetRevisionId !== this.savedPresetRevisionId) || (this.savedLighting !== null && lightingFingerprint(next.drafts, next.ambientExposure) !== this.savedLighting);
+    next.dirty = this.historicalRestore || JSON.stringify(next.templatePlacements) !== this.savedPlacements || (this.savedLighting !== null && next.appliedPresetRevisionId !== this.savedPresetRevisionId) || (this.savedLighting !== null && lightingFingerprint(next.drafts, next.ambientExposure) !== this.savedLighting);
     this.publish(next);
   }
   private openedLighting(opened: Awaited<ReturnType<ProjectEditorPort['open']>>): void {
     this.savedPresetRevisionId = opened.sourcePresetRevisionId;
+    this.savedPlacements = JSON.stringify(opened.templatePlacements ?? []);
     this.savedLighting = lightingFingerprint(opened.lights ?? [], opened.ambientExposure ?? .50);
     this.historicalRestore = !!opened.revisionId && !!opened.headRevisionId && opened.revisionId !== opened.headRevisionId;
-    this.patch({projectName: opened.projectName ?? '', dirty:this.historicalRestore});
+    this.patch({projectName: opened.projectName ?? '', templatePlacements: opened.templatePlacements ?? [], dirty:this.historicalRestore});
   }
   private context(): SceneContext {
     const session = this.snapshot.session;
@@ -497,6 +502,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     if (!this.canEdit() || index < 0) return;
     const drafts = this.snapshot.drafts.filter(item => item.lightId !== id);
     this.queueDraft(drafts);
+    this.patch({templatePlacements:pruneTemplatePlacements(this.snapshot.templatePlacements,drafts.map(light=>light.lightId))});
     if (this.snapshot.selectedLightId === id) {
       const adjacent = drafts[Math.min(index, drafts.length - 1)];
       if (adjacent) this.selectLight(adjacent.lightId);
@@ -516,7 +522,7 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     });
   };
   readonly setOrientation = (orientationQuat: Quaternion): void => {
-    this.editLight(light => light.space === 'arWorld' ? {...light, pose: {...light.pose, orientationQuat}} : light);
+    this.editLight(light => light.space === 'arWorld' ? {...light, aimTarget:undefined, pose: {...light.pose, orientationQuat}} : light);
   };
   readonly setHeight = (height: number): void => {
     if (!Number.isFinite(height)) return;
@@ -602,6 +608,62 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     }
   };
 
+  readonly captureRelitPhoto = async (): Promise<{uri:string;effectApplied:boolean}> => {
+    const capture=this.engine.captureRelitPhoto;
+    if(!capture)throw new Error('此构建暂不支持实时拍照。');
+    const context=this.context();
+    await this.flushDrafts();
+    if(!this.matches(context))throw new Error('相机场景已变化，请重新拍照。');
+    return capture(context);
+  };
+  readonly getLiveCameraPose = async () => {
+    if(!this.engine.getLiveCameraPose)throw new Error('此构建暂不支持实时方案。');
+    await this.flushDrafts();
+    return this.engine.getLiveCameraPose(this.context());
+  };
+  readonly switchCamera = async (front:boolean):Promise<void> => {
+    if(!this.engine.switchCamera)throw new Error('请更新应用以使用摄像头翻转。');
+    if(this.snapshot.busy||this.snapshot.restorationPending)throw new Error('请等待相机就绪。');
+    await this.flushDrafts();
+    const context=this.context();
+    const sequence=Math.max(this.snapshot.draftSeq,this.snapshot.session?.appliedDraftSeq??0)+1;
+    this.patch({busy:true,error:null,placement:undefined,interactionMode:'none'});
+    try{
+      const next=await this.engine.switchCamera(context,front,sequence);
+      if(!this.matches(context))throw new Error('相机场景已变化，请重试。');
+      this.receive(next);
+      this.patch({drafts:[],draftSeq:sequence,templatePlacements:[],appliedPresetRevisionId:undefined,selectedLightId:undefined,placement:undefined,interactionMode:'light',renderMode:'relight',dirty:false,notice:front?'已切换到前置相机。':'已切换到后置相机。'});
+    }catch(error){this.patch({error:errorMessage(error)});throw error;}
+    finally{if(this.matches(context))this.patch({busy:false});}
+  };
+  readonly applyPortablePlan = async (lights:readonly LightDraft[],ambientExposure:number):Promise<void> => {
+    if(!this.engine.applyPortablePlan)throw new Error('此构建暂不支持实时方案。');
+    if(this.snapshot.busy||this.snapshot.restorationPending)throw new Error('请等待相机就绪。');
+    const context=this.context();
+    await this.flushDrafts();
+    if(!this.matches(context))throw new Error('相机场景已变化，请重试。');
+    const sequence=Math.max(this.snapshot.draftSeq,this.snapshot.session?.appliedDraftSeq??0)+1;
+    const result=await this.engine.applyPortablePlan(context,sequence,lights,ambientExposure);
+    if(!this.matches(context)||result.status!=='applied')throw new Error('方案没有应用到当前场景，请重试。');
+    this.receive(result.state);
+    this.patch({ambientExposure,templatePlacements:[],appliedPresetRevisionId:undefined,notice:'方案已套用，可继续调整灯位。'});
+  };
+
+  readonly startRelitVideo = async (): Promise<void> => {
+    const start=this.engine.startRelitVideo;
+    if(!start)throw new Error('此构建暂不支持实时录像。');
+    const context=this.context();
+    await this.flushDrafts();
+    if(!this.matches(context))throw new Error('相机场景已变化，请重新录像。');
+    await start(context);
+  };
+
+  readonly stopRelitVideo = async (): Promise<{uri:string}> => {
+    const stop=this.engine.stopRelitVideo;
+    if(!stop)throw new Error('此构建暂不支持实时录像。');
+    return stop(this.context());
+  };
+
   readonly save = (): Promise<string | null> => {
     if (this.saveWork) return this.saveWork;
     const work = this.performSave();
@@ -634,10 +696,11 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
       if (generation !== this.generation || sceneGeneration !== this.sceneGeneration) return null;
       if(this.projectPort) {
         const revisionId=this.snapshot.appliedPresetRevisionId
-          ?await this.projectPort.save(snapshot,draftSeq,session.stateRevision,this.snapshot.appliedPresetRevisionId)
-          :await this.projectPort.save(snapshot,draftSeq,session.stateRevision);
+          ?await this.projectPort.save(snapshot,draftSeq,session.stateRevision,this.snapshot.appliedPresetRevisionId,this.snapshot.templatePlacements)
+          :await this.projectPort.save(snapshot,draftSeq,session.stateRevision,undefined,this.snapshot.templatePlacements);
         if(generation!==this.generation||sceneGeneration!==this.sceneGeneration)return null;
         this.savedPresetRevisionId = capturedPresetRevisionId;
+        this.savedPlacements = JSON.stringify(this.snapshot.templatePlacements);
         this.savedLighting = capturedLighting;
         this.historicalRestore = false;
         this.patch({lastSnapshot:snapshot,savedRevisionId:revisionId,referenceImageUri:snapshot.referenceImageUri,notice:'项目已保存到本机。'});
@@ -650,6 +713,66 @@ export class EditorViewModel extends ObservableViewModel<EditorSnapshot> {
     }
     return null;
   }
+
+  /** Settle the current unsaved draft; template extraction never reads a stale project revision. */
+  readonly captureTemplateDraft = async (): Promise<{lights:LightDraft[];ambientExposure:number}> => {
+    await this.settleInteractions();
+    return {lights:JSON.parse(JSON.stringify(this.snapshot.drafts)) as LightDraft[],ambientExposure:this.snapshot.ambientExposure};
+  };
+  readonly setTemplateCylinder = async (cylinder:CylinderReference|null):Promise<void> => {
+    if(!this.engine.setTemplateCylinder)throw new Error('请更新原生开发版本以使用主体模板。');
+    this.receive(await this.engine.setTemplateCylinder(this.context(),cylinder));
+    this.patch({interactionMode:cylinder?'template':'light'});
+  };
+  readonly setTemplateTool = async (tool:'place'|'scale'|'aim'):Promise<void> => {
+    if(!this.engine.setTemplateTool)throw new Error('请更新原生开发版本。');
+    this.receive(await this.engine.setTemplateTool(this.context(),tool));
+  };
+  readonly flushTemplateCylinder = async ():Promise<CylinderReference|undefined> => {
+    if(this.engine.flushGestures)this.receive(await this.engine.flushGestures(this.context()));
+    return this.snapshot.session?.templateCylinder;
+  };
+  readonly initializeTemplateCylinder = async ():Promise<void> => {
+    if(!this.engine.placeTemplateCylinder)throw new Error('请更新原生开发版本。');
+    const session=this.snapshot.session;
+    if(!session)throw new Error('场景尚未创建。');
+    this.receive(await this.engine.placeTemplateCylinder(this.context(),{x:.5,y:.5},session.viewportRevision));
+  };
+  readonly faceTemplateCylinderCamera = async ():Promise<void> => {
+    if(!this.engine.faceTemplateCylinderCamera)throw new Error('请更新原生开发版本。');
+    this.receive(await this.engine.faceTemplateCylinderCamera(this.context()));
+  };
+  readonly previewTemplate = async (lights:LightDraft[],ambientExposure:number):Promise<void> => {
+    if(!this.engine.setTemplatePreview)throw new Error('请更新原生开发版本。');
+    this.receive(await this.engine.setTemplatePreview(this.context(),{lights,ambientExposure}));
+  };
+  readonly clearTemplatePreview = async ():Promise<void> => {
+    if(!this.snapshot.session)return;
+    if(this.engine.clearTemplatePreview)this.receive(await this.engine.clearTemplatePreview(this.context()));
+    if(this.engine.setTemplateCylinder)this.receive(await this.engine.setTemplateCylinder(this.context(),null));
+    this.patch({interactionMode:'light'});
+  };
+  readonly applyCylinderTemplate = async (lights:LightDraft[],ambientExposure:number,placement:TemplatePlacement,mode:'append'|'replace',replacing?:TemplatePlacement):Promise<void> => {
+    if(this.snapshot.busy||this.snapshot.restorationPending)throw new Error('请等待当前场景恢复完成。');
+    const generation=this.generation,sceneGeneration=this.sceneGeneration,context=this.context();
+    const sequence=Math.max(this.snapshot.draftSeq,this.snapshot.session?.appliedDraftSeq??0)+1;
+    this.patch({busy:true,error:null});
+    try {
+      const applied=await this.engine.applyDraft(context,sequence,lights,ambientExposure);
+      if(generation!==this.generation||sceneGeneration!==this.sceneGeneration||!this.matches(context))throw new Error('编辑场景已变化，请重试。');
+      if(applied.status!=='applied'||applied.state.appliedDraftSeq!==sequence)throw new Error('原生引擎未确认模板灯光，请重试。');
+      this.receive(applied.state);
+      const templatePlacements=mode==='append'?[...this.snapshot.templatePlacements.filter(item=>item!==replacing&&!item.lightIds.some(id=>placement.lightIds.includes(id))),placement]:[placement];
+      this.patch({templatePlacements,appliedPresetRevisionId:placement.presetRevisionId,selectedLightId:placement.lightIds[0],interactionMode:'light',notice:'模板已应用，保存草稿可保留主体位置。'});
+      await this.clearTemplatePreview().catch(()=>undefined);
+    } catch(error) {if(this.matches(context))this.patch({error:errorMessage(error)});throw error;}
+    finally {if(generation===this.generation&&sceneGeneration===this.sceneGeneration)this.patch({busy:false});}
+  };
+  readonly bringLightIntoView = async ():Promise<void> => {
+    if(!this.snapshot.selectedLightId||!this.engine.bringLightIntoView)return;
+    await this.settleInteractions();
+    this.receive(await this.engine.bringLightIntoView(this.context(),this.snapshot.selectedLightId));
+  };
 
   /** Supplied by the reference/geometry owner; never inferred from an arbitrary lamp position. */
   readonly setTemplateReference=(reference:SceneReferenceDTO|null):void=>{

@@ -48,7 +48,17 @@ enum ImageGeometry {
         let q = light.orientationQuat
         let rotation = q.count == 4 ? simd_quatf(vector:SIMD4(q[0],q[1],q[2],q[3])).normalized : simd_quatf(angle:0,axis:SIMD3(0,1,0))
         let right = rotation.act(SIMD3<Float>(1,0,0)), up = rotation.act(SIMD3<Float>(0,1,0))
-        let c = project(center), path = CGMutablePath()
+        let projectedCenter = project(center)
+        let c = CGPoint(x:max(18,min(viewport.width-18,projectedCenter.x)),y:max(18,min(viewport.height-18,projectedCenter.y)))
+        let path = CGMutablePath()
+        if c != projectedCenter {
+            // Keep an off-canvas lamp selectable while its actual UV remains untouched.
+            let dx=projectedCenter.x-c.x,dy=projectedCenter.y-c.y,length=max(1,hypot(dx,dy))
+            let tip=CGPoint(x:c.x+dx/length*10,y:c.y+dy/length*10)
+            path.addLines(between:[CGPoint(x:c.x-dy/length*6,y:c.y+dx/length*6),tip,CGPoint(x:c.x+dy/length*6,y:c.y-dx/length*6)])
+            path.closeSubpath();path.addEllipse(in:CGRect(x:c.x-12,y:c.y-12,width:24,height:24))
+            return LampMarker(center:c,path:path)
+        }
         if light.kind == "area" {
             let x = right*light.areaWidth/2, y = up*light.areaHeight/2
             path.addLines(between:[project(center-x-y),project(center+x-y),project(center+x+y),project(center-x+y)])
@@ -187,4 +197,47 @@ final class ImageDepthCache: @unchecked Sendable {
     }
     func removeAll(){lock.lock();defer{lock.unlock()};entries.removeAll();bytes=0}
     var retainedBytes:Int {lock.lock();defer{lock.unlock()};return bytes}
+}
+
+/// Keep explicit targets fixed when the emitter moves. Manual rotation removes the target in its draft.
+extension LightState {
+    /// Preserve floor-anchor semantics when a preview includes existing lamps.
+    mutating func setTemplateEmitter(_ position:PositionM) {
+        let emitter=SIMD3(position.x,position.y,position.z)
+        if emitter == worldPosition {return}
+        basePosition=emitter-SIMD3(0,height,0)
+    }
+    mutating func applyDraftEmitter(_ position:PositionM) throws {
+        let nextHeight=position.y-basePosition.y
+        let tolerance:Float=0.00001
+        guard nextHeight >= -tolerance,nextHeight <= 10+tolerance else {
+            throw RelightError(code:"INVALID_HEIGHT",message:"Light height must be 0...10 metres.")
+        }
+        // emitter = base + height may not subtract back to the exact same Float.
+        if abs(position.y-worldPosition.y)>tolerance {height=max(0,min(10,nextHeight))}
+        basePosition.x=position.x;basePosition.z=position.z
+    }
+    mutating func reconcileAim(previous:LightState?,imageSize:CGSize? = nil) {
+        guard aimTarget != nil else{return}
+        var aimed=self;aimed.updateAimOrientation(imageSize:imageSize)
+        if let previous,previous.aimTarget == aimTarget,previous.orientationQuat != orientationQuat,
+           aimed.orientationQuat.count == 4,orientationQuat.count == 4 {
+            let dot=zip(aimed.orientationQuat,orientationQuat).reduce(Float(0)){$0+$1.0*$1.1}
+            if abs(dot)<0.9999 {aimTarget=nil;return}
+        }
+        orientationQuat=aimed.orientationQuat
+    }
+    mutating func updateAimOrientation(imageSize:CGSize? = nil) {
+        guard let aimTarget else {return}
+        let emitter:SIMD3<Float>
+        if space == "imageUV" {
+            guard let imageSize else{return}
+            let scales=ReconstructProjection.aspect(imageSize)
+            emitter=SIMD3((u-0.5)*scales.x,(0.5-v)*scales.y,zPreview)
+        } else {emitter=worldPosition}
+        let direction=SIMD3(aimTarget.x,aimTarget.y,aimTarget.z)-emitter
+        guard simd_length_squared(direction)>1e-10 else{return}
+        let q=simd_quatf(from:SIMD3<Float>(0,0,-1),to:simd_normalize(direction)).vector
+        orientationQuat=[q.x,q.y,q.z,q.w]
+    }
 }

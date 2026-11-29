@@ -130,6 +130,7 @@ struct LightState: Codable, Sendable {
     var intensity: Float = 1.0
     var kind = "point"
     var enabled = true
+    var aimTarget: PositionM? = nil
     var orientationQuat: [Float] = [0,0,0,1]
     var areaWidth: Float = 0.6
     var areaHeight: Float = 0.4
@@ -157,7 +158,9 @@ struct RenderState: @unchecked Sendable {
     var markerLights: [LightState] {
         // The Metal pass composites the bulb against the reconstructed scene.
         // A second Core Animation path above it would shine through occluders.
-        if productPreview && drawsBulbBodies { return [] }
+        if productPreview && drawsBulbBodies {
+            return imageMode ? selectableLights.filter {!(0...1).contains($0.u) || !(0...1).contains($0.v)} : []
+        }
         return selectableLights
     }
     var selectableLights: [LightState] {
@@ -171,6 +174,17 @@ struct RenderState: @unchecked Sendable {
         guard productPreview else { return lights }
         guard mode == .relight, showBulbs, lightingEnabled else { return [] }
         return lights.filter { $0.enabled && $0.intensity > 0 }
+    }
+    var templateLights: [LightState]? = nil
+    var templateAmbientExposure: Float? = nil
+    var templateCylinder: TemplateCylinder? = nil
+    var templateTool = "place"
+    /// Rendering is a derived value; anchors and saved documents only read committed lights.
+    var renderingState: RenderState {
+        var value = self
+        if let templateLights { value.lights = templateLights; value.gestureLight = nil }
+        if let templateAmbientExposure { value.ambientExposure = templateAmbientExposure }
+        return value
     }
     var ambientExposure: Float = 0.5
     var gestureLight: LightState?

@@ -39,7 +39,7 @@ describe('offline maintenance with real SQLite and object files', () => {
   it('backs up and restores projects, immutable history, operation receipts, files and public presets', async () => {
     const f = await fixture();
     const report = await backupCloudData(f.data, f.snapshot, true);
-    expect(report).toEqual({databaseSchemaVersion: 2, readyAssets: 1, objectFiles: 1});
+    expect(report).toEqual({databaseSchemaVersion: 7, readyAssets: 1, objectFiles: 1});
     expect(verifyCloudBackup(f.snapshot)).toEqual(report);
     expect(restoreCloudBackup(f.snapshot, f.restored, true)).toEqual(report);
     const restored = new CloudService({databasePath: join(f.restored, 'cloud.sqlite'), objectsPath: join(f.restored, 'objects'),

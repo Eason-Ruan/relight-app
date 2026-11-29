@@ -45,8 +45,12 @@ it('persists photo versions and groups across reopen and isolates workspaces',as
   const applied=await plans.apply(id,savedGroup.id);expect(applied).not.toBe(rev);
   const target=await store.accountWorkspace({userId:'account-a'}),importedId=await plans.copySavedImageTo(id,target);
   const imported=await target.projects.get(importedId);
+  expect(imported.syncMode).toBe('localOnly');
   expect(imported.sourceAssetId).not.toBe((await store.projects.get(id)).sourceAssetId);
   expect((await target.projects.getRevision(imported.headRevisionId!)).lights[0].photoAppearance?.kind).toBe('point');
+  const accountCopyId=await new ProjectBridge(target).duplicate(importedId);
+  expect((await target.projects.get(accountCopyId)).syncMode).toBe('localOnly');
+  expect((await target.syncQueue.listPending(target.workspace.workspaceId)).some(op=>op.projectId===accountCopyId)).toBe(false);
   expect((await store.projects.get(id)).projectId).toBe(id);
   const copied=await new ProjectBridge(store).duplicate(id),copy=await store.projects.get(copied);
   expect(copy.sourceAssetId).toBe((await store.projects.get(id)).sourceAssetId);

@@ -18,8 +18,8 @@ export interface CloudRecord{remoteVersion:string;document:CloudDocument}
 export type CloudReceipt=
  | {status:'acknowledged';opId:string;projectId:string;targetRevisionId?:string;remoteVersion:string}
  | {status:'conflict';opId:string;projectId:string;targetRevisionId?:string;remoteVersion:string};
-export interface CloudIdentity{user:UserDTO;workspaceId:string}
-export interface CloudCredential extends CloudIdentity{token:string;expiresAt:string}
+export interface CloudIdentity{user:UserDTO;workspaceId:string;email?:string;provider?:'apple'|'email';deleteAfter?:string}
+export interface CloudCredential extends CloudIdentity{token:string;expiresAt:string;provider?:'apple'|'email'}
 export interface AppleChallenge{challengeId:string;nonce:string}
 export interface CloudApi{
   identity():Promise<CloudIdentity>;
