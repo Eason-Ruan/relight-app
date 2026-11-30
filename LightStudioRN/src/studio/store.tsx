@@ -21,7 +21,7 @@ type Context={
   connectionState:ConnectionState;networkNotice:NetworkNotice;isOnline:boolean;requireOnline(feature?:string):boolean;
   cloudProvider:'apple'|'email'|null;
   accessMode:AccessMode;
-  projects:LightingProject[];favorites:string[];personalTemplates:LightingTemplate[];allTemplates:LightingTemplate[];
+  projects:LightingProject[];favorites:string[];subjectTemplates:LightingTemplate[];
   localStore:LocalStore|null;dataError:string|null;
   pendingProjectCount:number;pendingLibrary:boolean;lastUploadAt:string|null;syncBusy:boolean;
   cloudDownloadState:CloudDownloadState;
@@ -428,6 +428,7 @@ export function StudioProvider({children}:{children:React.ReactNode}){
     const subscription=AppState.addEventListener('change',state=>{if(state==='active')void flush();});
     return()=>{active=false;clearInterval(timer);subscription.remove();};
   },[cloud,localStore,connectionState,refreshUploadStatus]);
+  const subjectTemplates=useMemo(()=>personalTemplates.filter(template=>template.kind==='cylinder'),[personalTemplates]);
   const allTemplates=useMemo(()=>[...templates,...personalTemplates],[personalTemplates]);
   const bridge=()=>{if(!current.current)throw new Error('本机资料库尚未就绪。');return new ProjectBridge(current.current);};
   const refreshCloudProjects=async():Promise<number>=>{
@@ -617,8 +618,8 @@ export function StudioProvider({children}:{children:React.ReactNode}){
     pendingProjectCount,pendingLibrary,lastUploadAt,syncBusy,refreshCloudProjects,
     cloudDownloadState:connectionState==='online'&&accessMode==='email'?cloudDownloadState:'idle',conflicts,
     refreshUploadStatus:async()=>refreshUploadStatus(),uploadNow,resolveConflict,
-    projects,favorites,personalTemplates,
-    allTemplates,localStore,dataError,cloudAuth,cloudSession,cloud,accountProfile,refreshAccountProfile,getProject:id=>projects.find(p=>p.id===id),getTemplate:id=>allTemplates.find(p=>p.id===id),
+    projects,favorites,subjectTemplates,
+    localStore,dataError,cloudAuth,cloudSession,cloud,accountProfile,refreshAccountProfile,getProject:id=>projects.find(p=>p.id===id),getTemplate:id=>allTemplates.find(p=>p.id===id),
     choosePhoto,createProject,importPhoto,updateProject,deleteProject,deletePlan,makeProjectLocal,duplicateProject:id=>{void bridge().duplicate(id).catch(showError);},
     applyTemplate:async(id,templateId)=>{
       const b=bridge(),builtin=templateSnapshot(templateId);

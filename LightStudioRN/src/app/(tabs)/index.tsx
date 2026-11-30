@@ -54,13 +54,13 @@ export default function HomeScreen() {
       <View style={{ flex: 1 }}><Text style={{ color: colors.ink, fontSize: 16, fontWeight: '800' }}>{t('我的项目')}</Text><Text style={{ color: colors.muted, fontSize: 11, marginTop: 4 }}>{store.projects.length ? t('已保存 {n} 个项目，点击继续编辑', { n: store.projects.length }) : t('查看和管理你的布光项目')}</Text></View>
       <Ionicons name="chevron-forward" size={17} color={colors.muted} />
     </Pressable>
-    <SectionHeader title={t("最近方案")} action={t("查看全部")} onAction={() => router.push({ pathname: '/(tabs)/library', params: { section: 'plans' } })} />
-    <View style={{ gap: 9, marginBottom: 26 }}>{store.personalTemplates.length ? store.personalTemplates.slice(0, 3).map((plan) => <Pressable key={plan.id} onPress={() => router.push({ pathname: '/template/[id]', params: { id: plan.id } })} accessibilityRole="button" accessibilityLabel={plan.name} style={({ pressed }) => [{ backgroundColor: colors.white, borderRadius: 17, padding: 9, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderColor: colors.line }, pressed && { opacity: 0.78 }]}>
+    <SectionHeader title={t("最近模板")} action={t("查看全部")} onAction={() => router.push({ pathname: '/(tabs)/library', params: { section: 'plans' } })} />
+    <View style={{ gap: 9, marginBottom: 26 }}>{store.subjectTemplates.length ? store.subjectTemplates.slice(0, 3).map((plan) => <Pressable key={plan.id} onPress={() => router.push({ pathname: '/template/[id]', params: { id: plan.id } })} accessibilityRole="button" accessibilityLabel={plan.name} style={({ pressed }) => [{ backgroundColor: colors.white, borderRadius: 17, padding: 9, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderColor: colors.line }, pressed && { opacity: 0.78 }]}>
       <View style={{ width: 65 }}><SceneArtwork styleId={plan.style} height={65} radius={11} /></View>
       <View style={{ flex: 1, gap: 5 }}><Text numberOfLines={1} style={{ color: colors.ink, fontSize: 14, fontWeight: '700' }}>{plan.name}</Text><Text style={{ color: colors.muted, fontSize: 11, marginTop: 3 }}>{t(plan.category)} · {t('{n} 盏光源', { n: plan.lightCount })}</Text></View>
       <Ionicons name="chevron-forward" size={16} color={colors.muted} />
-    </Pressable>) : <EmptyState icon="sparkles-outline" title={t('还没有方案')} description={t('在工作台调好灯光后，保存成方案就能在这里复用')} />}</View>
-    <SectionHeader title={t("\u8bd5\u8bd5\u8fd9\u4e9b\u5149\u6548")} action={t("\u66f4\u591a\u6a21\u677f")} onAction={() => router.push('/(tabs)/library')} />
+    </Pressable>) : <EmptyState icon="sparkles-outline" title={t('还没有主体布光模板')} description={t('在工作台的灯光管理里，点击「存为主体布光模板」')} />}</View>
+    <SectionHeader title={t("\u8bd5\u8bd5\u8fd9\u4e9b\u5149\u6548")} />
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, paddingBottom: 4 }}>
       {templates.slice(0, 4).map((template) => <TemplateCard key={template.id} template={template} compact />)}
     </ScrollView>
