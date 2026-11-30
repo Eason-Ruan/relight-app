@@ -1,32 +1,34 @@
-# main 主 App 启动、模型准备与 iPhone 调试
+# Main App Setup, Models, and iPhone Debugging
 
-适用源码为 2026-11-17 的 main，基线 fa21a57。文中的命令默认在 relight-app 仓库根目录执行。说明依据该提交的 package.json、模型脚本、Podspec、产品配置和实际构建流程核对。
+Follow the [product README](../../LightStudioRN/README.md) for a first build and device testing. This page records the integration history and native build details. Run the commands from the repository root unless specified otherwise.
 
-## 相对 Yankai 原前端的变化
+## Changes since Yankai's original frontend
 
-以 Yankai 的 2fb5cfc / 413176c 前端和后续 2457a57 接入版为历史参照。旧 README 同时保留了 Expo Go 界面演示和双目录联调的说明。
+The comparison uses Yankai's frontend at `2fb5cfc` and `413176c` and the integration at `2457a57`. Earlier documentation covered an Expo Go UI demo and a two-checkout setup.
 
-| 项目 | 旧流程 | 当前 main |
+| Area | Earlier workflow | Current `main` |
 | --- | --- | --- |
-| 代码目录 | 前端关联另一份业务后端 checkout | 一个 checkout，产品目录 LightStudioRN，业务和原生模块位于同仓库 |
-| 后端关联 | link-relight.cjs、relight.config.json、按电脑配置 backendPath | Metro、TypeScript 和 Autolinking 固定关联本仓库，无需运行 link 脚本 |
-| 根目录启动 | 原技术 Demo | pnpm start / pnpm ios 启动产品 |
-| 原生工程 | 根据前端路径生成并关联外部模块 | 产品工程生成在 LightStudioRN/ios；根目录 ios 是 Relight 技术 Demo |
-| 补光实现 | 早期 UI / 接入交付仍有原生待实现项 | 照片和实时布光均为 Apple V2 Small F16 + Metal，同一套原生补光 |
-| 产品模型准备 | 在业务后端运行完整模型下载 | 运行产品 models:fetch，只取 V2 |
-| 运行容器 | 旧文档曾用 Expo Go 演示界面 | 完整产品需要包含 SpatialRelight 的原生开发构建 |
-| 编辑入口 | 旧选材页含视频 | 首页照片布光 / 实时布光，视频入口已移除 |
+| Source layout | Separate frontend and business-service checkouts | `LightStudioRN`, business services, and native modules share one checkout |
+| Linking | `link-relight.cjs`, `relight.config.json`, and a machine-specific `backendPath` | Metro, TypeScript, and Autolinking resolve modules in this repository |
+| Root commands | Started the technical demo | `pnpm start` and `pnpm ios` launch the product |
+| Native projects | Generated from the frontend with external modules | The product generates `LightStudioRN/ios`. The root `ios` directory belongs to the technical demo |
+| Relighting | The initial UI and integration had native work pending | Photos and live AR share Apple V2 Small F16 and Metal |
+| Product model download | Ran the full model downloader in the source checkout | The product `models:fetch` command downloads V2 |
+| Runtime | Expo Go previewed the UI | The product requires a native build that includes `SpatialRelight` |
+| Editor entry points | The import screen included video | The home screen offers photo and live relighting. Live mode can capture photos and video |
 
-## 第一次配置 Mac
+## Prepare your Mac
 
-固定版本在仓库中维护：Node 26.11.1、pnpm 11.25.0、Ruby 3.4.11、Bundler 2.6.9、CocoaPods 1.17.0。使用支持本工程 iOS 26+ 的 Xcode 和已选择的 Command Line Tools。首次配置需下载 Metal 编译工具。
+The repository pins Node 26.11.1, pnpm 11.25.0, Ruby 3.4.11, Bundler 2.6.9, and CocoaPods 1.17.0. Use the full Xcode installation and select its Command Line Tools. Check that the Metal compiler can run before building. The generated product project targets iOS 18.0. For existing builds, check the bundle's `MinimumOSVersion`.
 
 ```sh
 node --version
 pnpm --version
 rbenv version
 xcodebuild -version
-xcodebuild -downloadComponent MetalToolchain
+xcrun --toolchain Metal --sdk iphoneos metal --version
+# If the toolchain is missing, run this once:
+# xcodebuild -downloadComponent MetalToolchain
 
 pnpm install --frozen-lockfile
 pnpm app:install
@@ -35,19 +37,19 @@ rbenv exec bundle install
 npm --prefix LightStudioRN run models:fetch
 ```
 
-根目录使用 pnpm-lock.yaml，产品子目录通过 npm ci 使用自己的 package-lock.json。pnpm app:install 就是执行产品 npm ci。
+The root project uses `pnpm-lock.yaml`. `pnpm app:install` runs `npm ci` in the product project using its own `package-lock.json`.
 
-## 主 App 模型下载
+## Download the product model
 
 ```sh
 npm --prefix LightStudioRN run models:fetch
-# 等价的根目录命令
+# Equivalent command from the repository root
 python3 tools/fetch_model.py --model daV2Small
 ```
 
-下载 Apple 官方 DepthAnythingV2SmallF16.mlpackage，输入输出 518×392，固定上游 apple/coreml-depth-anything-v2-small 的版本 cfef6f6f2a70783dedc0bfae40cecbc2052285d3。来源为公开 Hugging Face，脚本用 curl 下载 manifest 列出的文件，并逐文件验证 SHA256。模型原包保持 Apple 发布格式，无需安装 PyTorch、coremltools 或自行转换/量化。
+The script downloads Apple's official `DepthAnythingV2SmallF16.mlpackage` from the public Hugging Face repository `apple/coreml-depth-anything-v2-small` at revision `cfef6f6f2a70783dedc0bfae40cecbc2052285d3`. The input and output dimensions are 518×392. The script uses curl to download the files listed in the manifest and checks each SHA-256 hash. The build uses Apple's package directly without local conversion or quantization.
 
-落盘位置为：
+The package and manifest are stored here.
 
 ```text
 modules/spatial-relight/ios/Resources/Models/
@@ -55,22 +57,22 @@ modules/spatial-relight/ios/Resources/Models/
   DepthAnythingV2SmallF16.manifest.json
 ```
 
-权重在 Git 忽略列表中，换电脑或干净检出后需要准备。文件正确时重复运行只校验。已有 V2 包不匹配时，脚本保留文件并报错，应先手动移开该包再重试。下载发生在开发电脑，随后由原生构建打进安装包；App 使用包内模型。
+Git excludes model weights. Fetch them after a clean checkout or on a new machine. The downloader verifies an existing package. If it reports a mismatch, move the existing package aside and rerun it. The native build embeds the downloaded model in the installation bundle.
 
-产品配置插件会给生成的 Podfile 加入 SPATIAL_RELIGHT_PRODUCT_MODELS=1，SpatialRelight Pod 因而只打包 V2。照片和实时产品会话固定使用 coremlMetal + daV2Small + matched，不需要注册 Demo 的 WebGPU 运行时。
+The product config plugin adds `SPATIAL_RELIGHT_PRODUCT_MODELS=1` to the generated Podfile. The SpatialRelight Pod then bundles V2 only. Product photo and live sessions use `coremlMetal + daV2Small + matched` and run independently of the demo's WebGPU runtime.
 
-如果要同时运行技术 Demo，再执行：
+To prepare the technical demo as well, run the following.
 
 ```sh
 gh auth status
 pnpm models:fetch
 ```
 
-根目录命令会准备 V2、DA3，以及 DepthART Small / Base / Large 三个 448×448 balanced 权重。DA3 从本仓库 models-da3-small-v1 私有 GitHub Release 获取，需要有仓库访问权限的 gh 登录；DepthART 来自固定版本的公开 Hugging Face。DepthART 文件进入 assets/depthart/。脚本分别按 manifest 校验。产品联调可以只执行产品模型命令。
+The root command fetches V2, DA3, and DepthART Small, Base, and Large at 448×448 in the balanced variant. DA3 comes from the private GitHub Release `models-da3-small-v1`, so authenticate `gh` with repository access. DepthART comes from a pinned public Hugging Face revision and is stored in `assets/depthart/`. The script verifies each model against its manifest. For product testing, the V2 command is sufficient.
 
-## 生成产品 iOS 工程与签名
+## Generate and sign the product iOS project
 
-LightStudioRN/ios 在 Git 中被忽略，首次检出需要生成。个人团队做本机测试时，在本终端先设置自己的唯一 Bundle ID，后续 prebuild、Metro 和 Expo 构建使用同一配置。
+Git ignores `LightStudioRN/ios`. Generate it after the first checkout. For Personal Team testing, set a unique bundle ID and use the same value for prebuild, Metro, and the Expo build.
 
 ```sh
 export LIGHTSTUDIO_LOCAL_BUNDLE_ID=com.yourname.lightstudio.local
@@ -79,36 +81,36 @@ pnpm prebuild
 (cd LightStudioRN/ios && BUNDLE_GEMFILE=../../Gemfile rbenv exec bundle exec pod install)
 ```
 
-LIGHTSTUDIO_LOCAL_BUNDLE_ID 会替换默认 com.zhangyankai.lightstudio.rn，并移除本机版的 Sign in with Apple entitlement，便于 Personal Team 签名。使用支持正式 Apple 登录的团队时可采用默认 Bundle ID 和对应授权配置。
+`LIGHTSTUDIO_LOCAL_BUNDLE_ID` overrides the default `com.zhangyankai.lightstudio.rn` and removes the Sign in with Apple entitlement for Personal Team signing. A team authorized to use the default bundle ID can keep it. The product uses email sign-in.
 
-在 Xcode 打开 LightStudioRN/ios/app.xcworkspace，选 app scheme 和自己的 iPhone，在 Signing & Capabilities 选择自己的开发团队。示例中的 Bundle ID 和 Team 应按开发者账号配置。
+In Xcode, open `LightStudioRN/ios/app.xcworkspace` and select the `app` scheme and your iPhone. Choose your development team under **Signing & Capabilities**. Use the bundle ID and team assigned to your developer account.
 
-根目录 pnpm pods 使用根目录 Demo 的受控 Pods 安装脚本。产品 Pods 使用上面的 LightStudioRN/ios 命令。生成配置变更后再次运行产品 prebuild 和 pod install，并审阅生成结果。
+The root `pnpm pods` command runs the technical demo's controlled Pods installer. Use the `LightStudioRN/ios` command above for the product. After changing native generation settings, rerun product prebuild and Pod installation and review the generated changes.
 
-## 日常开发与调试
+## Develop and debug
 
-终端一，保持与生成工程时相同的 LIGHTSTUDIO_LOCAL_BUNDLE_ID：
+In the first terminal, use the same `LIGHTSTUDIO_LOCAL_BUNDLE_ID` as during project generation and start Metro.
 
 ```sh
 pnpm start
 ```
 
-终端二，在根目录使用同一签名配置：
+In a second terminal, use the same signing configuration from the repository root.
 
 ```sh
 export LIGHTSTUDIO_LOCAL_BUNDLE_ID=com.yourname.lightstudio.local
-pnpm ios -- --device
+npm --prefix LightStudioRN run ios -- --device
 ```
 
-pnpm start 等价于 npm --prefix LightStudioRN run start -- --dev-client；pnpm ios 等价于产品 expo run:ios。也可以在上述产品 Xcode workspace 中按 Run。开发构建默认依赖 Metro，手机和电脑需要可达。看到 Searching for development servers 时，先确认启动了产品 Metro、网络可达，再选择对应开发服务器。
+`pnpm start` runs `npm --prefix LightStudioRN run start -- --dev-client`. `pnpm ios` runs the product's `expo run:ios`. You can also use **Run** in the product workspace. A development build uses Metro. If the app shows **Searching for development servers**, start the product's Metro server, check that the iPhone can reach it, and select the server.
 
-修改 React/TypeScript 页面通常通过 Metro 刷新。修改 Swift、Metal、原生依赖或包内模型，需要重新构建安装；修改原生生成配置后还需要重新 prebuild / 安装 Pods。
+Metro usually refreshes React and TypeScript changes. Rebuild and reinstall after changing Swift, Metal, native dependencies, or the bundled model. Changes to native generation settings also require prebuild and Pod installation.
 
-用 iPhone 测 AR 追踪、放灯和地图恢复。模拟器适合看布局、导航、错误状态和可支持的照片流程；AR 相机效果与空间恢复需在真机测试。
+Test AR tracking, light placement, and map restoration on an iPhone. The simulator is useful for layout, navigation, error states, and supported photo workflows.
 
-## 安装可脱离 Metro 的 Release
+## Install a Release build that runs without Metro
 
-完成模型、生成工程、Pods 和签名配置后，从根目录构建：
+After downloading the model, generating the project, installing Pods, and configuring signing, build from the repository root.
 
 ```sh
 xcodebuild \
@@ -120,9 +122,9 @@ xcodebuild \
   build
 ```
 
-YOUR_TEAM_ID 替换为自己的团队 ID，签名工程的 Bundle ID 应与前面生成时一致。命令行签名需要本机 Xcode 账号、证书和设备描述文件已配置。
+Replace `YOUR_TEAM_ID` with your development team ID and use the bundle ID set during project generation. Command-line signing uses your Xcode account, certificate, and provisioning profile.
 
-产物为 artifacts/ProductRelease/Build/Products/Release-iphoneos/app.app。Release 构建嵌入 JS bundle，可以脱离 Metro 启动。可用 Xcode 安装或执行：
+The build produces `artifacts/ProductRelease/Build/Products/Release-iphoneos/app.app`. Release embeds the JS bundle and runs without Metro. Install through Xcode or use the following commands.
 
 ```sh
 xcrun devicectl list devices
@@ -132,23 +134,23 @@ xcrun devicectl device process launch --device YOUR_DEVICE_ID \
   com.yourname.lightstudio.local
 ```
 
-手机需解锁并信任开发者。产物中的 App 身份取决于生成工程的 Bundle ID。pnpm app:export 只生成 JS/Hermes 导出，完整 iPhone 安装包还要经过原生构建和签名。
+Unlock the iPhone and trust the developer. Use the generated project's bundle ID to launch the app. `pnpm app:export` produces a JS/Hermes bundle. An iPhone installation package also requires a native build and signing.
 
-## 打开产品后的测试路径
+## Verify the product on an iPhone
 
-选择「本机联调（无需登录，可保存项目）」进入。首页「照片布光」直接选照片，「实时布光」进入相机授权/取景，「开始布光」提供二选一。
+On first launch, choose a language and sign in with the team's test email account. Tap **Start lighting** to choose a photo or open the live camera.
 
-实时追踪就绪后点击预览，在相机前方 1 米放灯，单指拖动、双指调远近。全屏、灯体显隐、环境亮度和三类灯均可现场调整。保存需要正常追踪，并且 ARKit 地图处于 extending 或 mapped；保存面板显示未就绪原因。重开本机 AR 项目需要返回原场景完成重定位。
+When AR tracking is ready, tap the preview to place a light 1 meter in front of the camera. Drag with one finger to move it and pinch with two fingers to adjust its distance. Try fullscreen, lamp visibility, ambient brightness, and all three light types. Saving requires normal tracking and an ARKit map in the extending or mapped state. The save panel explains why the map may be unavailable. Return to the original scene to relocalize when reopening an AR project.
 
-照片使用 V2 深度和 Metal 补光，支持灯体/框线/隐藏、环境亮度、灯组和 JPG/PNG 导出。成片自动排除灯体与编辑标记。跨手机 AR 原生地图导入与跨场景模板恢复仍有待接入项。
+Photo mode uses V2 depth and Metal relighting. It supports lamp bodies, outlines, hidden lamp positions, ambient brightness, light groups, and JPG or PNG export. Exports exclude lamp bodies and editing markers. Subject cylinder templates work in photo and live AR. On `main`, native AR map restoration is limited to the device that saved the map.
 
-## 云端配置与技术 Demo
+## Cloud configuration and the technical demo
 
-本机编辑、保存和重开可以独立运行。云账号和同步配置参照 LightStudioRN/.env.example，在产品目录的 .env.local 中填写 EXPO_PUBLIC_API_URL 等字段。该文件不进入 Git，旧文档中的个人 .env.local 也不会随克隆取得。实际地址由团队当前部署确定。
+First sign-in and cloud sync require a reachable API. Copy `LightStudioRN/.env.example` to `LightStudioRN/.env.local` and confirm that `EXPO_PUBLIC_API_URL` points to an API origin the iPhone can reach. After sign-in, existing projects can be edited, saved, and reopened offline.
 
-技术 Demo 使用 pnpm demo:start / pnpm demo:ios / pnpm demo:prebuild。Xcode 工程为根目录 ios/Relight.xcworkspace，scheme 为 Relight。Demo 保留三管线、多个模型及旧版入口，用于算法对比。
+Use `pnpm demo:start`, `pnpm demo:ios`, and `pnpm demo:prebuild` for the technical demo. Its Xcode workspace is `ios/Relight.xcworkspace`, with the `Relight` scheme. The demo retains three pipelines, multiple models, and legacy entry points for algorithm comparisons.
 
-## 提交前检查
+## Checks before submitting changes
 
 ```sh
 pnpm typecheck
@@ -158,17 +160,17 @@ npm --prefix LightStudioRN run test:entry
 npm --prefix LightStudioRN run test:photo
 ```
 
-pnpm check:integration 提供更完整的业务、云端与产品检查。以上检查配合原生构建和 iPhone 验收使用。
+`pnpm check:integration` runs broader business, cloud, and product checks. Use these checks alongside a native build and iPhone testing.
 
-## 常见卡点
+## Troubleshooting
 
-| 现象 | 核对项 |
+| Symptom | What to check |
 | --- | --- |
-| 启动出现技术 Demo | Xcode 是否打开根目录 Relight workspace；主 App 应打开 LightStudioRN 的 app workspace |
-| Searching for development servers | 安装的是开发版时启动产品 pnpm start，确认网络可达；离线体验使用签名 Release |
-| 找不到 SpatialRelight | 确认使用自定义原生构建，执行产品 prebuild / Pods 并重建 |
-| 产品构建缺少 DA3 | 检查产品 Podfile 中 SPATIAL_RELIGHT_PRODUCT_MODELS=1 是否已由插件生成，重新安装产品 Pods |
-| V2 模型缺失 | 运行产品 models:fetch，成功后重新构建；app:check 只检查模型目录存在，完整哈希校验由下载脚本执行 |
-| Personal Team 提示不支持 Apple 登录 | 使用自己的 LIGHTSTUDIO_LOCAL_BUNDLE_ID 重新生成工程，检查产品签名配置 |
-| 实时保存按钮灰色 | 查看保存面板提示，确认正常追踪、地图可用和重定位完成；补光已经显示不代表地图已准备好 |
-| 调 Swift/Metal 刷新没生效 | 重新原生构建并安装，核对正在运行的 App / Bundle ID |
+| The technical demo opens instead of the product | Open the product's `LightStudioRN/ios/app.xcworkspace` and select the `app` scheme |
+| **Searching for development servers** | For Debug, start the product's Metro server with `pnpm start` and check connectivity. Use a signed Release to test without Metro |
+| `SpatialRelight` is missing | Use a native build. Generate the product project, install Pods, and rebuild |
+| The product build asks for DA3 | Check that the plugin generated `SPATIAL_RELIGHT_PRODUCT_MODELS=1` in the product Podfile, then reinstall the product Pods |
+| The V2 model is missing | Run the product's `models:fetch` and rebuild. `app:check` checks that the model directory exists. The downloader verifies the file hashes |
+| Personal Team reports an unsupported Apple sign-in entitlement | Set your own `LIGHTSTUDIO_LOCAL_BUNDLE_ID`, regenerate the product project, and check signing |
+| The live save button is disabled | Check the save panel for tracking, map readiness, or relocalization status. The map may still be preparing while relighting is visible |
+| Swift or Metal changes do not appear after refresh | Rebuild and reinstall the native app, then confirm its bundle ID |

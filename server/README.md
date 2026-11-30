@@ -1,33 +1,39 @@
 # Relight API
 
-本机启动：双击课程 Development/Start-Cloud-Server.cmd。数据库和对象保存在 Development/data/cloud-server，服务默认 http://127.0.0.1:3000，Ctrl+C 停止。
+On the course Windows computer, double-click `Development/Start-Cloud-Server.cmd`. The database and objects are stored in `Development/data/cloud-server`. The service defaults to `http://127.0.0.1:3000`. Press Ctrl+C to stop it.
 
-仓库终端：
+On macOS, start the API from the repository root. In Windows PowerShell, use `pnpm.cmd` in place of `pnpm`.
 
-~~~powershell
-pnpm.cmd server:build
-pnpm.cmd server:start
+~~~sh
+pnpm server:build
+pnpm server:start
 ~~~
 
-直接执行命令且未设置 RELIGHT_SERVER_DATA 时，数据默认写入仓库 artifacts/cloud-data（Git 忽略）；课程电脑建议使用启动器以便与编译产物分开。
+When the commands run without `RELIGHT_SERVER_DATA`, the server stores data in the Git-ignored `artifacts/cloud-data` directory. On the course computer, use the launcher to keep server data separate from build output.
 
-- GET /health 不需登录。
-- Apple 登录需要 APPLE_AUDIENCE；邮箱登录需要 SMTP 和 EMAIL_CODE_SECRET。配置方式见 [邮箱登录接入](../docs/ops/email-auth.md)。
-- 复制根目录 .env.example 为 .env 后填开发配置；.env 不提交。服务器启动命令可读取该文件。
-- 已以 systemd + Nginx 部署 ECS HTTPS API，见 [最新部署记录](../docs/handoff/2026-11-10-integration-deployment.md)。Docker 为备选模板，未运行；真实 Apple 登录配置尚未完成，线上显式关闭该入口。
-- API 与错误：[HTTP API v1](../docs/api/cloud-v1.md)；详细行为：[第四批交接](../docs/business/milestone-iv.md)。
+- `GET /health` is public.
+- The product app requires a working email account on first launch. Follow the email sign-in instructions below for a self-hosted API. Set `APPLE_AUDIENCE` when enabling Sign in with Apple.
+- Copy the root `.env.example` to `.env` and fill in your development settings. Keep `.env` out of Git. The server start command reads it.
+- The deployment record describes the HTTPS API on ECS using systemd and Nginx. Docker is provided as an alternative template. The deployment described in that record disables Sign in with Apple. [Deployment record](../docs/handoff/2026-11-10-integration-deployment.md)
+- See the [HTTP API v1 reference](../docs/api/cloud-v1.md) for endpoints and errors and the [milestone IV handoff](../docs/business/milestone-iv.md) for behavior details.
 
-## 环境
+## Environment
 
-使用仓库 .node-version / packageManager 固定的 Node 和 pnpm。服务器编译产物会打包 Nodemailer 运行时，不加载 Expo 或 React Native。
+Use the Node and pnpm versions pinned in `.node-version` and `packageManager`. The compiled server bundles Nodemailer and runs independently of Expo and React Native.
 
-生产应运行单个 API 实例，使用持久磁盘。数据库包含登录会话哈希；对象目录包含用户私人照片/地图，不能映射成公开静态目录。所有读取经 Bearer 权限接口。
+Run a single API instance in production on persistent storage. The database contains session hashes, and the objects directory holds private user photos and maps. Serve that data through the API with bearer-token authorization. Keep the objects directory outside public static hosting.
 
-## 以后部署到服务器
+## Email sign-in
 
-当前已提供 server/Dockerfile、deploy/compose.yaml、deploy/Caddyfile，作为待真实机器验证的部署模板。不会在用户 Windows 上安装或启动 Docker。
+For testing against the team's API, use a test email account provided by the team. For a self-hosted service, set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, and `EMAIL_CODE_SECRET` in the server's private `.env`. The email-code secret must be at least 32 characters long. `/health` can respond successfully before email is configured, so verify code delivery and sign-in separately. [Deployment environment example](deploy/.env.example)
 
-在未来服务器取得仓库后，复制 server/deploy/.env.example 为 server/deploy/.env，填写团队 Apple Bundle ID 与自己的 API 域名。域名 DNS 应指向该服务器；HTTPS profile 使用 80/443。
+The local API binds to `127.0.0.1:3000` by default. To let an iPhone reach an API on your Mac, set `HOST` in the server's `.env` to the Mac's LAN address and configure the API origin in the app. [Product README](../LightStudioRN/README.md)
+
+## Deploying to a server
+
+`server/Dockerfile`, `deploy/compose.yaml`, and `deploy/Caddyfile` are deployment templates awaiting validation on a server. The Windows launcher runs the Node service directly.
+
+On the server, copy `server/deploy/.env.example` to `server/deploy/.env`, then set the team's Apple bundle ID and your API domain. Point the domain's DNS at the server. The HTTPS profile uses ports 80 and 443.
 
 ~~~sh
 docker compose --env-file server/deploy/.env -f server/deploy/compose.yaml --profile https up -d --build
@@ -35,29 +41,29 @@ docker compose --env-file server/deploy/.env -f server/deploy/compose.yaml ps
 docker compose --env-file server/deploy/.env -f server/deploy/compose.yaml logs --tail=100 api
 ~~~
 
-API 的 3000 端口只发布到服务器 loopback；Caddy 通过容器网络连接。镜像当前使用官方 Node 26 Debian slim 和 Caddy 2 主版本标签；正式发布可由团队审阅并固定镜像 digest。
+The API's port 3000 is published only on the host loopback interface. Caddy connects over the container network. The images currently use the official Node 26 Debian slim image and the Caddy 2 major-version tag. For a production release, review each image and pin its digest.
 
-服务以容器 node 用户运行，数据在 relight-data 命名卷。不能删卷或运行 down -v 来“升级”。更新前停止写入并备份 DB 与 objects，保留旧镜像和备份以便回退。迁移拒绝更新版本的数据库；回退程序不能直接打开不兼容的新 schema。
+The service runs as the container's `node` user. It stores data in the named `relight-data` volume. Keep the volume during upgrades and use Compose commands that preserve it. Before upgrading, stop writes and back up the database and objects. Keep the previous image and backup for rollback. The server rejects databases from newer schema versions. Use a compatible backup when rolling back.
 
-未来切换 MySQL/PostgreSQL 时应实现服务端存储迁移，不改变手机仍使用 SQLite 的事实。当前没有依赖自动同步两个 SQL 文件。
+A future move to MySQL or PostgreSQL would require a server-side storage migration. The mobile app would continue to use SQLite. The current setup has no dependency on automatic synchronization between SQL files.
 
-## 运行配置
+## Runtime configuration
 
-| 变量 | 意义 |
+| Variable | Purpose |
 | --- | --- |
-| HOST | 默认 127.0.0.1；容器内 0.0.0.0 |
-| PORT | 默认 3000 |
-| RELIGHT_SERVER_DATA | 私人数据库和 objects 的持久目录 |
-| APPLE_AUDIENCE | 实际启用 Apple 登录的 iOS Bundle ID |
-| APPLE_LOGIN_ENABLED | false 时关闭 Apple 挑战及登录；完成团队配置后再启用 |
-| NODE_ENV | production 且启用 Apple 登录时要求 APPLE_AUDIENCE |
-| EXPO_PUBLIC_API_URL | 手机端 API origin；不用于服务器权限判断 |
+| `HOST` | Defaults to `127.0.0.1`, or `0.0.0.0` in the container |
+| `PORT` | Defaults to `3000` |
+| `RELIGHT_SERVER_DATA` | Persistent directory for the private database and objects |
+| `APPLE_AUDIENCE` | iOS bundle ID used for Sign in with Apple |
+| `APPLE_LOGIN_ENABLED` | Set to `false` to disable Apple challenges and sign-in. Configure the team before enabling it |
+| `NODE_ENV` | `production` requires `APPLE_AUDIENCE` when Apple sign-in is enabled |
+| `EXPO_PUBLIC_API_URL` | Mobile app API origin. Server authorization is configured separately |
 
-不要把 Apple 私钥、用户 identity token 或服务会话 token 发到聊天或提交 Git。本实现的 identity token 验证使用 Apple 公钥，不需要在项目中放 Apple 私钥。
+Keep Apple private keys, user identity tokens, and service session tokens out of chat and Git. The server verifies Apple identity tokens with Apple's public keys.
 
-日志仅记录 requestId、method、status，不记录 Authorization、Apple token、上传内容或项目 body。网络失败时手机保留 outbox；客户端错误中的状态码/服务错误码可用于对应请求排查。
+Request logs include fields such as `requestId`, `method`, and `status`. They omit authorization headers, Apple tokens, uploads, and project bodies. The app keeps its outbox when a request fails. Use status codes and server error codes to trace failed requests.
 
-## 自检
+## Verification
 
 ~~~sh
 pnpm typecheck
@@ -66,12 +72,12 @@ pnpm server:smoke
 pnpm test:cloud
 ~~~
 
-smoke 启动编译后的真实进程，检查健康和 401，随后停止并清理独立临时数据库。完整测试不会打开用户原有云数据库。
+The smoke test starts the compiled service, checks `/health` and the expected `401` response, then stops the service and cleans up its isolated temporary database. The full suite uses test data.
 
-参考：[Node SQLite 文档](https://nodejs.org/api/sqlite.html)、[官方 Node 容器](https://github.com/nodejs/docker-node)、[Expo Apple Authentication](https://docs.expo.dev/versions/latest/sdk/apple-authentication/)、[Expo SecureStore](https://docs.expo.dev/versions/latest/sdk/securestore/)。
+[Node SQLite](https://nodejs.org/api/sqlite.html) · [Official Node container](https://github.com/nodejs/docker-node) · [Expo Apple Authentication](https://docs.expo.dev/versions/latest/sdk/apple-authentication/) · [Expo SecureStore](https://docs.expo.dev/versions/latest/sdk/securestore/)
 
-## 第五批维护与交接
+## Milestone V maintenance and handoff
 
-编译后运行pnpm server:maintenance --help，使用check-data、backup、verify、restore。先停止所有写进程；服务和维护操作共用数据目录锁。恢复只写新目录，不覆盖现有数据；未完成目录拒绝启动。
+After building, run `pnpm server:maintenance --help` for `check-data`, `backup`, `verify`, and `restore`. Stop all writers before running maintenance. The service and maintenance commands share a data directory lock. Restore writes to a new directory. The service rejects incomplete restore directories.
 
-详见[数据库维护](../docs/ops/database-maintenance.md)、[部署与回退](../docs/ops/deployment.md)、[接口调试](../docs/ops/api-debugging.md)和[成员接入](../docs/handoff/README.md)。日志新增durationMs与失败code，继续仅记录脱敏字段。
+Maintenance logs include `durationMs` and failure codes alongside other redacted fields. [Database maintenance](../docs/ops/database-maintenance.md) · [Deployment and rollback](../docs/ops/deployment.md) · [API troubleshooting](../docs/ops/api-debugging.md) · [Contributor setup](../docs/handoff/README.md)

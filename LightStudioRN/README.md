@@ -1,80 +1,90 @@
-# 打光助手 · 产品前端
+# Relight Product App
 
-本目录是 relight-app 同一仓库内的 Expo SDK 58 / React Native 产品应用。
-页面和导航位于 `src/app`，状态与界面组件位于 `src/studio`。
-业务服务使用仓库根目录 `src/integration/{mobile,cloud}.ts`，原生模块使用 `../modules/spatial-relight`。
-只需一个 checkout，无需克隆第二个分支、编辑外部路径或运行 link:relight。
+`LightStudioRN/` contains the product app. It uses the business services and the native `modules/spatial-relight/` module in this repository. A single checkout is enough to build it. In Xcode, open `LightStudioRN/ios/app.xcworkspace` and select the `app` scheme. The root `ios/Relight.xcworkspace` belongs to the technical demo.
 
-首次联调、模型下载、个人签名和 Release 构建见[main 主 App 开发说明](../docs/handoff/main-app-development.md)。
+## 1. Prepare your Mac and download the model
 
-## 安装和运行
+Use macOS with the full Xcode installation, Xcode Command Line Tools, and the Metal Toolchain. Use Node **26.11.1**, pnpm **11.25.0**, Ruby **3.4.11** via rbenv, and Bundler **2.6.9**. The root `Gemfile.lock` pins the CocoaPods version. Run the commands below from the repository root.
 
-在仓库根目录使用 `.node-version` 指定的 Node 和 package.json 指定的 pnpm：
+Check that Xcode is selected and the Metal compiler can run. If Metal reports a missing toolchain, run `xcodebuild -downloadComponent MetalToolchain` and try again.
+
+```sh
+xcodebuild -version
+xcrun --toolchain Metal --sdk iphoneos metal --version
+rbenv version
+```
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm app:install
+rbenv exec gem install bundler -v 2.6.9
+rbenv exec bundle install
 npm --prefix LightStudioRN run models:fetch
-# 复制 LightStudioRN/.env.example 为 LightStudioRN/.env.local
-pnpm start
-# 另一终端，从同一个仓库根目录构建产品应用：
-pnpm ios
 ```
 
-## 首次运行注意事项
+`pnpm app:install` uses the product's `package-lock.json`. The root install uses `pnpm-lock.yaml`. If your npm mirror is unreachable, prefix each install command with `npm_config_registry=https://registry.npmjs.org` to use the same lockfiles with the public registry.
 
-- **后端地址**：不配置 `EXPO_PUBLIC_API_URL` 时会默认连线上服务 `https://8.138.39.187`，可以直接注册/登录；想连本地服务再在 `.env.local` 里覆盖。
-- **本机数据库版本不兼容**：如果这台设备之前装过更新版本的应用，启动会提示
-  *“本机数据版本不兼容 / Database was created by a newer application (schema 7 > 5)”*。
-  这是本机 SQLite 的 `user_version` 比当前代码新。按提示点「重置本机数据」即可继续
-  （只清本机项目与收藏，云端数据不受影响，重新登录会自动下载）。
-- **必须是 development build**：Expo Go 跑不了原生布光模块。
+The product model command downloads and verifies Apple Depth Anything V2 Small F16 from the public Hugging Face repository. The build bundles the model with the Metal shaders. Use the root `pnpm models:fetch` command to prepare the technical demo's comparison models. The DA3 download requires access to a private GitHub Release.
 
-联网操作沿用本机代理环境，例如 `HTTP_PROXY` / `HTTPS_PROXY`。
-原生模块需要 development build，Expo Go 不能运行完整应用。
-`pnpm ios` 使用本目录生成的 iOS 工程；仓库根目录的 `ios/Relight.xcworkspace` 是旧技术演示与宿主测试入口。
-Mac 首次构建需 Xcode、MetalToolchain 与 CocoaPods。先用 `pnpm prebuild` 生成本目录工程，
-再在 `LightStudioRN/ios` 执行：
+## 2. Configure sign-in, generate the iOS project, and install Pods
+
+**First launch requires email sign-in.** Use the team's backend and a test account, or set up your own API. An existing account can sign in with a password. Email-code sign-in and sign-up require SMTP on the backend.
 
 ```sh
-BUNDLE_GEMFILE=../../Gemfile rbenv exec bundle exec pod install
+test -f LightStudioRN/.env.local || cp LightStudioRN/.env.example LightStudioRN/.env.local
 ```
 
-## 当前能力
+In `LightStudioRN/.env.local`, set `EXPO_PUBLIC_API_URL` to an API origin the iPhone can reach. Omit the `/v1` suffix. The example points to the team's HTTPS API. Its `/health` endpoint should return `"status":"ok"`. For an API on your development Mac, use the Mac's LAN address. If using HTTP on the LAN, set `LIGHTSTUDIO_ALLOW_LOCAL_HTTP=1`, then regenerate and rebuild the iOS app. See the [server README](../server/README.md) for backend startup and email configuration.
 
-- 首页、项目列表、照片工作台、实时布光、灯光组、圆柱主体模板及照片成片导出。账号支持邮箱验证码注册及密码或验证码登录。
-- 项目、历史版本、素材、灯光组和收藏通过同仓库的业务服务持久化。
-- 照片工作台和 AR 编辑器使用 Apple DA V2 Small F16 和 Metal。最多同时启用八盏点光、矩形面光或聚光灯。预览可切换原图、显示灯体、调节环境亮度。环境亮度随项目版本保存。
-- 照片从底部「＋」加灯，右侧逐盏选择、调节和开关。编辑预览可显示灯体、仅显示框线或隐藏灯位。
-- 「下一步」可将已保存的照片版本导出为 JPG 或 PNG，选择原尺寸或长边最多 2048 像素。照片导出后加入系统相册；灯光信息可单独导出 JSON。
-- 实时相机底部可切换拍照与录像。拍摄使用最终 Metal 补光画面，照片为 JPG、视频为 MP4，停止拍摄后保存到系统相册；当前视频不含麦克风声音。实际相机、地图、重定位和真机录制流畅度需要 iPhone 验收。
-- 项目和方案保存在本机；登录后可选择上传尚未上传的项目。云端项目在登录及联网后自动下载。账号资料、头像、密码及注销操作连接后端接口。
+If signing with a Personal Team, replace the example below with your own bundle ID. Use it consistently when generating the project, starting Metro, and building the app. The bundle ID setting configures signing. The app still uses email sign-in.
 
-### 在本机测试产品 Release
-
-个人开发团队可在生成 iOS 工程及构建时设置 `LIGHTSTUDIO_LOCAL_BUNDLE_ID`，使用独立的 Bundle ID 签名。应用需要先用邮箱账号登录。iOS 最低部署版本为 18.0；实时相机和照片布光仍需在目标 iPhone 上验收。
-
-首页「照片布光」直接选图，「实时布光」进入相机流程，「开始布光」提供二选一。AR 在追踪就绪后点击预览放灯。原位恢复需返回保存时的环境。照片可以在零灯时调整环境亮度，再逐盏添加光源。
-
-登录、个人资料和云端项目需要运行中的后端 API。将 `.env.example` 复制为 `.env.local`；示例已指向当前团队服务器，服务器迁移后更新此值：
-
-```dotenv
-EXPO_PUBLIC_API_URL=https://8.138.39.187
+```sh
+export LIGHTSTUDIO_LOCAL_BUNDLE_ID=com.yourname.lightstudio.local
+pnpm prebuild
+(cd LightStudioRN/ios && BUNDLE_GEMFILE=../../Gemfile rbenv exec bundle exec pod install)
+open LightStudioRN/ios/app.xcworkspace
 ```
 
-邮箱验证码、密码登录、云端数据和个人资料都依赖该 API 以及后端的邮件发送配置。`pnpm app:install` 使用本目录的 `package-lock.json`；安装或签名配置变更后需重建开发版。模型权重不提交到 Git，`models:fetch` 会下载并校验产品 iOS 构建需要的公开 DA V2 Small 模型。首次在真机运行仍需在 Xcode 选择自己的签名团队，照片布光与实时相机须在 iPhone 上验收。
+In Xcode, select the `app` scheme and your iPhone. Choose your development team under **Signing & Capabilities**. Prebuild generates the product's iOS project. The root `pnpm pods` command installs Pods for the technical demo. The product deployment target is **iOS 18.0**. When installing an existing build, use the `MinimumOSVersion` in its `Info.plist` to check device compatibility.
 
-## 检查
+## 3. Choose a Debug or Release build
 
-从仓库根目录运行：
+- **Debug with Metro.** Run `pnpm start` from the repository root, then run the Debug configuration from the product workspace in Xcode. You can also set the same bundle ID in a second terminal and run `npm --prefix LightStudioRN run ios -- --device`. If the app shows **Searching for development servers**, check that the iPhone can reach the product's Metro server. Expo Go lacks the native relighting module.
+- **Release for device testing without Metro.** Install Pods and configure signing as above before building. If Xcode reports a missing provisioning profile, confirm your development team and device setup in Xcode first.
+
+```sh
+xcodebuild \
+  -workspace LightStudioRN/ios/app.xcworkspace \
+  -scheme app -configuration Release \
+  -destination 'generic/platform=iOS' \
+  -derivedDataPath artifacts/ProductRelease \
+  DEVELOPMENT_TEAM=YOUR_TEAM_ID CODE_SIGN_STYLE=Automatic \
+  build
+
+xcrun devicectl list devices
+xcrun devicectl device install app --device YOUR_DEVICE_ID \
+  artifacts/ProductRelease/Build/Products/Release-iphoneos/app.app
+```
+
+Replace the team and device IDs, and keep the iPhone unlocked during installation. Release embeds the JS bundle. First sign-in still requires a network connection. After changing `.env.local`, restart Metro for Debug or rebuild for Release. Changes to Swift, Metal, models, or native dependencies also require a rebuild.
+
+## 4. Verify on an iPhone
+
+1. **Home.** Choose a language and sign in with the test email account. Tap **Start lighting** to choose a photo or open the live camera.
+2. **Photo.** Select and confirm a photo, add a light, adjust ambient brightness, and switch between the original and relit views. Save the project, reopen it from the project list, then use **Next** to export a JPG or PNG. Check that the export retains the lighting and hides editing markers.
+3. **Live camera.** Grant camera access and wait for normal tracking. Tap the preview to place a light, drag with one finger to move it, and pinch with two fingers to adjust its distance. Saving an AR project requires a map in the extending or mapped state. Reopen it in the original room to relocalize. You can also capture a relit JPG or record a silent MP4 from the preview.
+4. **Subject lighting templates and sync.** Save a subject lighting template from Light Management and apply it in a photo or AR scene. To sync an account project, go online and select it for upload. On `main`, native AR map restoration is limited to the device that saved the map.
+
+If the app reports an incompatible local database, use a separate test bundle ID to preserve the existing app data. With the same bundle ID, choosing **Reset local data** clears the local database. Unsynced projects cannot be recovered from the cloud.
+
+## Automated checks
 
 ```sh
 pnpm check:integration
+node --test LightStudioRN/tests/*.test.mjs
 pnpm app:export
 ```
 
-前者包括业务层交付检查、前端路径/类型/lint 和云端下载测试，后者只验证 iOS JS/Hermes 打包。
-它们不能替代 Pods、Swift、模拟器或 iPhone 验收。
+`app:export` produces an iOS JS/Hermes bundle. Use the simulator to check navigation, UI, and supported photo workflows. Use an iPhone to test AR tracking, map restoration, and live recording.
 
-当前整合说明见 [单仓库整合](../docs/handoff/2026-11-14-unified-app.md)。
-[11 月 12 日交付记录](docs/后端接入开发与测试_2026-11-12.md)保留当时的双 checkout 操作和验证证据，仅作历史参考。
+See the [main app handoff](../docs/handoff/main-app-development.md) for model sources and integration details. The [repository README](../README.md) covers the technical demo and model comparisons.
